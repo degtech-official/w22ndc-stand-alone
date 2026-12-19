@@ -1,0 +1,15 @@
+# Основа концепта и материалы
+
+[На главную](../README.md) · [Галерея](screens/README.md)
+
+## W22NDC
+
+Публичная основа для сравнения — [демонстрационный клиент W22NDC](https://github.com/degtech-official/w22ndc-demo-client/tree/11b24a83524a5d469b91c9d20bf4e683d3c29143) и [адаптер MCP](https://github.com/degtech-official/w22ndc-mcp/tree/03aa1156702141aebce3b5a7aa875e8f90f17909) выпуска `0.0.40-00`. Это номер исходных проектов. Концепту отдельная версия игры не присвоена.
+
+- [Описание FFA и управления](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/README.md), [параметры экономики и боя](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/ffa-rules.js) и [правила «Полного уничтожения»](https://w22ndc.sknt.ru/pvp/ffa/) служат ориентиром для механик. Схема соединения, настраиваемый сид, автоподбор комплектов и изменение клиентской логики относятся к предложениям для Stand-alone.
+- Стилистика «Шасси», [визуальный гайд](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/docs/visual-style.md), [знак](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/chassis-mark.png) и [иллюстрация на главном экране](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/rts-hero.webp) взяты из W22NDC.
+- Дроны составлены из [моделей корпусов и модулей](https://github.com/degtech-official/w22ndc-demo-client/tree/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/models/game). Для постановочных сцен использованы [модели окружения](https://github.com/degtech-official/w22ndc-demo-client/tree/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/models/world). Ракурс, свет, размещение объектов и разметка подготовлены для концепта. Поле и модели отрисованы в Blender, поверх них наложен интерфейс.
+- Линии высот в комнате и обзоре получены из [сетки рельефа FFA](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/ffa-terrain.js). Препятствия и маршруты на макетах иллюстрируют работу управления. Это не запись матча.
+- Для интерфейса использованы [Golos Text](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/GolosText.ttf) и [IBM Plex Mono](https://github.com/degtech-official/w22ndc-demo-client/blob/11b24a83524a5d469b91c9d20bf4e683d3c29143/public/IBMPlexMono-Regular.ttf). Условия SIL Open Font License 1.1 доступны для [Golos Text](credits/GolosText-OFL.txt) и [IBM Plex Mono](credits/IBMPlexMono-OFL.txt).
+
+Публичные материалы проекта включают статичные макеты и проектную документацию. Исходные трёхмерные модели и шрифты отдельно в этот репозиторий не копируются. Ссылки на сетевые принципы и ограничения синхронного расчёта приведены в [разборе подходов](network.md), на протокол и адаптер — в [описании подключения нейросети](assistant.md).
