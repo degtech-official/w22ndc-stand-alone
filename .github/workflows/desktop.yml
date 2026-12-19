@@ -1,0 +1,46 @@
+name: Build desktop clients
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: build-windows.cmd
+      - if: runner.os == 'macOS'
+        run: ./build-macos.command
+      - if: runner.os == 'macOS'
+        run: |
+          for f in out/*.app; do
+            ditto -c -k --sequesterRsrc --keepParent "$f" "${f%.app}.zip"
+            shasum -a 256 "${f%.app}.zip"
+          done
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-ChildItem out -Directory | ForEach-Object {
+            $file = "$($_.FullName).zip"
+            Compress-Archive -LiteralPath $_.FullName -DestinationPath $file
+            Get-FileHash -LiteralPath $file
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: W22NDC-${{ matrix.runner }}
+          path: out/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

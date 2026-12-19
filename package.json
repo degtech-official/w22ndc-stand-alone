@@ -1,12 +1,12 @@
 {
   "name": "w22ndc-stand-alone",
-  "version": "0.0.1-00",
+  "version": "0.0.43-alpha",
   "private": true,
   "productName": "W22NDC Stand-alone",
   "description": "Peer-to-peer desktop strategy game for Windows and macOS",
   "author": "W22NDC",
   "license": "UNLICENSED",
-  "main": "desktop/main.cjs",
+  "main": "main.cjs",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -14,10 +14,9 @@
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "start": "node tools/run.mjs",
-    "build": "node tools/build.mjs",
+    "build": "node tools/package.mjs",
     "package": "node tools/package.mjs",
-    "verify": "node tools/check-release.mjs"
+    "verify": "node tools/smoke.mjs"
   },
   "devDependencies": {
     "@electron/asar": "4.3.4",

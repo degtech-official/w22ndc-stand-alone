@@ -4,3 +4,6 @@
 *.pdf binary
 *.glb binary
 *.ttf binary
+*.mp4 binary
+*.cmd text eol=crlf
+*.command text eol=lf
