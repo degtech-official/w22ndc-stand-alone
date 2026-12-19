@@ -1,0 +1,16 @@
+/node_modules/
+/out/
+/dist/
+/.local/
+/build/
+/.cache/
+/test-results/
+*.log
+.DS_Store
+*.p12
+*.pfx
+*.pem
+*.key
+*.dpapi
+.env
+.env.*
