@@ -1,0 +1,1519 @@
+{
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Current role, side, tick, controls, resources, own units, observed objects, visible aim circles and local air-defense locks. Missing contacts are not tracked.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "observe_side"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Detailed own units with parts, cargo, commands and radio state. Paged.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "observe_units"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Only current contacts and last known reports with installed component IDs. Use visible=true to choose targets.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "observe_contacts"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Known deposits, inspection results and salvage visible to this side.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "observe_piles"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A window of the observed terrain. Centre x/y in mm and radius in 3 m cells. Unknown cells are null.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "center": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "maximum": 384000,
+                "minimum": -384000,
+                "type": "integer"
+              },
+              "y": {
+                "maximum": 384000,
+                "minimum": -384000,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "radius": {
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "center",
+          "radius"
+        ],
+        "type": "object"
+      },
+      "name": "observe_map"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Owned warehouse, construction queue, resources, lines, doors and rally point.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 1000000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "observe_workshop"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Part names, assembly requirements, costs and known order formats.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_parts"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Personal blueprints, including edits made outside this match.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_presets"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Preview an assembly from available items. No orders. Pick the best parts unless explicit inventory IDs are supplied.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "parts": {
+            "items": {
+              "enum": [
+                "hull-xs",
+                "hull-s",
+                "hull-m",
+                "hull-l",
+                "jet",
+                "cell",
+                "traction-cell",
+                "cpu",
+                "locator",
+                "wave",
+                "motor-light",
+                "motor-heavy",
+                "left-light",
+                "right-light",
+                "left-medium",
+                "right-medium",
+                "left-large",
+                "right-large",
+                "gun-light",
+                "ammo-light",
+                "gun-medium",
+                "ammo-medium",
+                "gun-heavy",
+                "ammo-heavy",
+                "manipulator",
+                "conveyor-components",
+                "bridge-crane",
+                "tool",
+                "plate",
+                "anti-air",
+                "ammo-aa",
+                "contact",
+                "drop",
+                "art",
+                "ammo-art",
+                "press",
+                "rotor",
+                "regulator",
+                "bearing",
+                "gun-precision",
+                "ammo-ap",
+                "plate-light"
+              ],
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "type": "object"
+      },
+      "name": "plan_assembly"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Full control only. Normal player orders, in input order. Use units for unit commands, target for a known object, x and y in mm for a point, z for absolute altitude. Consult list_parts for per-order fields. Review receipts with order_status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "orders": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "append": {
+                  "type": "boolean"
+                },
+                "command": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "electronics": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "filter": {
+                  "items": {
+                    "enum": [
+                      "hull-xs",
+                      "hull-s",
+                      "hull-m",
+                      "hull-l",
+                      "jet",
+                      "cell",
+                      "traction-cell",
+                      "cpu",
+                      "locator",
+                      "wave",
+                      "motor-light",
+                      "motor-heavy",
+                      "left-light",
+                      "right-light",
+                      "left-medium",
+                      "right-medium",
+                      "left-large",
+                      "right-large",
+                      "gun-light",
+                      "ammo-light",
+                      "gun-medium",
+                      "ammo-medium",
+                      "gun-heavy",
+                      "ammo-heavy",
+                      "manipulator",
+                      "conveyor-components",
+                      "bridge-crane",
+                      "tool",
+                      "plate",
+                      "anti-air",
+                      "ammo-aa",
+                      "contact",
+                      "drop",
+                      "art",
+                      "ammo-art",
+                      "press",
+                      "rotor",
+                      "regulator",
+                      "bearing",
+                      "gun-precision",
+                      "ammo-ap",
+                      "plate-light"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 42,
+                  "minItems": 0,
+                  "type": "array"
+                },
+                "item": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "items": {
+                  "items": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "job": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "hull-xs",
+                    "hull-s",
+                    "hull-m",
+                    "hull-l",
+                    "jet",
+                    "cell",
+                    "traction-cell",
+                    "cpu",
+                    "locator",
+                    "wave",
+                    "motor-light",
+                    "motor-heavy",
+                    "left-light",
+                    "right-light",
+                    "left-medium",
+                    "right-medium",
+                    "left-large",
+                    "right-large",
+                    "gun-light",
+                    "ammo-light",
+                    "gun-medium",
+                    "ammo-medium",
+                    "gun-heavy",
+                    "ammo-heavy",
+                    "manipulator",
+                    "conveyor-components",
+                    "bridge-crane",
+                    "tool",
+                    "plate",
+                    "anti-air",
+                    "ammo-aa",
+                    "contact",
+                    "drop",
+                    "art",
+                    "ammo-art",
+                    "press",
+                    "rotor",
+                    "regulator",
+                    "bearing",
+                    "gun-precision",
+                    "ammo-ap",
+                    "plate-light"
+                  ],
+                  "type": "string"
+                },
+                "limit": {
+                  "maximum": 8000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "metal": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 40,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "on": {
+                  "type": "boolean"
+                },
+                "points": {
+                  "maximum": 1920,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "repeat": {
+                  "type": "boolean"
+                },
+                "target": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "targetPart": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": {
+                  "enum": [
+                    "move",
+                    "attackMove",
+                    "patrol",
+                    "attack",
+                    "guard",
+                    "collect",
+                    "inspect",
+                    "cancel",
+                    "filter",
+                    "pursue",
+                    "autoFire",
+                    "repeat",
+                    "stop",
+                    "hold",
+                    "scan",
+                    "reload",
+                    "deliver",
+                    "return",
+                    "stock",
+                    "supply",
+                    "formation",
+                    "repair",
+                    "loadId",
+                    "loadRaw",
+                    "unloadRaw",
+                    "handoff",
+                    "passRaw",
+                    "dropCargo",
+                    "refit",
+                    "swapCpu",
+                    "boardSwap",
+                    "flare",
+                    "service",
+                    "touch",
+                    "release",
+                    "salvo",
+                    "pulse",
+                    "build",
+                    "expand",
+                    "installRecycler",
+                    "make",
+                    "scrap",
+                    "cancelJob",
+                    "rally"
+                  ],
+                  "type": "string"
+                },
+                "units": {
+                  "items": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxItems": 420,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "x": {
+                  "maximum": 384000,
+                  "minimum": -384000,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 384000,
+                  "minimum": -384000,
+                  "type": "integer"
+                },
+                "z": {
+                  "maximum": 24000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "tick": {
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orders",
+          "tick"
+        ],
+        "type": "object"
+      },
+      "name": "send_orders"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Recent local order numbers, observed results and events. Submission is not completion.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "order_status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Assign your own units to a control group. An empty list clears it. Full control only.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "slot": {
+            "maximum": 9,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "units": {
+            "items": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 420,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "slot",
+          "units"
+        ],
+        "type": "object"
+      },
+      "name": "set_group"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Offer a plan and optional route. The user must confirm to issue any proposed orders.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "maxLength": 240,
+            "minLength": 1,
+            "type": "string"
+          },
+          "orders": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "append": {
+                  "type": "boolean"
+                },
+                "command": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "electronics": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "filter": {
+                  "items": {
+                    "enum": [
+                      "hull-xs",
+                      "hull-s",
+                      "hull-m",
+                      "hull-l",
+                      "jet",
+                      "cell",
+                      "traction-cell",
+                      "cpu",
+                      "locator",
+                      "wave",
+                      "motor-light",
+                      "motor-heavy",
+                      "left-light",
+                      "right-light",
+                      "left-medium",
+                      "right-medium",
+                      "left-large",
+                      "right-large",
+                      "gun-light",
+                      "ammo-light",
+                      "gun-medium",
+                      "ammo-medium",
+                      "gun-heavy",
+                      "ammo-heavy",
+                      "manipulator",
+                      "conveyor-components",
+                      "bridge-crane",
+                      "tool",
+                      "plate",
+                      "anti-air",
+                      "ammo-aa",
+                      "contact",
+                      "drop",
+                      "art",
+                      "ammo-art",
+                      "press",
+                      "rotor",
+                      "regulator",
+                      "bearing",
+                      "gun-precision",
+                      "ammo-ap",
+                      "plate-light"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 42,
+                  "minItems": 0,
+                  "type": "array"
+                },
+                "item": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "items": {
+                  "items": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "job": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "kind": {
+                  "enum": [
+                    "hull-xs",
+                    "hull-s",
+                    "hull-m",
+                    "hull-l",
+                    "jet",
+                    "cell",
+                    "traction-cell",
+                    "cpu",
+                    "locator",
+                    "wave",
+                    "motor-light",
+                    "motor-heavy",
+                    "left-light",
+                    "right-light",
+                    "left-medium",
+                    "right-medium",
+                    "left-large",
+                    "right-large",
+                    "gun-light",
+                    "ammo-light",
+                    "gun-medium",
+                    "ammo-medium",
+                    "gun-heavy",
+                    "ammo-heavy",
+                    "manipulator",
+                    "conveyor-components",
+                    "bridge-crane",
+                    "tool",
+                    "plate",
+                    "anti-air",
+                    "ammo-aa",
+                    "contact",
+                    "drop",
+                    "art",
+                    "ammo-art",
+                    "press",
+                    "rotor",
+                    "regulator",
+                    "bearing",
+                    "gun-precision",
+                    "ammo-ap",
+                    "plate-light"
+                  ],
+                  "type": "string"
+                },
+                "limit": {
+                  "maximum": 8000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "metal": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 40,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "on": {
+                  "type": "boolean"
+                },
+                "points": {
+                  "maximum": 1920,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "repeat": {
+                  "type": "boolean"
+                },
+                "target": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "targetPart": {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": {
+                  "enum": [
+                    "move",
+                    "attackMove",
+                    "patrol",
+                    "attack",
+                    "guard",
+                    "collect",
+                    "inspect",
+                    "cancel",
+                    "filter",
+                    "pursue",
+                    "autoFire",
+                    "repeat",
+                    "stop",
+                    "hold",
+                    "scan",
+                    "reload",
+                    "deliver",
+                    "return",
+                    "stock",
+                    "supply",
+                    "formation",
+                    "repair",
+                    "loadId",
+                    "loadRaw",
+                    "unloadRaw",
+                    "handoff",
+                    "passRaw",
+                    "dropCargo",
+                    "refit",
+                    "swapCpu",
+                    "boardSwap",
+                    "flare",
+                    "service",
+                    "touch",
+                    "release",
+                    "salvo",
+                    "pulse",
+                    "build",
+                    "expand",
+                    "installRecycler",
+                    "make",
+                    "scrap",
+                    "cancelJob",
+                    "rally"
+                  ],
+                  "type": "string"
+                },
+                "units": {
+                  "items": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxItems": 420,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "x": {
+                  "maximum": 384000,
+                  "minimum": -384000,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 384000,
+                  "minimum": -384000,
+                  "type": "integer"
+                },
+                "z": {
+                  "maximum": 24000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "maxItems": 16,
+            "minItems": 0,
+            "type": "array"
+          },
+          "points": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "maximum": 384000,
+                  "minimum": -384000,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 384000,
+                  "minimum": -384000,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "maxItems": 24,
+            "minItems": 0,
+            "type": "array"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "name": "suggest"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Local controls, selected units, revision, free hotkeys, customization grants and examples. No file or arbitrary code access.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "read_client"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check a proposed local customization on side observations. Does not publish or issue orders. Icon points are line strips in a 24×24 grid.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "hint": {
+                  "maxLength": 118,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "icon": {
+                  "items": {
+                    "items": {
+                      "items": {
+                        "maximum": 24,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    "maxItems": 20,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "id": {
+                  "maxLength": 24,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "key": {
+                  "maxLength": 7,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 14,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "steps": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "move",
+                          "attackMove",
+                          "patrol",
+                          "attack",
+                          "guard",
+                          "collect",
+                          "inspect",
+                          "pursue",
+                          "autoFire",
+                          "repeat",
+                          "stop",
+                          "hold",
+                          "scan",
+                          "reload",
+                          "deliver",
+                          "return",
+                          "formation",
+                          "repair",
+                          "supply"
+                        ],
+                        "type": "string"
+                      },
+                      "gap": {
+                        "maximum": 30,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "x": {
+                            "maximum": 384000,
+                            "minimum": -384000,
+                            "type": "integer"
+                          },
+                          "y": {
+                            "maximum": 384000,
+                            "minimum": -384000,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ],
+                        "type": "object"
+                      },
+                      "on": {
+                        "type": "boolean"
+                      },
+                      "select": {
+                        "enum": [
+                          "all",
+                          "idle",
+                          "air",
+                          "ground",
+                          "armed",
+                          "harvesters",
+                          "damaged",
+                          "lowEnergy",
+                          "emptyMagazine",
+                          "withCargo"
+                        ],
+                        "type": "string"
+                      },
+                      "shape": {
+                        "enum": [
+                          "wedge",
+                          "column",
+                          "line",
+                          "square"
+                        ],
+                        "type": "string"
+                      },
+                      "wait": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 8,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "hint",
+                "icon",
+                "steps"
+              ],
+              "type": "object"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "base": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mapSide": {
+            "enum": [
+              "left",
+              "right"
+            ],
+            "type": "string"
+          },
+          "monitor": {
+            "enum": [
+              "events",
+              "cargo",
+              "integrity",
+              "energy",
+              "production",
+              "none"
+            ],
+            "type": "string"
+          },
+          "preset": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "maxLength": 24,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "parts": {
+                "items": {
+                  "enum": [
+                    "hull-xs",
+                    "hull-s",
+                    "hull-m",
+                    "hull-l",
+                    "jet",
+                    "cell",
+                    "traction-cell",
+                    "cpu",
+                    "locator",
+                    "wave",
+                    "motor-light",
+                    "motor-heavy",
+                    "left-light",
+                    "right-light",
+                    "left-medium",
+                    "right-medium",
+                    "left-large",
+                    "right-large",
+                    "gun-light",
+                    "ammo-light",
+                    "gun-medium",
+                    "ammo-medium",
+                    "gun-heavy",
+                    "ammo-heavy",
+                    "manipulator",
+                    "conveyor-components",
+                    "bridge-crane",
+                    "tool",
+                    "plate",
+                    "anti-air",
+                    "ammo-aa",
+                    "contact",
+                    "drop",
+                    "art",
+                    "ammo-art",
+                    "press",
+                    "rotor",
+                    "regulator",
+                    "bearing",
+                    "gun-precision",
+                    "ammo-ap",
+                    "plate-light"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "parts"
+            ],
+            "type": "object"
+          },
+          "remove": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "theme": {
+            "enum": [
+              "ocean",
+              "ember",
+              "mint",
+              "violet",
+              "amber"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "base"
+        ],
+        "type": "object"
+      },
+      "name": "validate_client"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Apply a validated personal interface change. Requires an edit grant. Actions only run on a human gesture. No engine or permission changes.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "hint": {
+                  "maxLength": 118,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "icon": {
+                  "items": {
+                    "items": {
+                      "items": {
+                        "maximum": 24,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    "maxItems": 20,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "id": {
+                  "maxLength": 24,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "key": {
+                  "maxLength": 7,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "label": {
+                  "maxLength": 14,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "steps": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "enum": [
+                          "move",
+                          "attackMove",
+                          "patrol",
+                          "attack",
+                          "guard",
+                          "collect",
+                          "inspect",
+                          "pursue",
+                          "autoFire",
+                          "repeat",
+                          "stop",
+                          "hold",
+                          "scan",
+                          "reload",
+                          "deliver",
+                          "return",
+                          "formation",
+                          "repair",
+                          "supply"
+                        ],
+                        "type": "string"
+                      },
+                      "gap": {
+                        "maximum": 30,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "x": {
+                            "maximum": 384000,
+                            "minimum": -384000,
+                            "type": "integer"
+                          },
+                          "y": {
+                            "maximum": 384000,
+                            "minimum": -384000,
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ],
+                        "type": "object"
+                      },
+                      "on": {
+                        "type": "boolean"
+                      },
+                      "select": {
+                        "enum": [
+                          "all",
+                          "idle",
+                          "air",
+                          "ground",
+                          "armed",
+                          "harvesters",
+                          "damaged",
+                          "lowEnergy",
+                          "emptyMagazine",
+                          "withCargo"
+                        ],
+                        "type": "string"
+                      },
+                      "shape": {
+                        "enum": [
+                          "wedge",
+                          "column",
+                          "line",
+                          "square"
+                        ],
+                        "type": "string"
+                      },
+                      "wait": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 8,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "hint",
+                "icon",
+                "steps"
+              ],
+              "type": "object"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "base": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mapSide": {
+            "enum": [
+              "left",
+              "right"
+            ],
+            "type": "string"
+          },
+          "monitor": {
+            "enum": [
+              "events",
+              "cargo",
+              "integrity",
+              "energy",
+              "production",
+              "none"
+            ],
+            "type": "string"
+          },
+          "preset": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "maxLength": 24,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              "parts": {
+                "items": {
+                  "enum": [
+                    "hull-xs",
+                    "hull-s",
+                    "hull-m",
+                    "hull-l",
+                    "jet",
+                    "cell",
+                    "traction-cell",
+                    "cpu",
+                    "locator",
+                    "wave",
+                    "motor-light",
+                    "motor-heavy",
+                    "left-light",
+                    "right-light",
+                    "left-medium",
+                    "right-medium",
+                    "left-large",
+                    "right-large",
+                    "gun-light",
+                    "ammo-light",
+                    "gun-medium",
+                    "ammo-medium",
+                    "gun-heavy",
+                    "ammo-heavy",
+                    "manipulator",
+                    "conveyor-components",
+                    "bridge-crane",
+                    "tool",
+                    "plate",
+                    "anti-air",
+                    "ammo-aa",
+                    "contact",
+                    "drop",
+                    "art",
+                    "ammo-art",
+                    "press",
+                    "rotor",
+                    "regulator",
+                    "bearing",
+                    "gun-precision",
+                    "ammo-ap",
+                    "plate-light"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "parts"
+            ],
+            "type": "object"
+          },
+          "remove": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array"
+          },
+          "theme": {
+            "enum": [
+              "ocean",
+              "ember",
+              "mint",
+              "violet",
+              "amber"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "base"
+        ],
+        "type": "object"
+      },
+      "name": "change_client"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Restore the previous client revision without undoing accepted orders.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base"
+        ],
+        "type": "object"
+      },
+      "name": "undo_client"
+    }
+  ],
+  "version": "0.0.44-alpha-00"
+}

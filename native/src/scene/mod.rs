@@ -1,0 +1,155 @@
+pub mod camera;
+mod effects;
+mod field;
+pub mod frame;
+mod gpu;
+mod layout;
+mod material;
+mod mesh;
+mod motion;
+mod pipeline;
+mod terrain;
+mod textures;
+mod timing;
+mod tracks;
+pub use field::Display;
+
+use crate::profile::Quality;
+use egui::TextureId;
+use egui_wgpu::RenderState;
+use glam::{Mat4, Vec3, Vec4};
+use mesh::Key;
+use motion::Rigs;
+use pipeline::Scene;
+use std::path::Path;
+use w22_protocol::catalog::Part;
+
+pub fn paint(side: usize) -> Vec3 {
+    match side {
+        0 => Vec3::new(0.048, 0.392, 0.965),
+        1 => Vec3::new(0.724, 0.022, 0.042),
+        2 => Vec3::new(0.043, 0.676, 0.357),
+        _ => Vec3::new(0.942, 0.416, 0.046),
+    }
+}
+pub struct Renderer {
+    gpu: gpu::Gpu,
+    rigs: Rigs,
+    halls: [motion::Hall; 4],
+    payloads: effects::Payloads,
+}
+fn camera(center: Vec3, direction: Vec3, up: Vec3, span: f32, aspect: f32, depth: f32) -> Mat4 {
+    let y = span * 0.5;
+    let x = aspect * y;
+    glam::camera::rh::proj::directx::orthographic(-x, x, -y, y, 0.01, 2. * depth)
+        * glam::camera::rh::view::look_at_mat4(center + direction * depth, center, up)
+}
+fn lights(at: Vec3, span: f32, q: Quality) -> (Mat4, Mat4) {
+    let sun = Vec3::new(-0.52, 0.84, 0.34).normalize();
+    let near = if q.shadows > 1 {
+        (span * 0.69).min(96.)
+    } else {
+        span.min(118.)
+    };
+    let depth = span.clamp(8., 860.) + 40.;
+    (
+        camera(at, sun, Vec3::Y, near, 1., depth),
+        camera(at, sun, Vec3::Y, span * 1.22, 1., depth),
+    )
+}
+
+impl Renderer {
+    pub fn new(rs: &RenderState, root: &Path, q: Quality) -> Self {
+        let rigs = Rigs::new();
+        let gpu = gpu::Gpu::new(rs, root, rigs.book.clone(), q);
+        Self {
+            gpu,
+            rigs,
+            halls: Default::default(),
+            payloads: Default::default(),
+        }
+    }
+    pub fn busy(&self) -> bool {
+        self.gpu.busy()
+    }
+    pub fn take_gpu_time(&mut self) -> Option<f32> {
+        self.gpu.time()
+    }
+    pub fn set_plan(&mut self, path: crate::adaptive::Path) {
+        self.gpu.path = path
+    }
+    pub fn error(&self) -> Option<&str> {
+        self.gpu.error.as_deref()
+    }
+    pub fn preview(
+        &mut self,
+        parts: &[Part],
+        side: usize,
+        q: Quality,
+        wh: [u32; 2],
+        yaw: f32,
+        time: f32,
+    ) -> Option<TextureId> {
+        let q = self.gpu.quality(q);
+        let rig = self.rigs.fit(parts)?;
+        self.gpu.begin(q, None, &[]);
+        let aspect = wh[0] as f32 / wh[1].max(1) as f32;
+        let size = rig.bounds.size();
+        let span = (size.x.hypot(size.z) * 0.63 + size.y * 0.89).max(size.x.hypot(size.z) / aspect) * 1.13;
+        let origin = rig.bounds.center();
+        let eye = Vec3::new(yaw.sin(), 0.645, yaw.cos()).normalize();
+        let view = camera(origin, eye, Vec3::Y, span, aspect, 80.);
+        let (near, far) = lights(origin, span * aspect.max(1.) * 1.23, q);
+        let ppm = wh[1] as f32 / span;
+        let disc = 0.56 * size.x.hypot(size.z);
+        let at = Vec3::new(origin.x, -0.002, origin.z);
+        let floor = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(disc * 1.15, 1., disc * 1.15));
+        self.gpu.draw(&Key::Plane, floor, Vec3::ONE, 2., 1.);
+        let flying = parts.contains(&Part::Jet);
+        let pose = motion::Pose {
+            time,
+            thrust: 0.31,
+            stroke: 0.63 * (time * 1.42).sin().powi(10),
+            charge: 0.14 * (time * 1.32).sin().abs(),
+            travel: time * 0.16,
+            fold: 0.63 + 0.12 * (time * 0.7).sin(),
+            turn: (time * 0.50).sin() * 0.49,
+            pitch: 0.2 + 0.075 * time.sin(),
+            ..Default::default()
+        };
+        motion::contact(
+            &mut self.gpu,
+            Mat4::from_translation(at + Vec3::Y * 0.003),
+            size.x * 0.71,
+            size.z * 0.71,
+            0.68,
+        );
+        let lift = if flying {
+            size.y * (0.14 + 0.034 * (time * 1.8).sin())
+        } else {
+            0.
+        };
+        motion::unit(
+            &mut self.gpu,
+            &self.rigs.book,
+            &rig,
+            Mat4::from_translation(Vec3::Y * lift),
+            paint(side),
+            q.models,
+            ppm,
+            pose,
+        );
+        Some(self.gpu.render(
+            wh,
+            Scene {
+                view,
+                eye: eye.extend(time),
+                light_near: near,
+                light_far: far,
+                quality: Vec4::new(q.materials as f32, q.lights as f32, q.shadows as f32, 1.),
+                flash: Vec4::ZERO,
+                volume: Vec4::ZERO,
+            },
+        ))
+    }
+}

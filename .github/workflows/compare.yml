@@ -1,57 +1,87 @@
-name: Compare every tick
+name: Проверка ядра и клиента на трёх платформах
 on:
   workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
-  record:
-    runs-on: windows-2025
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24.22.3'
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm test
-      - run: node tools/determinism.mjs dist/windows
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-108000
-          path: dist/windows/
-          if-no-files-found: error
-          retention-days: 7
-
-  replay:
-    needs: record
+  candidate:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+        include:
+          - os: windows-2025
+            platform: win32-x64
+            ext: .exe
+          - os: macos-15
+            platform: darwin-arm64
+            ext: ''
+          - os: macos-15-intel
+            platform: darwin-x64
+            ext: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 115
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: "3"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      RUST_BACKTRACE: "1"
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Native Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          rustup override set 1.99.1
+          rustc --version --verbose
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: '24.22.3'
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+          key: cargo-deps-1.99.1-${{ matrix.platform }}-${{ hashFiles('native/Cargo.lock') }}
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            native/target/release/deps
+            native/target/release/build
+            native/target/release/.fingerprint
+      - name: Compile the client, the engine and the adapter
+        working-directory: native
+        run: cargo build --locked --release --workspace --bins --example verify
+      - name: Verify the native distribution interfaces
+        run: |
+          native/target/release/w22-pack${{ matrix.ext }} candidate
+          echo "Source $GITHUB_SHA"
+          test -f "out/candidate/w22-core${{ matrix.ext }}"
+          native/target/release/w22ndc${{ matrix.ext }} --check
+      - name: Compare 108000 ticks with seven restores
+        run: |
+          native/target/release/examples/verify${{ matrix.ext }} out/candidate/ticks.bin > out/candidate/trace.json
+          cat out/candidate/trace.json
+      - name: Native engine, desktop, adapter and updater tests
+        working-directory: native
+        run: cargo test --locked --workspace -- --test-threads=2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 14
+          path: out/candidate/
+
+  compare:
+    needs: candidate
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-108000
-          path: dist/windows
-      - run: pnpm test
-      - run: node tools/determinism.mjs dist/mac dist/windows
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: ${{ matrix.runner }}-108000
-          path: dist/mac/
-          retention-days: 7
+          pattern: native-*
+          path: out/compare
+      - name: Require identical states and MCP schemas
+        shell: pwsh
+        run: ./tools/compare.ps1 -Folder out/compare

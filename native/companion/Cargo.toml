@@ -1,0 +1,24 @@
+[package]
+name = "w22-companion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "w22-mcp"
+path = "src/main.rs"
+
+[dependencies]
+w22-protocol = { path = "../protocol" }
+w22-orders = { path = "../planner" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+interprocess = "2.4.11"
+rand_core = { version = "0.6", features = ["getrandom"] }
+tempfile = "3"
+
+[dev-dependencies]
+# Build real observations for integration tests only.
+w22-core = { path = "../engine" }

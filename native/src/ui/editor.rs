@@ -1,0 +1,732 @@
+mod library;
+mod picking;
+mod production;
+use super::*;
+use crate::scene::Renderer;
+use egui::{Color32, CursorIcon, Sense};
+use std::collections::{BTreeMap, BTreeSet};
+use w22_orders::selection::{Choice, Locks, choose};
+use w22_protocol::{
+    catalog::{Blueprint, EXTEND, Hull, Item, PARTS, Part, RECYCLER, UPGRADE, defaults, salvage},
+    fitting::{measure, measures},
+    math::HZ,
+    orders::clean,
+};
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Tab {
+    Rig,
+    Storage,
+    Parts,
+    Factory,
+}
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Detail {
+    Rows,
+    Add,
+    Replace(usize),
+    Manual(usize),
+}
+#[derive(PartialEq, Eq)]
+struct CacheKey {
+    project: Blueprint,
+    stock: Vec<Item>,
+    tier: i64,
+    locks: Locks,
+}
+#[derive(Clone)]
+struct Evaluation {
+    choice: Choice,
+    actual: Vec<Item>,
+}
+impl Evaluation {
+    fn new(project: &Blueprint, stock: Option<&View>, locks: &Locks) -> Self {
+        let nominal: Vec<_> = project
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| Item::new(kind, i as i64 + 1))
+            .collect();
+        if let Some(v) = stock {
+            let choice = choose(project, &v.warehouse, v.tier, locks);
+            let actual = nominal
+                .iter()
+                .enumerate()
+                .map(|(i, n)| choice.slots[i].unwrap_or(*n))
+                .collect();
+            Self { choice, actual }
+        } else {
+            let choice = Choice {
+                slots: nominal.iter().copied().map(Some).collect(),
+                missing: vec![],
+                status: measure(&nominal),
+            };
+            Self {
+                choice,
+                actual: nominal,
+            }
+        }
+    }
+}
+
+pub(super) struct Editor {
+    draft: Blueprint,
+    locks: Locks,
+    cache: Option<(CacheKey, Evaluation)>,
+    tab: Tab,
+    detail: Detail,
+    editing: bool,
+    search: String,
+    term: String,
+    stock_term: String,
+    scroll: f32,
+    vertical: f32,
+    stock_y: f32,
+    export_y: f32,
+    yaw: f32,
+    spin: bool,
+    selected: Option<Id>,
+    pick: Part,
+    detail_y: f32,
+    confirm: Option<String>,
+    scrap: Option<Id>,
+    last_view: Option<String>,
+    built: Option<u64>,
+    scroll_parts: f32,
+}
+impl Editor {
+    pub(super) fn new(profile: &Profile) -> Self {
+        Self {
+            draft: profile
+                .projects
+                .first()
+                .cloned()
+                .unwrap_or_else(|| defaults().remove(0)),
+            locks: Locks::new(),
+            cache: None,
+            tab: Tab::Rig,
+            detail: Detail::Rows,
+            editing: false,
+            search: String::new(),
+            term: String::new(),
+            stock_term: String::new(),
+            scroll: 0.,
+            vertical: 0.,
+            stock_y: 0.,
+            export_y: 0.,
+            yaw: -0.74,
+            spin: true,
+            selected: None,
+            pick: Part::Cell,
+            detail_y: 0.,
+            confirm: None,
+            scrap: None,
+            last_view: None,
+            built: None,
+            scroll_parts: 0.,
+        }
+    }
+    fn select(&mut self, project: &Blueprint) {
+        self.draft = project.clone();
+        self.locks.clear();
+        self.cache = None;
+        self.detail = Detail::Rows;
+        self.tab = Tab::Rig;
+        self.editing = false;
+        self.vertical = 0.;
+        self.term.clear();
+        self.confirm = None;
+        self.scrap = None;
+    }
+    fn reset_work(&mut self, seed: Option<&str>) {
+        if self.last_view.as_deref() != seed {
+            self.locks.clear();
+            self.cache = None;
+            self.last_view = seed.map(str::to_owned);
+            self.selected = None;
+            self.built = None;
+        }
+    }
+    fn evaluate(&mut self, stock: Option<&View>) -> Evaluation {
+        if let Some((key, value)) = &self.cache
+            && key.project == self.draft
+            && key.locks == self.locks
+            && key.tier == stock.map_or(-1, |v| v.tier)
+            && key.stock.as_slice() == stock.map_or(&[][..], |v| v.warehouse.as_slice())
+        {
+            return value.clone();
+        }
+        let key = CacheKey {
+            project: self.draft.clone(),
+            stock: stock.map(|v| v.warehouse.clone()).unwrap_or_default(),
+            tier: stock.map_or(-1, |v| v.tier),
+            locks: self.locks.clone(),
+        };
+        let value = Evaluation::new(&self.draft, stock, &self.locks);
+        self.cache = Some((key, value.clone()));
+        value
+    }
+    fn next_id(profile: &Profile) -> String {
+        (1..)
+            .map(|id| format!("P-{id:04}"))
+            .find(|k| profile.projects.iter().all(|p| p.id != *k))
+            .unwrap()
+    }
+    fn save(&mut self, profile: &mut Profile, copy: bool) -> Result<(), &'static str> {
+        let mut next = profile.clone();
+        let mut draft = self.draft.clone();
+        draft.name = draft.name.trim().to_owned();
+        if !clean(&draft.name, 40) {
+            return Err("Укажите название до 40 символов");
+        }
+        if draft.parts.len() > 58 {
+            return Err("В проекте слишком много деталей");
+        }
+        if copy || draft.id.is_empty() {
+            if next.projects.len() >= 128 {
+                return Err("В библиотеке уже 128 проектов");
+            }
+            draft.id = Self::next_id(profile);
+            if copy && next.projects.iter().any(|b| b.name == draft.name) {
+                let mut name = draft.name.clone();
+                while name.encode_utf16().count() > 31 {
+                    name.pop();
+                }
+                draft.name = format!("{name} · копия");
+            }
+            next.projects.push(draft.clone());
+        } else if let Some(item) = next.projects.iter_mut().find(|p| p.id == draft.id) {
+            *item = draft.clone()
+        } else {
+            return Err("Проект уже удалён");
+        }
+        if next.save().is_err() {
+            return Err("Не удалось записать библиотеку");
+        }
+        *profile = next;
+        self.draft = draft;
+        self.editing = false;
+        self.search.clear();
+        Ok(())
+    }
+    fn detach(&mut self, i: usize) {
+        if i >= self.draft.parts.len() {
+            return;
+        }
+        self.draft.parts.remove(i);
+        self.locks = std::mem::take(&mut self.locks)
+            .into_iter()
+            .filter(|(k, _)| *k != i)
+            .map(|(k, id)| (if k > i { k - 1 } else { k }, id))
+            .collect();
+        self.editing = true;
+    }
+    fn insert(&mut self, part: Part, slot: Option<usize>) {
+        let present = self.draft.parts.iter().position(|k| k.hull().is_some());
+        if let Some(i) = if part.hull().is_some() {
+            present.or(slot)
+        } else {
+            slot
+        } {
+            self.draft.parts[i] = part;
+            self.locks.remove(&i);
+        } else if self.draft.parts.len() < 58 {
+            if part.hull().is_some() {
+                self.draft.parts.insert(0, part);
+                self.locks = std::mem::take(&mut self.locks)
+                    .into_iter()
+                    .map(|(i, id)| (i + 1, id))
+                    .collect();
+            } else {
+                self.draft.parts.push(part);
+                self.vertical = f32::MAX;
+            }
+        }
+        self.detail = Detail::Rows;
+        self.editing = true;
+    }
+    fn pick_lock(&mut self, i: usize, item: Id) {
+        self.locks.retain(|_, v| *v != item);
+        self.locks.insert(i, item);
+        self.detail = Detail::Rows;
+        self.editing = true;
+    }
+}
+
+fn kilogram(g: i64) -> String {
+    if g >= 1000000 {
+        format!("{:.2} т", g as f64 / 1e6)
+    } else {
+        format!("{:.1} кг", g as f64 / 1000.)
+    }
+    .replace('.', ",")
+}
+fn cost(g: i64) -> String {
+    format!("{:.2}", g as f64 * 0.01).replace('.', ",")
+}
+fn size(g: i64) -> String {
+    format!("{:.4}", g as f64 / 10000.).replace('.', ",")
+}
+fn time(n: i64) -> String {
+    format!("{} с", (n + HZ - 1) / HZ)
+}
+fn label_item(item: Item) -> String {
+    format!("№ {}", item.id)
+}
+fn row(r: Rect, top: f32, height: f32) -> Rect {
+    box_at(r.left(), r.top() + top, r.width(), height)
+}
+fn column(r: Rect, x: f32, w: f32) -> Rect {
+    box_at(r.left() + x, r.top(), w, r.height())
+}
+fn level(tier: i64) -> &'static str {
+    ["S", "M", "L"][tier.clamp(0, 2) as usize]
+}
+fn tone(p: &Pen<'_>, score: i64) -> Color32 {
+    if score < 75 {
+        p.c.red
+    } else if score < 86 {
+        p.c.amber
+    } else {
+        p.c.good
+    }
+}
+
+impl Editor {
+    pub(super) fn dismiss_detail(&mut self) -> bool {
+        if self.confirm.take().is_some() || self.scrap.take().is_some() {
+            true
+        } else if self.detail != Detail::Rows {
+            self.detail = Detail::Rows;
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn delivered(&mut self, number: u64, code: &str) -> bool {
+        if self.built != Some(number) {
+            return false;
+        }
+        self.built = None;
+        if code == "OK" {
+            self.locks.clear();
+            self.cache = None;
+            self.tab = Tab::Factory;
+            return true;
+        }
+        true
+    }
+    fn header(&mut self, ui: &mut Ui, p: &Pen<'_>, header: Rect, stock: Option<&View>) -> bool {
+        let s = p.s;
+        let c = p.c;
+        let name = if stock.is_some() {
+            if self.editing && self.tab == Tab::Rig {
+                "Изменить комплект"
+            } else {
+                "Цех и склад"
+            }
+        } else {
+            "Пресеты"
+        };
+        p.left(header, name, title(28.8 * s), c.text);
+        let x = if self.editing && stock.is_some() && self.tab == Tab::Rig {
+            335.
+        } else {
+            187.
+        };
+        let tag = stock.map_or("Вне матча".to_owned(), |v| {
+            if self.editing && self.tab == Tab::Rig {
+                "Одна машина".into()
+            } else {
+                format!("Класс {}", level(v.tier))
+            }
+        });
+        p.label(
+            box_at(
+                header.left() + x * s,
+                header.center().y - 12. * s,
+                109. * s,
+                24. * s,
+            ),
+            &tag,
+            if self.editing && stock.is_some() {
+                c.amber
+            } else {
+                c.accent
+            },
+        );
+        if stock.is_some() {
+            let tabs = [
+                (Tab::Rig, "grid", "Сборка"),
+                (Tab::Storage, "box", "Склад"),
+                (Tab::Parts, "wrench", "Детали"),
+                (Tab::Factory, "factory", "Линии"),
+            ];
+            for (i, (tab, icon, name)) in tabs.into_iter().enumerate() {
+                let r = box_at(
+                    header.right() + (-595. + 134. * i as f32) * s,
+                    header.center().y - 17. * s,
+                    126. * s,
+                    34. * s,
+                );
+                if p.button(
+                    ui,
+                    ("worktab", i),
+                    r,
+                    icon,
+                    name,
+                    if self.tab == tab {
+                        Kind::Primary
+                    } else {
+                        Kind::Normal
+                    },
+                ) {
+                    self.tab = tab;
+                    self.confirm = None;
+                    self.scrap = None;
+                }
+            }
+        } else if let Some(b) = defaults().into_iter().find(|b| b.id == self.draft.id) {
+            let r = box_at(
+                header.right() - 264. * s,
+                header.center().y - 17. * s,
+                207. * s,
+                34. * s,
+            );
+            if p.button(ui, "factory-reset", r, "undo", "Вернуть исходный", Kind::Normal) {
+                self.select(&b);
+                self.editing = true;
+            }
+        } else if !self.draft.id.is_empty() {
+            let r = box_at(
+                header.right() - 240. * s,
+                header.center().y - 17. * s,
+                182. * s,
+                34. * s,
+            );
+            if p.button(ui, "drop-project", r, "bin", "Удалить пресет", Kind::Danger) {
+                self.confirm = Some(self.draft.id.clone())
+            }
+        }
+        p.button(
+            ui,
+            "editor-close",
+            centred(header.right() - 16. * s, header.center().y, 32. * s),
+            "x",
+            "",
+            Kind::Normal,
+        )
+    }
+}
+
+impl Client {
+    pub(super) fn workbench(&mut self, ui: &mut Ui, p: &Pen<'_>) {
+        let s = p.s;
+        let c = p.c;
+        let r = p.page(1298., 715.);
+        let header = row(r.shrink2(vec2(25. * s, 0.)), 8. * s, 60. * s);
+        let footer = row(r.shrink2(vec2(25. * s, 0.)), r.height() - 68. * s, 68. * s);
+        let body = Rect::from_min_max(
+            pos2(header.left(), r.top() + 88. * s),
+            pos2(footer.right(), footer.top() - 16. * s),
+        );
+        let mut editor = self.editor.take().unwrap_or_else(|| Editor::new(&self.profile));
+        let stock = if self.page == Page::Workshop {
+            self.view.as_deref()
+        } else {
+            None
+        };
+        editor.reset_work(stock.map(|v| v.seed.as_str()));
+        if stock.is_none() {
+            editor.tab = Tab::Rig;
+        }
+        let mut send = None;
+        let mut message = None;
+        let mut go = None;
+        p.card(r);
+        for y in [r.top() + 74. * s, footer.top()] {
+            p.line(pos2(r.left(), y), pos2(r.right(), y), c.border)
+        }
+        let close = editor.header(ui, p, header, stock);
+        let mut save = None;
+        if let Some(v) = stock
+            && editor.tab != Tab::Rig
+        {
+            editor.production(ui, p, body, footer, v, &mut send);
+        } else {
+            let library = column(body, 0., body.width() * 0.219);
+            let center = column(body, library.width() + 36. * s, body.width() * 0.31);
+            let right = Rect::from_min_max(pos2(center.right() + 34. * s, body.top()), body.max);
+            for x in [library.right() + 16. * s, center.right() + 17. * s] {
+                p.line(pos2(x, body.top()), pos2(x, body.bottom()), c.border)
+            }
+            if self.ai.state.layout.presets.is_empty() {
+                editor.shelf(ui, p, library, &self.profile, stock)
+            } else {
+                let mut local = self.profile.clone();
+                local
+                    .projects
+                    .extend(self.ai.state.layout.presets.iter().cloned().map(|mut b| {
+                        b.id = format!("AI-{}", b.id);
+                        b
+                    }));
+                editor.shelf(ui, p, library, &local, stock);
+            }
+            let first = editor.evaluate(stock);
+            editor.rows(ui, p, right, stock, &first);
+            let value = editor.evaluate(stock);
+            let q = self.profile.quality;
+            let scene = self
+                .scene
+                .get_or_insert_with(|| Renderer::new(&self.graphics, &self.assets, q));
+            editor.inspect_rig(
+                ui,
+                p,
+                center,
+                scene,
+                &self.profile,
+                &value,
+                stock.map_or(0, |v| v.side),
+                self.age.elapsed().as_secs_f32(),
+                self.last.elapsed().as_secs_f32().min(0.10),
+            );
+            if let Some(e) = scene.error() {
+                message = Some((e.to_string(), true))
+            }
+            let control = |offset: f32, w: f32| {
+                box_at(
+                    footer.right() - offset * s,
+                    footer.center().y - 18. * s,
+                    w * s,
+                    36. * s,
+                )
+            };
+            let in_game = stock.is_some();
+            if let Some(v) = stock {
+                let free = v.lines.iter().filter(|x| x.job.is_none()).count();
+                let text = if free == 0 {
+                    format!("В очереди  {}", v.queue.len())
+                } else {
+                    format!("Свободно линий  {} / {}", free, v.lines.len())
+                };
+                p.left(
+                    footer,
+                    text,
+                    bold(13.3 * s),
+                    if free == 0 { c.amber } else { c.good },
+                );
+                if p.button(
+                    ui,
+                    "library",
+                    box_at(
+                        footer.left() + 198. * s,
+                        footer.center().y - 16. * s,
+                        215. * s,
+                        32. * s,
+                    ),
+                    "book",
+                    "Библиотека пресетов",
+                    Kind::Normal,
+                ) {
+                    go = Some(Page::Presets)
+                }
+                let filled = editor.built.is_none()
+                    && value.choice.status.is_ok()
+                    && clean(&editor.draft.name, 40)
+                    && !v.eliminated;
+                let label = if editor.built.is_some() {
+                    "Заказ принят…"
+                } else if editor.editing {
+                    "Собрать один раз"
+                } else {
+                    "Собрать"
+                };
+                if p.button(
+                    ui,
+                    "build-once",
+                    control(209., 209.),
+                    "plus",
+                    label,
+                    if filled { Kind::Primary } else { Kind::Disabled },
+                ) {
+                    match value.choice.order(&editor.draft) {
+                        Ok(order) => send = Some(order),
+                        Err(why) => message = Some((messages::why(why).into(), true)),
+                    }
+                }
+                if !editor.editing
+                    && p.button(
+                        ui,
+                        "alter",
+                        control(456., 233.),
+                        "edit",
+                        "Изменить перед сборкой",
+                        Kind::Normal,
+                    )
+                {
+                    editor.editing = true
+                }
+            } else {
+                p.icon(
+                    "info",
+                    footer.left_center() + vec2(10. * s, 0.),
+                    17. * s,
+                    c.accent,
+                );
+                p.left(
+                    column(footer, 27. * s, 472. * s),
+                    "В пресете сохраняется состав без складских номеров.",
+                    font(13.1 * s),
+                    c.soft,
+                );
+            }
+            if !in_game || editor.editing {
+                let offset = if in_game { 222. } else { 0. };
+                if !editor.draft.id.is_empty()
+                    && !editor.draft.id.starts_with("AI-")
+                    && p.button(
+                        ui,
+                        "update-blueprint",
+                        control(offset + 393., 184.),
+                        "save",
+                        "Обновить пресет",
+                        Kind::Normal,
+                    )
+                {
+                    save = Some(false)
+                }
+                let copy = !editor.draft.id.is_empty();
+                let label = if copy {
+                    "Сохранить копию"
+                } else {
+                    "Сохранить"
+                };
+                if p.button(
+                    ui,
+                    "copy-blueprint",
+                    control(offset + 198., 198.),
+                    "copy",
+                    label,
+                    if in_game { Kind::Normal } else { Kind::Primary },
+                ) {
+                    save = Some(copy)
+                }
+            }
+        }
+        if let Some(copy) = save {
+            message = Some(match editor.save(&mut self.profile, copy) {
+                Ok(_) => ("Пресет сохранён".into(), false),
+                Err(why) => (why.to_string(), true),
+            })
+        }
+        if let Some(id) = editor.confirm.clone() {
+            p.p.rect_filled(p.bounds, 0., Color32::from_black_alpha(148));
+            let pop = Rect::from_center_size(p.bounds.center(), vec2(440., 166.) * s);
+            p.card(pop);
+            let area = pop.shrink(23. * s);
+            p.left(
+                row(area, 0., 41. * s),
+                "Удалить свой пресет?",
+                bold(19. * s),
+                c.text,
+            );
+            if p.button(
+                ui,
+                "keep",
+                box_at(area.left(), area.bottom() - 36. * s, 183. * s, 36. * s),
+                "",
+                "Оставить",
+                Kind::Normal,
+            ) {
+                editor.confirm = None;
+            }
+            if p.button(
+                ui,
+                "confirm-project",
+                box_at(
+                    area.right() - 183. * s,
+                    area.bottom() - 36. * s,
+                    183. * s,
+                    36. * s,
+                ),
+                "bin",
+                "Удалить",
+                Kind::Danger,
+            ) {
+                let mut next = self.profile.clone();
+                next.projects.retain(|p| p.id != id || !p.id.starts_with("P-"));
+                if next.save().is_ok() {
+                    self.profile = next;
+                    editor.select(&self.profile.projects[0]);
+                } else {
+                    message = Some(("Не удалось сохранить библиотеку".into(), true))
+                }
+            }
+        }
+        if let Some(order) = send {
+            let once = order.op == Op::Build;
+            self.order(order);
+            if once {
+                editor.built = Some(self.serial)
+            }
+        }
+        self.editor = Some(editor);
+        if let Some((note, bad)) = message {
+            self.report(&note, bad)
+        }
+        if close {
+            self.back()
+        } else if let Some(page) = go {
+            self.push(page)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_change_to_one_machine_does_not_change_the_shelf_or_an_accepted_job() {
+        let profile = Profile::default();
+        let mut editor = Editor::new(&profile);
+        let mut stock = editor
+            .draft
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| Item::new(kind, i as i64 + 201))
+            .collect::<Vec<_>>();
+        let first = choose(&editor.draft, &stock, 0, &editor.locks);
+        let order = first.order(&editor.draft).unwrap();
+        editor.locks = first.assigned();
+        editor.draft.best = false;
+        let old = editor.draft.parts.iter().position(|k| *k == Part::Cell).unwrap();
+        let mut alternative = Item::new(Part::Cell, 50);
+        alternative.condition = 91;
+        stock.push(alternative);
+        editor.pick_lock(old, 50);
+        assert!(
+            choose(&editor.draft, &stock, 0, &editor.locks)
+                .order(&editor.draft)
+                .unwrap()
+                .items
+                .contains(&50)
+        );
+        editor.insert(Part::Cell, None);
+        assert_eq!(profile.projects, defaults());
+        assert!(!order.items.contains(&50));
+        editor.detach(old);
+        assert_eq!(editor.locks.len(), first.assigned().len() - 1);
+    }
+    #[test]
+    fn drafts_report_missing_control_and_wrong_chassis() {
+        let mut e = Editor::new(&Profile::default());
+        let index = e.draft.parts.iter().position(|p| *p == Part::Cpu).unwrap();
+        e.detach(index);
+        assert_eq!(e.evaluate(None).choice.status.unwrap_err(), "CONTROL");
+        e.insert(Part::Cpu, None);
+        assert!(e.evaluate(None).choice.status.is_ok());
+        e.insert(Part::HullL, Some(0));
+        assert!(e.evaluate(None).choice.status.is_err());
+    }
+}

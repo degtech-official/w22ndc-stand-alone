@@ -4,6 +4,12 @@
 *.pdf binary
 *.glb binary
 *.ttf binary
-*.mp4 binary
+*.mjpeg binary
+*.bin binary
+*.ico binary
+*.icns binary
 *.cmd text eol=crlf
 *.command text eol=lf
+release/rules.json -text
+release/rules.sig -text
+release/catalog.json -text

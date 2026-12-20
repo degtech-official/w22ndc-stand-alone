@@ -1,0 +1,384 @@
+use super::*;
+use crate::profile::KEYS;
+use egui::{CursorIcon, PointerButton, Sense};
+
+fn pressed(ui: &Ui, key: &str) -> bool {
+    let Some(key) = Key::from_name(key) else {
+        return false;
+    };
+    ui.input(|i|i.events.iter().any(|e|matches!(e,egui::Event::Key{key:k,physical_key,pressed:true,repeat:false,..} if physical_key.unwrap_or(*k)==key)))
+}
+impl Battle {
+    pub(super) fn where_is(v: &View, f: Option<Focus>) -> Option<Pos> {
+        Some(match f? {
+            Focus::Center => v.center.at,
+            Focus::Unit(id) => v.unit(id)?.body.at,
+            Focus::Pile(id) => v.site(id)?.at,
+            Focus::Contact(id) => v
+                .radar
+                .iter()
+                .find(|r| r.unit == id)
+                .map(|r| r.at)
+                .or_else(|| v.contact(id).map(|c| c.body.at))?,
+            Focus::Workshop => v.shop.hall.at,
+            Focus::Shop(side) => v.shops.iter().find(|shop| shop.side == side)?.shop.hall.at,
+        })
+    }
+    pub(super) fn choose(&mut self, focus: Option<Focus>, extend: bool) {
+        self.mode = None;
+        self.custom = None;
+        self.special = Mode::Normal;
+        self.page = 0;
+        if let Some(Focus::Unit(id)) = focus {
+            if !extend {
+                self.selection.clear()
+            }
+            if extend && self.selection.contains(&id) {
+                self.selection.retain(|n| *n != id)
+            } else {
+                self.selection.push(id)
+            }
+            self.focus = self.selection.first().copied().map(Focus::Unit)
+        } else if !extend {
+            self.selection.clear();
+            self.focus = focus
+        }
+    }
+    pub(super) fn jump(&mut self, v: &View, focus: Focus, select: bool) {
+        if let Some(at) = Self::where_is(v, Some(focus)) {
+            self.cam.jump(at);
+            if select {
+                self.choose(Some(focus), false)
+            }
+        }
+    }
+    pub(super) fn group(&mut self, v: &View, n: usize, save: bool, center: bool) {
+        if n > 9 {
+            return;
+        }
+        if save {
+            self.groups[n] = self.selection.clone();
+            return;
+        }
+        let mut ids = self.groups[n].clone();
+        ids.retain(|id| v.unit(*id).is_some());
+        if let Some(&first) = ids.first() {
+            let double = self
+                .last_group
+                .is_some_and(|(k, t)| k == n && t.elapsed().as_millis() < 420);
+            self.last_group = Some((n, Instant::now()));
+            self.choose(Some(Focus::Unit(first)), false);
+            self.selection = ids;
+            if center || double {
+                self.jump(v, Focus::Unit(first), false)
+            }
+        }
+    }
+    fn locate(&self, v: &View, frame: &Sample, cursor: Pos2, s: f32) -> Option<Focus> {
+        let mut result = None;
+        let mut distance = f32::MAX;
+        let k = self.cam.scale;
+        let mut check = |at: Pos, h: i64, r: f32, focus: Focus| {
+            let p = self.cam.project(at, h);
+            let d = p.distance(cursor);
+            if d <= r.max(11. * s) && d < distance {
+                result = Some(focus);
+                distance = d
+            }
+        };
+        for a in &frame.actors {
+            let b = a.body;
+            check(
+                b.at,
+                b.lift + b.height / 2,
+                b.radius as f32 * k * 1.27,
+                if b.side == v.side {
+                    Focus::Unit(b.id)
+                } else {
+                    Focus::Contact(b.id)
+                },
+            );
+        }
+        for r in &v.radar {
+            if !v.contact(r.unit).is_some_and(|c| c.visible) {
+                check(
+                    r.at,
+                    r.altitude - self.cam.map.ground(r.at),
+                    14. * s,
+                    Focus::Contact(r.unit),
+                );
+            }
+        }
+        check(v.center.at, 2800, 6840. * k, Focus::Center);
+        for c in &v.contacts {
+            let b = c.body;
+            if c.visible && b.hull.is_some() {
+                continue;
+            }
+            check(
+                b.at,
+                b.lift + b.height / 2,
+                b.radius as f32 * k,
+                Focus::Contact(b.id),
+            )
+        }
+        for p in v.piles.iter().filter(|p| !p.empty) {
+            check(p.at, 740, 2400. * k, Focus::Pile(p.id))
+        }
+        if result.is_some() {
+            return result;
+        }
+        for (f, shop) in std::iter::once((Focus::Workshop, &v.shop))
+            .chain(v.shops.iter().map(|b| (Focus::Shop(b.side), &b.shop)))
+        {
+            let h = shop.hall;
+            let a = self.cam.project(h.at.offset(-h.w, -h.d), h.h);
+            let b = self.cam.project(h.at.offset(h.w, h.d), 0);
+            let r = Rect::from_two_pos(a, b);
+            if r.contains(cursor) || cursor.distance(r.center()) < 12. * s {
+                return Some(f);
+            }
+        }
+        None
+    }
+    fn shortcuts(
+        &mut self,
+        ui: &Ui,
+        v: &View,
+        profile: &Profile,
+        layout: &Layout,
+        replay: bool,
+        out: &mut Vec<Action>,
+    ) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let m = ui.input(|i| i.modifiers);
+        for n in 0..10 {
+            if pressed(ui, &n.to_string()) {
+                self.group(v, n, m.command, false);
+                return;
+            }
+        }
+        if m.command || m.alt {
+            return;
+        }
+        if !replay {
+            let change =
+                ui.input(|s| i64::from(s.key_pressed(Key::PageUp)) - i64::from(s.key_pressed(Key::PageDown)));
+            if change != 0 {
+                let mut count = 0;
+                for u in self.units(v).filter(|u| u.body.air).take(32) {
+                    let z = (u.altitude + 2000 * change).clamp(0, 24000);
+                    out.push(Action::Send(equipment::height(u, z)));
+                    count += 1;
+                }
+                if count == 0 {
+                    out.push(Action::Tip("Выберите летающую машину"))
+                }
+                return;
+            }
+        }
+        if !replay
+            && let Some((n, _)) = layout
+                .buttons
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.key.as_ref().is_some_and(|k| pressed(ui, k)))
+        {
+            self.personal(v, layout, n, out);
+            return;
+        }
+        for (name, _, _) in KEYS {
+            if !pressed(ui, profile.key(name)) {
+                continue;
+            }
+            match name {
+                "overview" => self.cam.overview(),
+                "focus" => {
+                    if let Some(f) = self.focus {
+                        self.jump(v, f, false)
+                    }
+                }
+                "workshop" if !replay => out.push(Action::Open(Page::Workshop)),
+                _ if replay => {}
+                _ => {
+                    let op = match name {
+                        "move" => Op::Move,
+                        "attack" => Op::Attack,
+                        "guard" => Op::Guard,
+                        "patrol" => Op::Patrol,
+                        "hold" => Op::Hold,
+                        "stop" => Op::Stop,
+                        "auto" => self.automatic(v),
+                        "collect" => Op::Collect,
+                        "scan" => Op::Scan,
+                        "inspect" => Op::Inspect,
+                        "filter" => Op::Filter,
+                        "deliver" => Op::Deliver,
+                        "return" => Op::Return,
+                        "reload" => Op::Reload,
+                        _ => continue,
+                    };
+                    if self.any(v, op) {
+                        self.arm(v, op, out)
+                    }
+                }
+            }
+            break;
+        }
+    }
+    pub(super) fn control(
+        &mut self,
+        ui: &Ui,
+        v: &View,
+        sample: &Sample,
+        profile: &Profile,
+        layout: &Layout,
+        frames: Frames,
+        dt: f32,
+        replay: bool,
+        out: &mut Vec<Action>,
+    ) {
+        use PointerButton::*;
+        self.shortcuts(ui, v, profile, layout, replay, out);
+        self.hover = None;
+        let area = frames.area;
+        let response = ui.interact(area, egui::Id::unique("map-field"), Sense::click_and_drag());
+        let Some(mouse) = ui.input(|i| i.pointer.latest_pos()) else {
+            self.dragging = None;
+            return;
+        };
+        let m = ui.input(|i| i.modifiers);
+        let inside = area.contains(mouse);
+        let mut motion = ui.input(|i| {
+            let axis = |a, b| i.key_down(a) as i32 - i.key_down(b) as i32;
+            vec2(
+                axis(Key::ArrowRight, Key::ArrowLeft) as f32,
+                axis(Key::ArrowDown, Key::ArrowUp) as f32,
+            )
+        });
+        if inside && response.hovered() {
+            let (wheel, scale) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let flip = if profile.invert { -1. } else { 1. };
+            let speed = profile.scroll_speed as f32 * 0.01;
+            if (scale - 1.).abs() > 0.0001 {
+                self.cam.zoom(mouse, 1. / scale.clamp(0.65, 1.52))
+            } else if wheel.abs() > 0.001 {
+                self.cam
+                    .zoom(mouse, (-wheel * 0.0044 * flip * speed).clamp(-0.49, 0.49).exp())
+            }
+            if profile.edge && ui.input(|i| i.focused && !i.pointer.any_down()) {
+                if mouse.x - area.left() < 7. {
+                    motion.x -= 1.
+                }
+                if area.right() - mouse.x < 7. {
+                    motion.x += 1.
+                }
+                if mouse.y - area.top() < 7. {
+                    motion.y -= 1.
+                }
+                if area.bottom() - mouse.y < 7. {
+                    motion.y += 1.
+                }
+            }
+            self.hover = self.locate(v, sample, mouse, frames.s);
+            if self.mode.is_some() || self.custom.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::Crosshair)
+            } else if self.hover.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand)
+            }
+        }
+        if response.dragged_by(Middle) {
+            self.cam.pan(-ui.input(|i| i.pointer.delta()));
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        if motion != Vec2::ZERO {
+            self.cam
+                .pan(motion * (dt * frames.s * profile.scroll_speed as f32 * 6.6))
+        }
+        let alternate = profile.control_click && m.ctrl;
+        if self.custom.is_some() && !replay {
+            if response.secondary_clicked() || alternate && response.clicked_by(Primary) {
+                self.custom = None;
+                self.dragging = None;
+                return;
+            }
+            if response.drag_started_by(Primary) {
+                self.dragging = ui.input(|i| i.pointer.press_origin())
+            }
+            if response.clicked_by(Primary) || response.drag_stopped_by(Primary) {
+                if inside {
+                    self.commit_custom(v, layout, self.gesture(v, mouse), out)
+                }
+                self.dragging = None
+            }
+            return;
+        }
+        if response.drag_started_by(Primary) && !alternate && self.mode.is_none() {
+            self.dragging = ui.input(|i| i.pointer.press_origin());
+        }
+        if response.drag_stopped_by(Primary)
+            && let Some(start) = self.dragging.take()
+        {
+            let bounds = Rect::from_two_pos(mouse, start);
+            let mut ids = if m.shift { self.selection.clone() } else { vec![] };
+            for a in &sample.actors {
+                let b = a.body;
+                if b.side != v.side || !bounds.contains(self.cam.project(b.at, b.lift + b.height / 2)) {
+                    continue;
+                }
+                if ids.contains(&b.id) {
+                    ids.retain(|id| *id != b.id)
+                } else {
+                    ids.push(b.id)
+                }
+            }
+            self.selection = ids;
+            self.focus = self.selection.first().copied().map(Focus::Unit);
+            self.page = 0;
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.dragging = None
+        }
+        if !inside {
+            return;
+        }
+        let left = response.clicked_by(Primary);
+        let right = response.clicked_by(Secondary) || (left && alternate);
+        if left && !right && self.mode.is_none() {
+            let double = response.double_clicked_by(Primary);
+            if self.hover == Some(Focus::Workshop) && !replay {
+                self.choose(self.hover, false);
+                out.push(Action::Open(Page::Workshop))
+            } else {
+                self.choose(self.hover, m.shift);
+                if double && let Some(unit) = self.lead(v) {
+                    let hull = unit.hull;
+                    self.selection = v
+                        .units
+                        .iter()
+                        .filter(|u| u.hull == hull && self.cam.contains(u.body.at, 0))
+                        .map(|u| u.body.id)
+                        .collect()
+                }
+            }
+        } else if (left || right) && !replay {
+            self.execute(v, self.hover, self.cam.pick(mouse), m.shift, out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_configurable_binding_can_be_entered() {
+        for (_, _, key) in KEYS {
+            assert!(Key::from_name(key).is_some(), "{key}")
+        }
+        for n in 0..10 {
+            assert!(Key::from_name(&n.to_string()).is_some())
+        }
+    }
+}

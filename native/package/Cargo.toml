@@ -1,0 +1,15 @@
+[package]
+name = "w22-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+w22-protocol = { path = "../protocol" }
+anyhow = "1"
+serde_json = "1"
+tempfile = "3"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+flate2 = "1"
+sha2 = "0.10"

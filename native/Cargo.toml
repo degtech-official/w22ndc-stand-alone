@@ -1,0 +1,56 @@
+[workspace]
+members = ["protocol", "engine", "planner", "delivery", "companion", "package"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.44-alpha-00"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[package]
+name = "w22ndc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+w22-orders = { path = "planner" }
+w22-protocol = { path = "protocol" }
+w22-delivery = { path = "delivery" }
+w22-companion = { path = "companion" }
+rfd = { version = "0.18", default-features = false }
+anyhow = "1"
+arboard = { version = "3.7", default-features = false }
+bytemuck = { version = "1.25", features = ["derive"] }
+crossbeam-channel = "0.5"
+egui = { version = "0.38.1", default-features = false }
+egui-wgpu = { version = "0.38.1", default-features = false, features = ["winit"] }
+egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
+flate2 = "1"
+glam = { version = "0.33", features = ["bytemuck", "serde"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
+pollster = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rodio = { version = "0.22", default-features = false, features = ["playback"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = "debuginfo"
+opt-level = 3
+lto = "thin"
+codegen-units = 8

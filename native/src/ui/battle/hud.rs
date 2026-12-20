@@ -1,0 +1,1056 @@
+use super::overlay::icon;
+use super::*;
+use crate::ui::messages::{clock, event};
+use egui::{ColorImage, CursorIcon, Sense, TextureOptions};
+use w22_protocol::orders::Op::*;
+use w22_protocol::state::GRID;
+pub(super) fn badge(p: &Pen<'_>, r: Rect, s: f32, key: &str, label: &str, c: Color) {
+    let h = r.height();
+    p.p.rect(
+        r,
+        4.7 * s,
+        c.gamma_multiply(0.095),
+        Stroke::new(s * 0.85, c.gamma_multiply(0.46)),
+        StrokeKind::Inside,
+    );
+    let offset = if key.is_empty() { 0. } else { h * 0.85 };
+    if !key.is_empty() {
+        p.icon(key, r.left_center() + vec2(h * 0.52, 0.), h * 0.61, c)
+    }
+    p.text(
+        r.center() + vec2(offset * 0.5, 0.),
+        Align2::CENTER_CENTER,
+        label,
+        bold(10.9 * s),
+        c,
+    );
+}
+fn slot(p: &Pen<'_>, r: Rect, s: f32) -> Rect {
+    let c = p.c;
+    p.p.rect(
+        r,
+        7. * s,
+        c.panel,
+        Stroke::new(0.86 * s, c.border),
+        StrokeKind::Inside,
+    );
+    r.shrink2(vec2(9.8 * s, 5.4 * s))
+}
+fn cut(r: Rect, x: f32, w: f32) -> Rect {
+    box_at(r.left() + x, r.top(), w, r.height())
+}
+fn row(r: Rect, s: f32, n: usize) -> Rect {
+    box_at(r.left(), r.top() + (n as f32) * 23.3 * s, r.width(), 22.6 * s)
+}
+pub(super) fn value(p: &Pen<'_>, r: Rect, s: f32, key: &str, name: &str, v: &str, c: Color) {
+    if !key.is_empty() {
+        p.icon(key, r.left_center() + vec2(7. * s, 0.), 14.4 * s, c)
+    }
+    let start = if key.is_empty() { 0. } else { 20. * s };
+    p.left(cut(r, start, r.width() - start), name, font(11.9 * s), p.c.soft);
+    p.right(r, v, mono(11.9 * s), c);
+}
+pub(super) fn mass(g: i64) -> String {
+    let x = (g as f64 / 1000.).abs();
+    if x >= 100. {
+        format!("{x:.0}")
+    } else {
+        format!("{x:.1}").replace('.', ",")
+    }
+}
+
+impl Battle {
+    fn banner(
+        &mut self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        f: Frames,
+        v: &View,
+        room: Option<&Room>,
+        assist: &str,
+        enabled: bool,
+        replay: bool,
+        out: &mut Vec<Action>,
+    ) {
+        let s = f.s;
+        let c = p.c;
+        let r = f.top;
+        let w = r.width() / s;
+        let cell = |x, width| cut(r, x * s, width * s);
+        let item = |x, width, key: &str, label: &str, number: String, color| {
+            let rect = cell(x, width);
+            p.icon(key, rect.left_center() + vec2(15. * s, 0.), 15.8 * s, color);
+            p.left(
+                cut(rect, 28. * s, rect.width() - 36. * s),
+                label,
+                font(12. * s),
+                c.soft,
+            );
+            p.right(
+                cut(rect, 0., rect.width() - 10. * s),
+                number,
+                mono(12.4 * s),
+                c.text,
+            );
+            p.line(
+                rect.right_top() + vec2(0., 6. * s),
+                rect.right_bottom() - vec2(0., 6. * s),
+                c.border,
+            );
+            rect
+        };
+        let name = room
+            .and_then(|m| m.members.iter().find(|row| row.side == v.side))
+            .map_or("Игрок", |m| m.name.as_str());
+        let mark = cell(6., 95.);
+        p.icon(
+            "user",
+            mark.left_center() + vec2(9. * s, 0.),
+            18. * s,
+            TEAM[v.side],
+        );
+        let text = cut(mark, 23. * s, 71. * s);
+        p.clip(text).left(text, name, bold(12.5 * s), c.text);
+        item(
+            100.,
+            180.,
+            "flag",
+            if replay {
+                "Повтор"
+            } else {
+                "Полное уничтожение"
+            },
+            String::new(),
+            c.accent,
+        );
+        let center = item(
+            280.,
+            183.,
+            "base",
+            "Центр",
+            format!("{} / {}", v.center.hp, v.center.max_hp),
+            c.accent,
+        );
+        if enabled && p.hit(ui, "home-site", center, true).clicked() {
+            self.jump(v, Focus::Center, true)
+        }
+        item(
+            463.,
+            128.,
+            "metal",
+            "Металл",
+            format!("{}", v.metal / 100),
+            c.accent,
+        );
+        item(
+            591.,
+            171.,
+            "cpu",
+            "Электроника",
+            format!("{}", v.electronics / 100),
+            c.accent,
+        );
+        let store = item(
+            762.,
+            116.,
+            "box",
+            "Детали",
+            v.warehouse.len().to_string(),
+            c.accent,
+        );
+        let works = item(
+            878.,
+            114.,
+            "factory",
+            "Линии",
+            format!(
+                "{} / {}",
+                v.lines.iter().filter(|l| l.job.is_some()).count(),
+                v.lines.len()
+            ),
+            c.accent,
+        );
+        if enabled && !replay && p.hit(ui, "open-factory", store.union(works), true).clicked() {
+            out.push(Action::Open(Page::Workshop))
+        }
+        let active = item(992., 111., "wave", "В строю", v.units.len().to_string(), c.good);
+        if enabled && p.hit(ui, "select-fleet", active, true).clicked() {
+            self.selection = v.units.iter().map(|u| u.body.id).collect();
+            self.focus = self.selection.first().copied().map(Focus::Unit);
+        }
+        let idle: Vec<_> = v.units.iter().filter(|u| u.idle()).map(|u| u.body.id).collect();
+        let free = item(1103., 122., "pause", "Без дела", idle.len().to_string(), c.amber);
+        if enabled && p.hit(ui, "idle", free, !idle.is_empty()).clicked() {
+            let index = self
+                .selection
+                .first()
+                .and_then(|id| idle.iter().position(|v| v == id))
+                .map_or(0, |i| i + 1);
+            self.jump(v, Focus::Unit(idle[index % idle.len()]), true);
+        }
+        item(1225., 106., "clock", "", clock(v.tick), c.accent);
+        let latency = room.and_then(|m| m.members.iter().filter_map(|row| row.ms).max());
+        let status = cell(1331., w - 1498.);
+        let latency = latency.map(|x| format!("{x} мс")).unwrap_or_else(|| {
+            if replay {
+                "Запись".into()
+            } else {
+                "Локально".into()
+            }
+        });
+        if status.width() > 66. * s {
+            p.icon(
+                "signal",
+                status.left_center() + vec2(15. * s, 0.),
+                15. * s,
+                c.good,
+            );
+            p.left(
+                cut(status, 27. * s, status.width() - 28. * s),
+                latency,
+                font(11.6 * s),
+                c.good,
+            );
+        } else {
+            p.icon("signal", status.center(), 16. * s, c.good)
+        }
+        let ai = cell(w - 161., 119.).shrink2(vec2(1., 5.) * s);
+        badge(p, ai, s, "ai", assist, c.accent);
+        if enabled && p.hit(ui, "ai-hud", ai, true).clicked() {
+            out.push(Action::Open(Page::Assistant))
+        }
+        let menu = cell(w - 36., 31.).shrink(4. * s);
+        p.paint_button(menu, Kind::Normal, enabled && ui.rect_contains_pointer(menu));
+        p.icon("menu", menu.center(), 14. * s, c.text);
+        if enabled && p.hit(ui, "game-menu", menu, true).clicked() {
+            out.push(Action::Open(Page::Pause))
+        }
+    }
+
+    fn minimap(
+        &mut self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        r: Rect,
+        s: f32,
+        v: &View,
+        enabled: bool,
+        replay: bool,
+        out: &mut Vec<Action>,
+    ) {
+        let area = r.shrink(5. * s);
+        if self.mini.is_none() || self.mini_tick != v.tick / 12 {
+            let mut image = ColorImage::filled([GRID, GRID], rgb(0x05182f));
+            for (i, pixel) in image.pixels_mut().iter_mut().enumerate() {
+                let x = i % GRID;
+                let y = i / GRID;
+                let k = self.cam.map.heights[257 * (2 * y + 1) + 2 * x + 1].max(0) as u16;
+                let add = (k / 430) as u8;
+                *pixel = match v.grid.get(i) {
+                    Some(2) => Color::from_rgb(27 + add, 71 + add, 109 + add),
+                    Some(1) => Color::from_rgb(17 + add, 43 + add, 73 + add),
+                    _ => Color::from_rgb(5 + add / 3, 23 + add / 3, 45 + add / 3),
+                };
+            }
+            if let Some(tex) = &mut self.mini {
+                tex.set(image, TextureOptions::LINEAR)
+            } else {
+                self.mini = Some(ui.ctx().load_texture("survey", image, TextureOptions::LINEAR))
+            }
+            self.mini_tick = v.tick / 12;
+        }
+        p.p.image(
+            self.mini.as_ref().unwrap().id(),
+            area,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color::WHITE,
+        );
+        let ink = p.p.with_clip_rect(area);
+        for b in w22_companion::formation::visible_rocks(v, &self.cam.map) {
+            ink.rect_filled(
+                Rect::from_center_size(
+                    mini(area, b.at),
+                    vec2(b.w as f32, b.d as f32) * (area.width() / EDGE as f32),
+                ),
+                1.,
+                rgb(0x2d405b),
+            );
+        }
+        for item in v.piles.iter().filter(|x| !x.empty) {
+            ink.circle_filled(mini(area, item.at), 1.08 * s, AMBER.gamma_multiply(0.73));
+        }
+        for u in &v.units {
+            ink.circle_filled(mini(area, u.body.at), 2.1 * s, BLUE);
+        }
+        for c in &v.contacts {
+            ink.circle_filled(
+                mini(area, c.body.at),
+                if c.body.hull.is_none() { 3.4 * s } else { 2. * s },
+                TEAM[c.body.side].gamma_multiply(if c.visible { 1. } else { 0.42 }),
+            );
+        }
+        for r in &v.radar {
+            ink.circle_stroke(mini(area, r.at), 3.2 * s, (s, AMBER));
+        }
+        for m in &v.aim {
+            ink.circle_stroke(
+                mini(area, m.at),
+                (m.radius as f32 * area.width() / (EDGE as f32 * 2.)).max(3. * s),
+                (s, RED),
+            );
+        }
+        ink.rect_filled(
+            Rect::from_center_size(mini(area, v.center.at), vec2(5., 5.) * s),
+            s,
+            GREEN,
+        );
+        let view = self.cam.frame().map(|a| mini(area, a));
+        for n in 0..4 {
+            ink.line_segment([view[n], view[(n + 1) % 4]], (s, WHITE));
+        }
+        if enabled {
+            let res = ui
+                .interact(area, egui::Id::unique("mini"), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::Crosshair);
+            if let Some(at) = res.interact_pointer_pos() {
+                let point = unmini(area, at);
+                if (res.secondary_clicked() || res.clicked() && self.mode.is_some()) && !replay {
+                    self.execute(v, None, point, false, out)
+                } else if res.dragged_by(egui::PointerButton::Primary) || res.clicked() {
+                    self.cam.jump(point);
+                }
+            }
+        }
+    }
+
+    fn selection_panel(&mut self, ui: &Ui, p: &Pen<'_>, r: Rect, s: f32, v: &View, enabled: bool) {
+        let c = p.c;
+        let h = row(r, s, 0);
+        let text = |n, label: &str, color| {
+            let rect = row(r, s, n);
+            p.clip(rect).left(rect, label, font(11.9 * s), color);
+        };
+        match self.focus {
+            Some(Focus::Unit(id)) if self.selection.len() == 1 => {
+                let Some(u) = v.unit(id) else { return };
+                let title = cut(h, 0., h.width() - 53. * s);
+                p.clip(title).left(title, &u.name, bold(14. * s), c.text);
+                p.right(h, format!("№ {id}"), mono(10.9 * s), c.muted);
+                let meter = |n, key: &str, name: &str, a: i64, b: i64, ink| {
+                    let ratio = (a as f32 / b.max(1) as f32).clamp(0., 1.);
+                    let rect = row(r, s, n);
+                    let color = if ratio < 0.24 { c.red } else { ink };
+                    let track = Rect::from_center_size(
+                        rect.center() + vec2(18. * s, 0.),
+                        vec2(rect.width() - 123. * s, 5.75 * s),
+                    );
+                    p.bar(track, ratio, color);
+                    value(p, rect, s, key, name, &format!("{:.0}%", 100. * ratio), color);
+                };
+                meter(1, "guard", "Корпус", u.body.hp, u.body.max_hp, c.good);
+                meter(2, "cell", "Заряд", u.energy, u.max_energy, c.accent);
+                if u.body.weapon.is_some() {
+                    value(
+                        p,
+                        row(r, s, 3),
+                        s,
+                        "ammo",
+                        "Снаряды",
+                        &format!("{} + {}", u.rounds(), u.reserve()),
+                        if u.rounds() == 0 { c.amber } else { c.text },
+                    );
+                } else {
+                    let g = u.cargo.iter().map(|i| i.grams).sum::<i64>()
+                        + 10 * (u.systems.metal + u.systems.electronics);
+                    let cargo = if g == 0 {
+                        "Пусто".into()
+                    } else {
+                        format!("{} кг", mass(g))
+                    };
+                    value(p, row(r, s, 3), s, "box", "Груз", &cargo, c.text);
+                }
+                let state = if !u.linked {
+                    "Нет связи"
+                } else if u.held {
+                    "Удержание"
+                } else if u.idle() {
+                    "Свободен"
+                } else {
+                    "В работе"
+                };
+                let speed = if u.body.air {
+                    format!("↑ {:.1} м", u.altitude as f32 / 1000.)
+                } else {
+                    format!("{:.1} м/с", u.systems.velocity as f32 / 1000.)
+                };
+                value(
+                    p,
+                    row(r, s, 4),
+                    s,
+                    "signal",
+                    state,
+                    &speed.replace('.', ","),
+                    if u.linked { c.good } else { c.red },
+                );
+                if enabled && p.hit(ui, "open-equipment", h, true).clicked() {
+                    self.sheet = Some(Sheet::new(v, id, None, 0))
+                }
+            }
+            Some(Focus::Unit(_)) => {
+                p.left(
+                    h,
+                    format!("Выбрано  {}", self.selection.len()),
+                    bold(14. * s),
+                    c.text,
+                );
+                let list = Rect::from_min_max(row(r, s, 1).min, r.max);
+                let dy = 22.5 * s;
+                p.scroll(ui, list, self.selection.len() as f32 * dy, &mut self.group_scroll);
+                let pp = &p.clip(list.shrink2(vec2(4. * s, 0.)));
+                let mut go = None;
+                for (n, u) in self.units(v).enumerate() {
+                    let rect = box_at(
+                        list.left() + 4. * s,
+                        list.top() + n as f32 * dy - self.group_scroll,
+                        list.width() - 10. * s,
+                        dy,
+                    );
+                    if !list.intersects(rect) {
+                        continue;
+                    }
+                    if enabled && pp.hit(ui, ("unit-row", u.body.id), rect, true).clicked() {
+                        go = Some(Focus::Unit(u.body.id))
+                    }
+                    pp.icon(icon(u), rect.left_center() + vec2(7. * s, 0.), 14. * s, c.accent);
+                    pp.left(
+                        cut(rect, 20. * s, 69. * s),
+                        format!("№ {}", u.body.id),
+                        mono(11. * s),
+                        c.text,
+                    );
+                    let hp = u.pct();
+                    pp.left(
+                        cut(rect, 73. * s, 43. * s),
+                        format!("{}%", hp),
+                        mono(11. * s),
+                        if hp < 35 { c.red } else { c.good },
+                    );
+                    pp.right(
+                        rect,
+                        if u.body.weapon.is_some() {
+                            format!("{} + {}", u.rounds(), u.reserve())
+                        } else {
+                            format!("{} шт.", u.cargo.len())
+                        },
+                        mono(11. * s),
+                        c.soft,
+                    );
+                }
+                if let Some(f) = go {
+                    self.jump(v, f, true)
+                }
+            }
+            Some(Focus::Center) => {
+                p.left(h, "Командный центр", bold(13.9 * s), c.text);
+                value(
+                    p,
+                    row(r, s, 1),
+                    s,
+                    "guard",
+                    "Прочность",
+                    &format!("{} / {}", v.center.hp, v.center.max_hp),
+                    c.accent,
+                );
+                value(
+                    p,
+                    row(r, s, 2),
+                    s,
+                    "signal",
+                    "Связаны",
+                    &v.units.iter().filter(|u| u.linked).count().to_string(),
+                    c.good,
+                );
+                value(
+                    p,
+                    row(r, s, 3),
+                    s,
+                    "box",
+                    "Доставлено",
+                    &v.stats.gathered.to_string(),
+                    c.text,
+                );
+                value(
+                    p,
+                    row(r, s, 4),
+                    s,
+                    "attack",
+                    "Уничтожено",
+                    &v.stats.kills.to_string(),
+                    c.text,
+                );
+            }
+            Some(Focus::Pile(id)) => {
+                let Some(pile) = v.site(id) else { return };
+                p.clip(h).left(h, &pile.label, bold(13.8 * s), c.text);
+                if pile.empty {
+                    text(1, "Куча исчерпана", c.muted)
+                } else if pile.items.is_empty() {
+                    text(1, "Нужен осмотр", c.amber);
+                    text(2, "Подведите сборщик", c.soft)
+                }
+                for (i, k) in pile.items.iter().take(4).enumerate() {
+                    let d = row(r, s, i + 1);
+                    p.clip(d).left(d, k.kind.spec().name, font(11.9 * s), c.text);
+                }
+            }
+            Some(Focus::Contact(id)) => {
+                if let Some(radar) = v.radar.iter().find(|r| r.unit == id)
+                    && !v.contact(id).is_some_and(|c| c.visible)
+                {
+                    p.left(h, format!("Радар ПВО · № {id}"), bold(14. * s), c.amber);
+                    text(
+                        1,
+                        &format!("Высота  {:.1} м", radar.altitude as f32 / 1000.).replace('.', ","),
+                        c.text,
+                    );
+                    text(
+                        2,
+                        if v.tick < radar.lock_ready {
+                            "Сопровождение"
+                        } else {
+                            "Цель захвачена"
+                        },
+                        c.soft,
+                    );
+                    text(3, &format!("Установка  № {}", radar.defense), c.muted);
+                    return;
+                }
+                let Some(b) = v.contact(id) else { return };
+                p.left(h, format!("Контакт · {}", id), bold(14. * s), c.red);
+                text(
+                    1,
+                    if b.visible {
+                        "Наблюдается"
+                    } else {
+                        "Последние сведения"
+                    },
+                    c.amber,
+                );
+                text(
+                    2,
+                    &format!("Прочность  {} / {}", b.body.hp, b.body.max_hp),
+                    c.text,
+                );
+                text(3, &format!("Замечен  {}", clock(b.seen)), c.muted);
+            }
+            Some(Focus::Shop(n)) => {
+                p.left(h, "Чужой цех", bold(14. * s), c.red);
+                if let Some(b) = v.shops.iter().find(|f| f.side == n) {
+                    text(1, &format!("Линии  {}", b.shop.lanes.len()), c.text);
+                    text(2, &format!("Замечен  {}", clock(b.seen)), c.muted);
+                }
+            }
+            _ => {
+                p.left(h, "База", bold(14. * s), c.text);
+                value(
+                    p,
+                    row(r, s, 1),
+                    s,
+                    "factory",
+                    "Цех",
+                    ["S", "M", "L"][v.tier.clamp(0, 2) as usize],
+                    c.accent,
+                );
+                value(
+                    p,
+                    row(r, s, 2),
+                    s,
+                    "box",
+                    "Детали",
+                    &v.warehouse.len().to_string(),
+                    c.text,
+                );
+                value(
+                    p,
+                    row(r, s, 3),
+                    s,
+                    "metal",
+                    "Металл",
+                    &format!("{} кг", v.metal / 100),
+                    c.text,
+                );
+                value(
+                    p,
+                    row(r, s, 4),
+                    s,
+                    "cpu",
+                    "Электроника",
+                    &format!("{} кг", v.electronics / 100),
+                    c.text,
+                );
+            }
+        }
+    }
+
+    fn task_panel(
+        &mut self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        r: Rect,
+        s: f32,
+        v: &View,
+        enabled: bool,
+        replay: bool,
+        out: &mut Vec<Action>,
+    ) {
+        let c = p.c;
+        let h = row(r, s, 0);
+        let Some(u) = self.lead(v) else {
+            p.left(h, "Управление", bold(13.9 * s), c.text);
+            p.paragraph(
+                Rect::from_min_max(row(r, s, 1).min, r.max),
+                "Выберите машину или обведите отряд рамкой. Правая кнопка мыши задаёт приказ.",
+                font(12.1 * s),
+                c.soft,
+            );
+            return;
+        };
+        if !u.linked {
+            p.icon("signal", h.left_center() + vec2(7. * s, 0.), 14. * s, c.red);
+            p.left(
+                cut(h, 19. * s, h.width() - 20. * s),
+                "Ждём связи",
+                bold(14. * s),
+                c.amber,
+            );
+            let held = self
+                .pending
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.units.contains(&u.body.id))
+                .collect::<Vec<_>>();
+            if held.is_empty() {
+                p.paragraph(
+                    Rect::from_min_max(row(r, s, 1).min, r.max),
+                    "Последняя известная позиция. Новые приказы будут отправлены при восстановлении связи.",
+                    font(12.1 * s),
+                    c.soft,
+                );
+                return;
+            }
+            let list = Rect::from_min_max(row(r, s, 1).min, r.max);
+            let dy = 22.3 * s;
+            p.scroll(ui, list, held.len() as f32 * dy, &mut self.task_scroll);
+            let p = &p.clip(list);
+            for (i, (index, o)) in held.iter().enumerate() {
+                let d = box_at(
+                    list.left(),
+                    list.top() + dy * i as f32 - self.task_scroll,
+                    list.width() - 6. * s,
+                    dy,
+                );
+                if !d.intersects(list) {
+                    continue;
+                }
+                p.left(d, order_name(o.op), font(11.9 * s), c.soft);
+                let cancel = centred(d.right() - 8. * s, d.center().y, 16.9 * s);
+                let hit = p.hit(ui, ("held", u.body.id, index), cancel, enabled);
+                p.icon(
+                    "x",
+                    cancel.center(),
+                    12. * s,
+                    if hit.hovered() { c.red } else { c.muted },
+                );
+                if enabled && hit.clicked() {
+                    out.push(Action::CancelLocal(*index, u.body.id))
+                }
+            }
+            return;
+        }
+        let title = if u.guard > 0 {
+            "Охрана"
+        } else if u.held {
+            "Удержание"
+        } else {
+            match u.program {
+                Some(program) if program.op == Collect && program.repeat => "Автосбор",
+                Some(program) => order_name(program.op),
+                None => "Сейчас",
+            }
+        };
+        p.icon("route", h.left_center() + vec2(7. * s, 0.), 14. * s, c.accent);
+        p.left(cut(h, 19. * s, h.width() - 20. * s), title, bold(14. * s), c.text);
+        p.right(
+            h,
+            if u.trips > 0 {
+                format!("Рейсы  {}", u.trips)
+            } else {
+                format!(
+                    "{} / {}",
+                    u.queue.iter().filter(|t| t.running).count(),
+                    u.queue.len()
+                )
+            },
+            mono(11. * s),
+            c.good,
+        );
+        if u.queue.is_empty() {
+            let status = if !u.linked {
+                "Вне зоны связи"
+            } else if u.idle() {
+                "Ждёт приказа"
+            } else if u.program.is_some() {
+                wait_name(u.blocked)
+            } else {
+                "Следит за целями"
+            };
+            p.left(row(r, s, 1), status, font(12.4 * s), c.soft);
+            if let Some(program) = u.program
+                && let Some(pile) = v.site(program.target)
+            {
+                p.clip(row(r, s, 2))
+                    .left(row(r, s, 2), &pile.label, font(11.7 * s), c.text);
+            }
+            if u.body.weapon.is_some() {
+                value(
+                    p,
+                    row(r, s, 3),
+                    s,
+                    "attack",
+                    "Автоогонь",
+                    if u.auto_fire { "Вкл." } else { "Выкл." },
+                    c.accent,
+                );
+            }
+            if u.component(Part::Manipulator) {
+                value(
+                    p,
+                    row(r, s, 4),
+                    s,
+                    "filter",
+                    "Фильтр",
+                    if u.filter.is_empty() { "Всё" } else { "Свой" },
+                    c.accent,
+                );
+            }
+            return;
+        }
+        let list = Rect::from_min_max(row(r, s, 1).min, r.max);
+        let dy = 22.3 * s;
+        p.scroll(ui, list, u.queue.len() as f32 * dy, &mut self.task_scroll);
+        let p = &p.clip(list);
+        for (i, t) in u.queue.iter().enumerate() {
+            let d = box_at(
+                list.left(),
+                list.top() + dy * i as f32 - self.task_scroll,
+                list.width() - 6. * s,
+                dy,
+            );
+            if !d.intersects(list) {
+                continue;
+            }
+            let ink = if t.wait != Wait::None {
+                c.amber
+            } else if t.running {
+                c.good
+            } else {
+                c.muted
+            };
+            p.p.circle_filled(d.left_center() + vec2(3.2 * s, 0.), 2.81 * s, ink);
+            let name = cut(d, 12. * s, 99. * s);
+            p.clip(name).left(name, step_name(t), font(11.8 * s), c.text);
+            let detail = if t.wait != Wait::None {
+                wait_name(t.wait).to_owned()
+            } else if t.left > 0 {
+                format!("{} с", (t.left + HZ - 1) / HZ)
+            } else if t.target != 0 {
+                format!("№ {}", t.target)
+            } else if t.running {
+                "Идёт".into()
+            } else {
+                "Далее".into()
+            };
+            p.right(cut(d, 0., d.width() - 21. * s), detail, font(11.45 * s), ink);
+            if !replay {
+                let cancel = centred(d.right() - 8. * s, d.center().y, 16.9 * s);
+                let result = p.hit(ui, ("cancel", u.body.id, t.id), cancel, enabled);
+                p.icon(
+                    "x",
+                    cancel.center(),
+                    12. * s,
+                    if result.hovered() { c.red } else { c.muted },
+                );
+                if enabled && result.clicked() {
+                    out.push(Action::Send(Order {
+                        command: t.id,
+                        ..Order::new(Cancel).one(u.body.id)
+                    }))
+                }
+            }
+        }
+    }
+
+    fn industry(
+        &mut self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        r: Rect,
+        s: f32,
+        v: &View,
+        enabled: bool,
+        replay: bool,
+        out: &mut Vec<Action>,
+    ) {
+        let c = p.c;
+        let h = row(r, s, 0);
+        let hit = p.hit(ui, "production-hud", h, enabled && !replay);
+        p.icon("shop", h.left_center() + vec2(8. * s, 0.), 16. * s, c.accent);
+        p.left(
+            cut(h, 21. * s, 72. * s),
+            "Цех",
+            bold(14.2 * s),
+            if hit.hovered() { c.accent } else { c.text },
+        );
+        p.right(
+            h,
+            format!(
+                "{} / {}  ›",
+                v.lines.iter().filter(|l| l.job.is_some()).count(),
+                v.lines.len()
+            ),
+            mono(12.1 * s),
+            c.accent,
+        );
+        if enabled && !replay && hit.clicked() {
+            out.push(Action::Open(Page::Workshop))
+        }
+        let count = v.jobs().count();
+        let list = Rect::from_min_max(row(r, s, 1).min, r.max);
+        if count == 0 {
+            let d = row(r, s, 1);
+            p.left(d, "Линии свободны", font(12.5 * s), c.soft);
+            value(
+                p,
+                row(r, s, 2),
+                s,
+                "box",
+                "Склад",
+                &v.warehouse.len().to_string(),
+                c.text,
+            );
+            let d =
+                Rect::from_center_size(row(r, s, 4).center() - vec2(0., 3. * s), vec2(r.width(), 24. * s));
+            badge(
+                p,
+                d,
+                s,
+                "factory",
+                if replay {
+                    "Повтор"
+                } else {
+                    "Открыть цех"
+                },
+                c.accent,
+            );
+            if enabled && !replay && p.hit(ui, "build-now", d, true).clicked() {
+                out.push(Action::Open(Page::Workshop))
+            }
+            return;
+        }
+        let dy = 41. * s;
+        p.scroll(ui, list, count as f32 * dy, &mut self.industry_scroll);
+        let p = &p.clip(list);
+        for (i, j) in v.jobs().enumerate() {
+            let d = box_at(
+                list.left(),
+                list.top() + dy * i as f32 - self.industry_scroll,
+                list.width() - 6. * s,
+                dy - 3. * s,
+            );
+            if !d.intersects(list) {
+                continue;
+            }
+            let h = box_at(d.left(), d.top(), d.width(), 21. * s);
+            let ink = if j.blocked {
+                c.red
+            } else if j.remaining == j.total {
+                c.muted
+            } else {
+                c.accent
+            };
+            let name = if j.name.is_empty() {
+                order_name(j.op)
+            } else {
+                &j.name
+            };
+            let time = if j.blocked {
+                "Занято".into()
+            } else {
+                format!("{} с", (j.remaining + HZ - 1) / HZ)
+            };
+            p.right(h, time, font(11.6 * s), ink);
+            let text = cut(h, 0., h.width() - 53. * s);
+            p.clip(text).left(text, name, bold(11.9 * s), c.text);
+            p.bar(
+                box_at(d.left(), d.top() + 24. * s, d.width(), 4.4 * s),
+                1. - j.remaining as f32 / j.total.max(1) as f32,
+                ink,
+            );
+            if enabled && !replay && p.hit(ui, ("line", j.id), d, true).clicked() {
+                out.push(Action::Open(Page::Workshop))
+            }
+        }
+    }
+
+    pub(super) fn history(&mut self, ui: &Ui, p: &Pen<'_>, r: Rect, s: f32, v: &View, enabled: bool) {
+        let c = p.c;
+        let h = row(r, s, 0);
+        p.icon("lists", h.left_center() + vec2(8. * s, 0.), 15.8 * s, c.accent);
+        p.left(cut(h, 20. * s, 94. * s), "События", bold(14. * s), c.text);
+        p.right(
+            h,
+            if self.expand {
+                "Свернуть"
+            } else {
+                "Все  ›"
+            },
+            bold(11.6 * s),
+            c.accent,
+        );
+        if enabled && p.hit(ui, "expand-log", h, true).clicked() {
+            self.expand = !self.expand;
+        }
+        if v.log.is_empty() {
+            p.left(row(r, s, 1), "Начало партии", font(11.9 * s), c.soft);
+            p.left(row(r, s, 2), format!("Сид  {}", v.seed), mono(10.9 * s), c.muted);
+            return;
+        }
+        let bottom = Rect::from_min_max(row(r, s, 1).min, r.max);
+        let area = if self.expand {
+            let pop = Rect::from_min_max(
+                pos2(
+                    r.left() - 8. * s,
+                    (r.top() - 411. * s).max(p.bounds.top() + 45. * s),
+                ),
+                r.right_top() + vec2(8., 0.) * s,
+            );
+            let content = slot(p, pop, s);
+            let mut active = bottom;
+            active.min.y = content.top();
+            active.max.y = content.bottom();
+            active
+        } else {
+            bottom
+        };
+        let dy = 22.65 * s;
+        p.scroll(ui, area, v.log.len() as f32 * dy, &mut self.event_scroll);
+        let label = &p.clip(area);
+        for (i, e) in v.log.iter().rev().enumerate() {
+            let row = box_at(
+                area.left(),
+                area.top() + i as f32 * dy - self.event_scroll,
+                area.width() - 6. * s,
+                dy,
+            );
+            if !row.intersects(area) {
+                continue;
+            }
+            let focus = if v.unit(e.object).is_some() {
+                Some(Focus::Unit(e.object))
+            } else if v.site(e.object).is_some() {
+                Some(Focus::Pile(e.object))
+            } else if v.contact(e.object).is_some() {
+                Some(Focus::Contact(e.object))
+            } else if e.object == v.center.id {
+                Some(Focus::Center)
+            } else {
+                None
+            };
+            let react = label.hit(ui, ("event", e.id), row, enabled && focus.is_some());
+            if react.hovered() {
+                label.p.rect_filled(row, 2. * s, c.focused);
+            }
+            let ink = if matches!(e.code.as_str(), "LOST" | "UNDER_ATTACK" | "REJECTED") {
+                c.red
+            } else if matches!(e.code.as_str(), "DELIVERED" | "BUILT" | "KILL") {
+                c.good
+            } else {
+                c.text
+            };
+            label.left(row, clock(e.tick), mono(10.8 * s), c.muted);
+            label.left(
+                cut(row, 46. * s, row.width() - 46. * s),
+                event(e),
+                font(11.8 * s),
+                ink,
+            );
+            if enabled
+                && react.clicked()
+                && let Some(where_) = focus
+            {
+                self.jump(v, where_, true)
+            }
+        }
+    }
+    pub(super) fn hud(
+        &mut self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        f: Frames,
+        v: &View,
+        room: Option<&Room>,
+        profile: &Profile,
+        layout: &Layout,
+        assist: &str,
+        enabled: bool,
+        replay: bool,
+        paused: bool,
+        rate: u8,
+        out: &mut Vec<Action>,
+    ) {
+        self.banner(ui, p, f, v, room, assist, enabled, replay, out);
+        self.groups_panel(ui, p, f, v, enabled, out);
+        let s = f.s;
+        let c = p.c;
+        let area = f.bottom.shrink2(vec2(7., 6.) * s);
+        let (map, area) = personal::arrangement(area, layout, s);
+        p.p.rect(map, 6. * s, c.field, (s, c.border), StrokeKind::Inside);
+        self.minimap(ui, p, map, s, v, enabled, replay, out);
+        let pad = 6. * s;
+        let right = area.right() - 451. * s;
+        let hidden = layout.monitor == w22_companion::controls::Monitor::None;
+        let width = (right - area.left() - 4. * pad) / if hidden { 3. } else { 4. };
+        let panel = |n: f32, offset: f32, expand: f32| {
+            slot(
+                p,
+                box_at(
+                    area.left() + n * (width + pad) + offset * s,
+                    area.top(),
+                    width + expand * s,
+                    area.height(),
+                ),
+                s,
+            )
+        };
+        self.selection_panel(ui, p, panel(0., 0., -13.), s, v, enabled);
+        self.task_panel(ui, p, panel(1., -13., -2.), s, v, enabled, replay, out);
+        self.industry(
+            ui,
+            p,
+            panel(2., -15., if hidden { 15. } else { -32. }),
+            s,
+            v,
+            enabled,
+            replay,
+            out,
+        );
+        if !hidden {
+            self.monitor(ui, p, panel(3., -47., 47.), s, v, enabled, layout)
+        }
+        let commands = Rect::from_min_max(pos2(right, area.top()), area.max);
+        self.orders(
+            ui, p, commands, s, v, profile, layout, enabled, replay, paused, rate, out,
+        );
+    }
+}

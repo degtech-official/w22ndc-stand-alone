@@ -1,0 +1,617 @@
+use super::*;
+use egui::{Shape, epaint::EllipseShape};
+use std::f32::consts::TAU;
+use w22_protocol::orders::formation;
+
+const INK: Color = Color::from_rgba_premultiplied(3, 19, 45, 219);
+fn tag(p: &Pen<'_>, at: Pos2, s: f32, icon: &str, label: &str, color: Color) {
+    let text = p.p.layout_no_wrap(label.to_string(), bold(11.25 * s), WHITE);
+    let offset = if icon.is_empty() { 0. } else { 18. * s };
+    let size = vec2(text.size().x + offset + 15. * s, 20. * s);
+    let r = Rect::from_center_size(at, size);
+    if !r.intersects(p.p.clip_rect()) {
+        return;
+    }
+    p.p.rect(
+        r,
+        5. * s,
+        INK,
+        Stroke::new(s * 0.86, color.gamma_multiply(0.55)),
+        StrokeKind::Inside,
+    );
+    if !icon.is_empty() {
+        p.icon(icon, r.left_center() + vec2(13. * s, 0.), 13. * s, color)
+    }
+    p.p.galley(
+        r.left_center() + vec2(7.5 * s + offset, -text.size().y * 0.5),
+        text,
+        WHITE,
+    );
+}
+fn symbol(p: &Pen<'_>, at: Pos2, icon: &str, r: f32, color: Color, selected: bool) {
+    if !p.p.clip_rect().expand(r).contains(at) {
+        return;
+    }
+    p.p.circle(at, r, INK, Stroke::new(1.13, color));
+    p.icon(icon, at, r * 1.35, color);
+    if selected {
+        p.p.circle_stroke(at, r * 1.29, Stroke::new(1.6, WHITE));
+    }
+}
+fn ring(p: &Pen<'_>, at: Pos2, radius: Vec2, s: f32, color: Color, time: f32) {
+    let line = |r, w, c| {
+        p.p.add(EllipseShape::stroke(at, r, Stroke::new(w, c)));
+    };
+    line(radius, 3.8 * s, INK);
+    line(radius, 1.66 * s, color);
+    let r = radius + Vec2::splat(4.5 * s);
+    for i in 0..4 {
+        let angle = time * 0.39 + TAU * i as f32 / 4.;
+        let points = (0..=7)
+            .map(|j| {
+                let t = angle + j as f32 * 0.043;
+                at + vec2(t.cos() * r.x, t.sin() * r.y)
+            })
+            .collect::<Vec<_>>();
+        p.p.add(Shape::line(points, Stroke::new(2.16 * s, color)));
+    }
+}
+fn flag(p: &Pen<'_>, at: Pos2, s: f32, color: Color) {
+    p.p.circle_filled(at, 3. * s, color);
+    p.icon("flag", at + vec2(8., -13.) * s, 22. * s, color);
+}
+pub(super) fn trail(p: &Pen<'_>, a: Pos2, b: Pos2, color: Color, s: f32, dashed: bool) {
+    let length = a.distance(b);
+    if length < 2. {
+        return;
+    }
+    let line = |start, end| {
+        p.p.line_segment([start, end], Stroke::new(s * 3.4, INK));
+        p.p.line_segment([start, end], Stroke::new(s * 1.73, color));
+    };
+    if dashed {
+        let steps = ((length / (13. * s)) as usize).clamp(1, 340);
+        for i in 0..steps {
+            let d = (b - a) / steps as f32;
+            line(a + d * i as f32, a + d * (i as f32 + 0.65))
+        }
+    } else {
+        line(a, b)
+    }
+    if length > 20. * s {
+        let dir = (b - a).normalized();
+        let side = dir.rot90();
+        let tip = b - dir * s * 4.;
+        for sign in [-1., 1.] {
+            line(tip, tip + (side * sign * 4. - dir * 8.) * s)
+        }
+    }
+}
+pub(super) fn icon(u: &Unit) -> &'static str {
+    if u.body.air {
+        "ship"
+    } else if u.body.weapon.is_some() {
+        "attack"
+    } else if u.component(Part::Manipulator) {
+        "load"
+    } else {
+        "wave"
+    }
+}
+pub(super) fn health(p: &Pen<'_>, at: Pos2, s: f32, w: f32, hp: i64, total: i64, color: Color) {
+    let ratio = (hp as f32 / total.max(1) as f32).clamp(0., 1.);
+    let r = Rect::from_center_size(at, vec2(w, 5.75 * s));
+    p.p.rect_filled(r, 2. * s, INK);
+    let mut b = r.shrink(1.35 * s);
+    b.max.x = b.left() + ratio * b.width();
+    p.p.rect_filled(
+        b,
+        1. * s,
+        if ratio < 0.25 {
+            RED
+        } else if ratio < 0.59 {
+            AMBER
+        } else {
+            color
+        },
+    );
+}
+
+impl Battle {
+    fn routes(&self, v: &View, p: &Pen<'_>, sample: &Sample, s: f32) {
+        let cam = &self.cam;
+        for u in self.units(v).take(16) {
+            let b = sample.actor(u.body.id).map_or(u.body, |a| a.body);
+            let mut last = cam.project(b.at, b.lift);
+            let mut count = 0;
+            for step in u.queue.iter().filter(|t| t.kind == TaskKind::Move) {
+                for point in step.route.iter().copied().chain(step.to).take(3) {
+                    let to = cam.project(point, 0);
+                    if to.distance(last) < 4. * s {
+                        continue;
+                    }
+                    trail(p, last, to, BLUE, s, false);
+                    p.p.circle(to, 3.4 * s, DARK, Stroke::new(s * 1.6, BLUE));
+                    last = to;
+                    count += 1;
+                    if count == 2 {
+                        break;
+                    }
+                }
+                if count == 2 {
+                    break;
+                }
+            }
+            if let Some(program) = u.program {
+                if program.op == Op::Collect
+                    && let Some(pile) = v.site(program.target)
+                {
+                    let site = cam.project(pile.at, 0);
+                    if count == 0 {
+                        trail(p, last, site, BLUE, s, false)
+                    }
+                    if program.repeat {
+                        trail(p, site, cam.project(v.shop.receiving(), 0), GREEN, s, true)
+                    }
+                }
+                if program.op == Op::Patrol {
+                    trail(
+                        p,
+                        cam.project(program.a, 0),
+                        cam.project(program.b, 0),
+                        BLUE,
+                        s,
+                        true,
+                    )
+                }
+            }
+            if let Some(target) = v.contact(u.target).filter(|c| c.visible) {
+                trail(
+                    p,
+                    cam.project(b.at, b.lift + b.height),
+                    cam.project(target.body.at, target.body.lift + target.body.height / 2),
+                    RED,
+                    s,
+                    true,
+                )
+            }
+        }
+        if let Some(rally) = v.rally {
+            flag(p, cam.project(rally, 0), s, BLUE)
+        }
+        if let Some((point, when, op)) = self.target {
+            let dt = when.elapsed().as_secs_f32();
+            if dt < 0.82 {
+                let target = cam.project(point, 0);
+                let r = (9. + dt * 24.) * s;
+                let c = if op == Op::Attack { RED } else { BLUE };
+                p.p.add(EllipseShape::stroke(
+                    target,
+                    vec2(r, r * cam.cos),
+                    Stroke::new(1.7 * s, c.gamma_multiply(1. - dt)),
+                ));
+            }
+        }
+    }
+    pub(super) fn overlay(&self, ui: &Ui, v: &View, pen: &Pen<'_>, frame: &Sample, r: Frames, replay: bool) {
+        let s = r.s;
+        let p = &pen.clip(r.area);
+        let cam = &self.cam;
+        let time = frame.tick / HZ as f32;
+        let selected = |f| self.focus == Some(f) || self.hover == Some(f);
+        let labels = ui.input(|i| i.modifiers.alt);
+        self.routes(v, p, frame, s);
+        for mark in &v.aim {
+            if !cam.contains(mark.at, mark.radius) {
+                continue;
+            }
+            let center = cam.project(mark.at, 90);
+            let d = mark.radius as f32 * cam.scale;
+            let size = vec2(d, d * cam.cos);
+            p.p.add(EllipseShape::filled(
+                center,
+                size,
+                Color::from_rgba_unmultiplied(255, 87, 21, 30),
+            ));
+            ring(p, center, size, s, AMBER, time * 0.43);
+            tag(
+                p,
+                center,
+                s,
+                "warn",
+                &format!("Опасная зона  ·  {} м", mark.radius / 1000),
+                AMBER,
+            );
+        }
+        let mut plots = std::collections::BTreeSet::new();
+        for r in &v.radar {
+            if !plots.insert(r.unit) || v.contact(r.unit).is_some_and(|c| c.visible) {
+                continue;
+            }
+            let at = cam.project(r.at, r.altitude - cam.map.ground(r.at));
+            let active = selected(Focus::Contact(r.unit));
+            symbol(p, at, "ship", 11. * s, AMBER, active);
+            if active || labels || self.selection.contains(&r.defense) {
+                tag(
+                    p,
+                    at - vec2(0., 24. * s),
+                    s,
+                    "scan",
+                    &format!("Радар  ·  № {}", r.unit),
+                    AMBER,
+                )
+            }
+        }
+        if labels || self.special == Mode::Relay {
+            for u in v.units.iter().filter(|u| {
+                u.linked
+                    && u.relay != 0
+                    && (self.selection.contains(&u.body.id) || u.component(Part::Locator))
+            }) {
+                let (a, h) = if u.relay == v.center.id {
+                    (v.center.at, 3000)
+                } else if let Some(node) = v.unit(u.relay) {
+                    (node.body.at, node.body.lift)
+                } else {
+                    continue;
+                };
+                trail(
+                    p,
+                    cam.project(a, h),
+                    cam.project(u.body.at, u.body.lift),
+                    GREEN.gamma_multiply(0.61),
+                    s,
+                    true,
+                );
+            }
+        }
+        for site in &v.piles {
+            if site.empty || !cam.contains(site.at, 5500) {
+                continue;
+            }
+            let recent = v.tick - site.seen < 6;
+            let at = cam.project(site.at, 800);
+            let highlight = selected(Focus::Pile(site.id));
+            let ink = if recent { AMBER } else { rgb(0x899fba) };
+            if cam.icons || !recent {
+                if highlight {
+                    symbol(p, at, "box", 10. * s, ink, true)
+                } else {
+                    p.p.rect(
+                        centred(at.x, at.y, if cam.icons { 6. * s } else { 9. * s }),
+                        2. * s,
+                        ink,
+                        (s, INK),
+                        StrokeKind::Outside,
+                    );
+                }
+            } else {
+                let size = vec2(2440., 2110.) * cam.scale;
+                let frame = Rect::from_center_size(at, size * 2.);
+                for corner in [
+                    frame.left_top(),
+                    frame.left_bottom(),
+                    frame.right_top(),
+                    frame.right_bottom(),
+                ] {
+                    let u = (at - corner).normalized();
+                    let n = if highlight { 12. * s } else { 6. * s };
+                    for d in [vec2(u.x.signum(), 0.), vec2(0., u.y.signum())] {
+                        p.p.line_segment([corner, corner + d * n], Stroke::new(1.48 * s, ink));
+                    }
+                }
+            }
+            if highlight || labels && !cam.icons {
+                let known = if site.items.is_empty() {
+                    site.label.clone()
+                } else {
+                    format!(
+                        "{} · {}{}",
+                        site.label,
+                        site.items.len(),
+                        if site.more { "+" } else { "" }
+                    )
+                };
+                tag(
+                    p,
+                    at - vec2(0., 16. * s + 2360. * cam.scale),
+                    s,
+                    "box",
+                    &known,
+                    ink,
+                );
+            }
+        }
+        let center = |body: Body, focus: Focus| {
+            if body.hp <= 0 || !cam.contains(body.at, 9000) {
+                return;
+            }
+            let at = cam.project(body.at, 3000);
+            let ink = TEAM[body.side];
+            if cam.icons {
+                symbol(p, at, "base", 12. * s, ink, selected(focus));
+            } else {
+                let pos = at - vec2(0., 7200. * cam.scale + 14. * s);
+                tag(
+                    p,
+                    pos,
+                    s,
+                    "base",
+                    if body.side == v.side {
+                        "Командный центр"
+                    } else {
+                        "Центр противника"
+                    },
+                    ink,
+                );
+                health(p, pos + vec2(0., 12. * s), s, 91. * s, body.hp, body.max_hp, ink);
+            }
+        };
+        center(v.center, Focus::Center);
+        for c in &v.contacts {
+            let b = c.body;
+            if c.visible {
+                if b.hull.is_none() {
+                    center(b, Focus::Contact(b.id))
+                }
+            } else if !plots.contains(&b.id) && cam.contains(b.at, 2000) {
+                let at = cam.project(b.at, b.lift);
+                let ink = TEAM[b.side].gamma_multiply(0.66);
+                symbol(
+                    p,
+                    at,
+                    if b.hull.is_some() { "eye" } else { "base" },
+                    10. * s,
+                    ink,
+                    false,
+                );
+                if selected(Focus::Contact(b.id)) || labels {
+                    tag(
+                        p,
+                        at - vec2(0., 24. * s),
+                        s,
+                        "clock",
+                        &format!("{} с назад", (v.tick - c.seen) / HZ),
+                        ink,
+                    )
+                }
+            }
+        }
+        let shops = std::iter::once((v.side, &v.shop, true)).chain(
+            v.shops
+                .iter()
+                .filter(|o| o.side != v.side)
+                .map(|o| (o.side, &o.shop, v.tick - o.seen < 6)),
+        );
+        for (side, shop, seen) in shops {
+            let h = shop.hall;
+            if !cam.contains(h.at, 19500) {
+                continue;
+            }
+            let at = cam.project(h.at, 3500);
+            let hot = selected(if side == v.side {
+                Focus::Workshop
+            } else {
+                Focus::Shop(side)
+            });
+            if cam.icons || !seen {
+                symbol(
+                    p,
+                    at,
+                    "shop",
+                    12. * s,
+                    TEAM[side].gamma_multiply(if seen { 1. } else { 0.65 }),
+                    hot,
+                )
+            } else {
+                let label = if side == v.side {
+                    format!(
+                        "Цех · {} / {}",
+                        v.lines.iter().filter(|l| l.job.is_some()).count(),
+                        v.lines.len()
+                    )
+                } else {
+                    "Цех противника".into()
+                };
+                let rear = cam.project(h.at.offset(0, shop.sy * h.d), if shop.sy < 0 { h.h } else { 0 });
+                tag(
+                    p,
+                    rear + vec2(0., shop.sy as f32 * 15. * s),
+                    s,
+                    "shop",
+                    &label,
+                    TEAM[side],
+                );
+                if side == v.side {
+                    for (n, lane) in shop.lanes.iter().enumerate() {
+                        let c = cam.project(lane.gate, if shop.sy > 0 { h.h } else { 0 });
+                        let job = v.lines[n].job.as_ref();
+                        let blocked = job.is_some_and(|j| j.blocked);
+                        let color = if blocked {
+                            RED
+                        } else if job.is_some() {
+                            AMBER
+                        } else {
+                            BLUE
+                        };
+                        let y = -shop.sy as f32;
+                        let point = c + vec2(0., y * 12. * s);
+                        for dx in [1., -1.] {
+                            p.p.line_segment([c + vec2(dx * 5.1, 5.5 * y) * s, point], (1.86 * s, color));
+                        }
+                        if let Some(j) = job {
+                            let at = cam.project(lane.at, 7000);
+                            health(
+                                p,
+                                at,
+                                s,
+                                (5100. * cam.scale).clamp(8. * s, 60. * s),
+                                j.total - j.remaining,
+                                j.total,
+                                color,
+                            );
+                            if blocked {
+                                tag(
+                                    p,
+                                    point + vec2(0., 18. * y * s),
+                                    s,
+                                    "warn",
+                                    &format!("Ворота {} заняты", n + 1),
+                                    RED,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for a in &frame.actors {
+            let b = a.body;
+            if !cam.contains(b.at, 23900) {
+                continue;
+            }
+            let selected = self.selection.contains(&b.id)
+                || selected(if b.side == v.side {
+                    Focus::Unit(b.id)
+                } else {
+                    Focus::Contact(b.id)
+                });
+            let ink = TEAM[b.side];
+            let ally = v.unit(b.id);
+            let mark = ally.map_or(if b.air { "ship" } else { "attack" }, icon);
+            let at = cam.project(b.at, b.lift + b.height / 2);
+            let eye = cam.project(b.at, b.lift);
+            let radius = (b.radius as f32 * cam.scale * 1.12).max(10. * s);
+            if cam.icons {
+                symbol(p, at, mark, 10. * s, ink, selected);
+                continue;
+            }
+            if b.lift > 1800 && (selected || labels) {
+                let ground = cam.project(b.at, 0);
+                p.p.line_segment([eye, ground], (1.3 * s, ink.gamma_multiply(0.72)));
+                p.p.circle_stroke(ground, 4. * s, (1.4 * s, ink));
+            }
+            if selected {
+                ring(p, eye, vec2(radius, radius * cam.cos), s, ink, time)
+            }
+            let name = ally
+                .map(|u| u.name.clone())
+                .unwrap_or_else(|| format!("Контакт · {}", b.id));
+            let top = at - vec2(0., radius * cam.cos + 5.25 * s);
+            health(
+                p,
+                top,
+                s,
+                (radius * 1.22).clamp(28. * s, 82. * s),
+                b.hp,
+                b.max_hp,
+                if ally.is_some() { GREEN } else { RED },
+            );
+            if selected || labels || ally.is_some() && frame.actors.len() <= 6 {
+                tag(p, top - vec2(0., 14. * s), s, mark, &name, ink)
+            }
+            if let Some(u) = ally {
+                let off = top + vec2(radius * 0.69 + 5. * s, 0.);
+                if !u.linked {
+                    p.icon("signal", off, 14. * s, RED)
+                } else if u.energy * 5 < u.max_energy {
+                    p.icon("bolt", off, 14. * s, AMBER)
+                } else if b.weapon.is_some() && u.reserve() + u.rounds() == 0 {
+                    p.icon("ammo", off, 14. * s, RED)
+                }
+                if u.scan_until > v.tick {
+                    let t = (time * 0.77).fract();
+                    let d = t * u.sight() as f32 * cam.scale;
+                    p.p.add(EllipseShape::stroke(
+                        eye,
+                        vec2(d, d * cam.cos),
+                        Stroke::new(s * 2.7, BLUE.gamma_multiply(0.73 * (1. - t))),
+                    ));
+                }
+            }
+        }
+        if self.custom.is_none()
+            && let Some(mouse) = ui.input(|i| i.pointer.latest_pos())
+        {
+            if let Some(start) = self.dragging {
+                p.p.rect(
+                    Rect::from_two_pos(start, mouse),
+                    2.,
+                    BLUE.gamma_multiply(0.125),
+                    Stroke::new(1.6 * s, BLUE),
+                    StrokeKind::Inside,
+                );
+            } else if r.area.contains(mouse) && !replay {
+                if self.special == Mode::Relay {
+                    let goal = cam.pick(mouse);
+                    let chain = w22_orders::relay::positions(v.home.at, goal);
+                    let free = self
+                        .units(v)
+                        .filter(|u| u.body.air && u.linked && u.component(Part::Locator))
+                        .count();
+                    let mut last = cam.project(v.home.at, 0);
+                    for (n, pos) in chain.into_iter().enumerate() {
+                        let at = cam.project(pos, 0);
+                        let ink = if n < free { GREEN } else { AMBER };
+                        trail(p, last, at, ink, s, true);
+                        symbol(p, at, "signal", 11. * s, ink, false);
+                        last = at;
+                    }
+                    trail(p, last, mouse, BLUE, s, true);
+                }
+                if self.mode == Some(Op::Salvo) {
+                    let d = 8000. * cam.scale;
+                    ring(p, mouse, vec2(d, d * cam.cos), s, AMBER, time);
+                }
+                if self.mode == Some(Op::Formation)
+                    && let Some(lead) = self.lead(v)
+                {
+                    let toward = cam.pick(mouse);
+                    for (i, u) in self.units(v).enumerate() {
+                        let place = formation(
+                            lead.body.at,
+                            toward,
+                            self.selection.len(),
+                            i,
+                            u.body.radius,
+                            false,
+                        );
+                        let here = cam.project(place, 0);
+                        p.p.circle(here, 11. * s, INK, Stroke::new(1.4 * s, GREEN));
+                        p.text(here, Align2::CENTER_CENTER, i + 1, bold(10.5 * s), GREEN);
+                    }
+                }
+                if (!self.selection.is_empty() && self.hover.is_some() || self.mode.is_some())
+                    && self.filters.is_none()
+                    && self.sheet.is_none()
+                {
+                    let op = self.context(v, self.hover);
+                    let count = self.eligible(v, op).len();
+                    let hint = if self.special != Mode::Normal {
+                        match self.special {
+                            Mode::Relay => "Цепь связи",
+                            Mode::Component => "Выбрать узел",
+                            Mode::Serial => "Выбрать деталь",
+                            _ => "",
+                        }
+                        .into()
+                    } else if count > 0 && count < self.selection.len() {
+                        format!("{} · {}/{}", order_name(op), count, self.selection.len())
+                    } else {
+                        order_name(op).into()
+                    };
+                    let label = (mouse + vec2(52., 27.) * s)
+                        .clamp(r.area.min + vec2(86., 18.) * s, r.area.max - vec2(86., 18.) * s);
+                    tag(
+                        p,
+                        label,
+                        s,
+                        "mouse",
+                        &hint,
+                        if op == Op::Attack { RED } else { BLUE },
+                    );
+                }
+            }
+        }
+    }
+}

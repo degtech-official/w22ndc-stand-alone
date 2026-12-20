@@ -1,0 +1,350 @@
+use crate::ui::{Client, skin};
+use anyhow::{Context as _, Result};
+use egui::{Context, ViewportId};
+use egui_wgpu::{RendererOptions, WgpuConfiguration, WgpuSetup, winit::Painter};
+use std::{
+    num::NonZeroU32,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    window::{Fullscreen, Icon, Window, WindowId},
+};
+
+fn app_icon() -> Option<Icon> {
+    let img = image::load_from_memory(include_bytes!("../../assets/menu/mark.png"))
+        .ok()?
+        .thumbnail(128, 128)
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+struct Desktop {
+    window: Arc<Window>,
+    ctx: Context,
+    state: egui_winit::State,
+    painter: Painter,
+    client: Client,
+    rendered: u64,
+    deadline: Instant,
+    capture: Option<PathBuf>,
+    saving: Option<crossbeam_channel::Receiver<bool>>,
+    started: Instant,
+    previous_frame: Instant,
+    occluded: bool,
+    smoke: bool,
+}
+impl Desktop {
+    fn new(event: &ActiveEventLoop, smoke: bool) -> Result<Self> {
+        let capture = if cfg!(debug_assertions) {
+            std::env::var_os("W22_TEST_CAPTURE").map(PathBuf::from)
+        } else {
+            None
+        };
+        let hidden = smoke || capture.is_some();
+        let size = if hidden {
+            let dim = |key: &str, n: u32| {
+                std::env::var(key)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(n)
+                    .clamp(480, 4096)
+            };
+            LogicalSize::new(
+                dim("W22_TEST_WIDTH", 1600) as f64,
+                dim("W22_TEST_HEIGHT", 900) as f64,
+            )
+        } else {
+            LogicalSize::new(1360., 790.)
+        };
+        let attrs = Window::default_attributes()
+            .with_window_icon(app_icon())
+            .with_title(format!("W22NDC   ·   Stand-alone   {}", w22_protocol::VERSION))
+            .with_inner_size(size)
+            .with_min_inner_size(LogicalSize::new(960., 600.))
+            .with_active(!hidden)
+            .with_visible(false);
+        let window = Arc::new(event.create_window(attrs)?);
+        let ctx = Context::default();
+        skin::setup(&ctx);
+        let mut setup = WgpuSetup::from_display_handle(event.owned_display_handle());
+        if let WgpuSetup::CreateNew(new) = &mut setup {
+            // Prefer a hardware adapter first, then the native Windows API on
+            // that class of GPU. Vulkan remains available on older drivers.
+            #[cfg(windows)]
+            {
+                new.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+                    adapters
+                        .iter()
+                        .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+                        .max_by_key(|a| {
+                            let info = a.get_info();
+                            let class = match info.device_type {
+                                wgpu::DeviceType::DiscreteGpu => 4,
+                                wgpu::DeviceType::IntegratedGpu => 3,
+                                wgpu::DeviceType::VirtualGpu => 2,
+                                wgpu::DeviceType::Other => 1,
+                                _ => 0,
+                            };
+                            (class, info.backend == wgpu::Backend::Dx12)
+                        })
+                        .cloned()
+                        .ok_or_else(|| "Нет подходящего графического устройства".to_owned())
+                }));
+            }
+            let descriptor = new.device_descriptor.clone();
+            new.device_descriptor = Arc::new(move |adapter| {
+                let mut device = descriptor(adapter);
+                device.memory_hints = wgpu::MemoryHints::MemoryUsage;
+                device.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+                device
+            });
+        }
+        let config = WgpuConfiguration {
+            wgpu_setup: setup,
+            ..Default::default()
+        };
+        let mut painter = pollster::block_on(Painter::new(
+            ctx.clone(),
+            config,
+            false,
+            RendererOptions::default(),
+        ));
+        pollster::block_on(painter.set_window(ViewportId::ROOT, Some(window.clone())))?;
+        let graphics = painter
+            .render_state()
+            .context("Графическое устройство недоступно")?;
+        if cfg!(debug_assertions) {
+            graphics
+                .device
+                .on_uncaptured_error(Arc::new(|err| eprintln!("GPU: {err}")));
+            graphics
+                .device
+                .set_device_lost_callback(|reason, message| eprintln!("Device {reason:?}: {message}"));
+        }
+        let max_side = graphics.device.limits().max_texture_dimension_2d as usize;
+        let ui = egui_winit::State::new(
+            ctx.clone(),
+            ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(max_side),
+        );
+        let client = Client::new(&ctx, graphics, !hidden)?;
+        if !hidden {
+            if client.profile.fullscreen {
+                window.set_fullscreen(Some(Fullscreen::Borderless(None)))
+            } else if window
+                .current_monitor()
+                .is_some_and(|m| m.size().height < window.inner_size().height + 130)
+            {
+                window.set_maximized(true)
+            }
+            window.set_visible(true)
+        }
+        Ok(Self {
+            window,
+            ctx,
+            state: ui,
+            painter,
+            client,
+            rendered: 0,
+            deadline: Instant::now(),
+            capture,
+            saving: None,
+            started: Instant::now(),
+            previous_frame: Instant::now(),
+            occluded: false,
+            smoke,
+        })
+    }
+
+    fn draw(&mut self, event: &ActiveEventLoop) -> Result<()> {
+        let now = Instant::now();
+        let minimized =
+            self.window.inner_size().width == 0 || self.window.inner_size().height == 0 || self.occluded;
+        let testing = self.smoke || self.capture.is_some();
+        if minimized && !testing {
+            self.client.background();
+            self.deadline = now + Duration::from_millis(125);
+            return Ok(());
+        }
+        let input = self.state.take_egui_input(&self.window);
+        let mut result = self.ctx.run_ui(input, |ui| {
+            self.client.show(ui);
+        });
+        self.state
+            .handle_platform_output_with_event_loop(&self.window, event, result.platform_output);
+        let scale = result.pixels_per_point;
+        let primitives = self.ctx.tessellate(result.shapes, scale);
+        let mut captures = vec![];
+        if let Some(path) = &self.capture
+            && self.saving.is_none()
+            && self.rendered > 5
+            && self.client.settled()
+        {
+            let (send, done) = crossbeam_channel::bounded(1);
+            let path = path.clone();
+            captures.push(egui::ScreenshotCallback::new(move |frame| {
+                let mut rgba = Vec::with_capacity(frame.pixels().len() * 4);
+                for c in frame.pixels() {
+                    rgba.extend(c.to_srgba_unmultiplied())
+                }
+                let success = image::save_buffer(
+                    path,
+                    &rgba,
+                    frame.width() as u32,
+                    frame.height() as u32,
+                    image::ColorType::Rgba8,
+                )
+                .is_ok();
+                let _ = send.send(success);
+            }));
+            self.saving = Some(done);
+        }
+        let waiting = self.painter.paint_and_update_textures(
+            ViewportId::ROOT,
+            scale,
+            [0.012, 0.036, 0.094, 1.],
+            &primitives,
+            &mut result.textures_delta,
+            captures,
+            &self.window,
+        );
+        // Include the HUD and command submission. Presentation throttling
+        // belongs to the monitor and must not count as CPU execution.
+        let cpu = now
+            .elapsed()
+            .saturating_sub(Duration::from_secs_f32(waiting.max(0.)));
+        self.client
+            .frame_time(cpu, now.saturating_duration_since(self.previous_frame));
+        self.previous_frame = now;
+        if !testing && self.window.fullscreen().is_some() != self.client.profile.fullscreen {
+            self.window.set_fullscreen(
+                self.client
+                    .profile
+                    .fullscreen
+                    .then_some(Fullscreen::Borderless(None)),
+            )
+        }
+        self.rendered += 1;
+        if !testing && self.rendered >= 3 {
+            self.client.presented()
+        }
+        if self.client.quit || self.smoke && self.rendered >= 12 && self.client.settled() {
+            event.exit()
+        }
+        if let Some(reply) = &self.saving
+            && let Ok(success) = reply.try_recv()
+        {
+            anyhow::ensure!(success, "Frame capture");
+            event.exit()
+        }
+        if testing {
+            anyhow::ensure!(
+                self.started.elapsed() < Duration::from_secs(60),
+                "Test render timeout"
+            )
+        }
+        self.deadline = next_deadline(self.deadline, now, self.client.fps());
+        Ok(())
+    }
+}
+// Count from the scheduled presentation, not the actual wake-up time.
+// Keep a small phase correction for OS timer jitter, but never burst frames
+// or spin a busy loop to catch up with a long shader load.
+fn next_deadline(previous: Instant, now: Instant, fps: u16) -> Instant {
+    let period = Duration::from_secs_f64(1. / fps.max(1) as f64);
+    (previous.min(now) + period).max(now + period * 2 / 3)
+}
+#[cfg(test)]
+#[test]
+fn presentation_deadline_does_not_accumulate_timer_error() {
+    let start = Instant::now();
+    let mut due = start;
+    let tick = Duration::from_secs_f64(1. / 60.);
+    for i in 1..=600 {
+        due = next_deadline(due, due + Duration::from_micros(1500), 60);
+        assert_eq!(due, start + tick * i)
+    }
+    let late = due + Duration::from_secs(2);
+    assert!(next_deadline(due, late, 60) > late + Duration::from_millis(10));
+    assert_eq!(next_deadline(late + tick, late, 60), late + tick)
+}
+#[derive(Default)]
+struct App {
+    desktop: Option<Desktop>,
+    error: Option<anyhow::Error>,
+    smoke: bool,
+}
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event: &ActiveEventLoop) {
+        if self.desktop.is_none() {
+            match Desktop::new(event, self.smoke) {
+                Ok(d) => self.desktop = Some(d),
+                Err(e) => {
+                    self.error = Some(e);
+                    event.exit()
+                }
+            }
+        }
+    }
+    fn window_event(&mut self, event: &ActiveEventLoop, id: WindowId, msg: WindowEvent) {
+        let Some(d) = &mut self.desktop else { return };
+        if id != d.window.id() {
+            return;
+        }
+        let ui = d.state.on_window_event(&d.window, &msg);
+        match msg {
+            WindowEvent::CloseRequested => event.exit(),
+            WindowEvent::Resized(size) => {
+                if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
+                    d.painter.on_window_resized(ViewportId::ROOT, w, h);
+                    d.deadline = Instant::now();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = d.draw(event) {
+                    self.error = Some(e);
+                    event.exit()
+                }
+            }
+            WindowEvent::Occluded(value) => {
+                d.occluded = value;
+                d.deadline = Instant::now()
+            }
+            WindowEvent::Focused(false) => d.client.blur(),
+            _ if ui.repaint => d.deadline = d.deadline.min(Instant::now() + Duration::from_millis(10)),
+            _ => {}
+        }
+    }
+    fn about_to_wait(&mut self, event: &ActiveEventLoop) {
+        let Some(d) = &mut self.desktop else { return };
+        if Instant::now() >= d.deadline {
+            if let Err(e) = d.draw(event) {
+                self.error = Some(e);
+                event.exit();
+                return;
+            }
+        }
+        event.set_control_flow(ControlFlow::WaitUntil(d.deadline))
+    }
+}
+pub fn run(smoke: bool) -> Result<()> {
+    let event = EventLoop::new()?;
+    let mut app = App {
+        smoke,
+        ..Default::default()
+    };
+    event.run_app(&mut app)?;
+    if let Some(e) = app.error {
+        return Err(e);
+    }
+    Ok(())
+}

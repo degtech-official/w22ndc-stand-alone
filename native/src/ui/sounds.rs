@@ -1,0 +1,75 @@
+use super::*;
+use crate::audio::Cue;
+use w22_protocol::state::EffectKind;
+impl Client {
+    pub(super) fn listen(&mut self, v: &View) {
+        let Some(old) = self.view.as_deref() else { return };
+        if let Some(result) = &v.finished {
+            if old.finished.is_none() && !result.incomplete {
+                self.audio.cue(if result.winner == Some(v.side) {
+                    Cue::Success
+                } else {
+                    Cue::Defeat
+                })
+            }
+            return;
+        }
+        let threshold = old.log.last().map_or(0, |e| e.id);
+        let mut notice = None;
+        for e in v.log.iter().filter(|e| e.id > threshold) {
+            let (cue, text) = match e.code.as_str() {
+                "BUILT" => (Cue::Ready, Some(messages::event(e))),
+                "REPAIRED" | "COMPLETE" => (Cue::Ready, None),
+                "DELIVERED" => (Cue::Arrival, None),
+                "UNDER_ATTACK" if e.object == v.center.id => {
+                    (Cue::Alert, Some("Командный центр под огнём".to_owned()))
+                }
+                "LOST" | "ELIMINATED" => (Cue::Alert, Some(messages::event(e))),
+                _ => continue,
+            };
+            if self.rate <= 2 {
+                self.audio.cue(cue)
+            }
+            if text.is_some() {
+                notice = text
+            }
+        }
+        if let Some(cam) = self.battle.as_ref().map(|b| &b.cam)
+            && self.rate <= 2
+        {
+            for fx in v
+                .effects
+                .iter()
+                .rev()
+                .filter(|f| f.tick > old.tick && f.tick <= v.tick)
+                .take(16)
+            {
+                let cue = match fx.kind {
+                    EffectKind::Shot => Cue::Gun,
+                    EffectKind::Hit => Cue::Impact,
+                    EffectKind::Burst => Cue::Explosion,
+                    _ => continue,
+                };
+                let center = if cue == Cue::Gun { fx.at } else { fx.end };
+                if !cam.contains(center, 12000) {
+                    continue;
+                }
+                let dx = (center.x - cam.at.x) as f32;
+                let dy = (center.y - cam.at.y) as f32;
+                let dist = dx.hypot(dy);
+                let gain = (1. - dist / (cam.span + 25000.)).clamp(0.06, 1.) * (80000. / cam.span).min(1.);
+                self.audio.place(cue, gain, dx / cam.span)
+            }
+        }
+        if self.profile.subtitles
+            && self.page == Page::Battle
+            && let Some(message) = notice
+            && (self
+                .toast
+                .as_ref()
+                .is_none_or(|(_, t, b)| !*b || Instant::now() >= *t))
+        {
+            self.report(&message, false)
+        }
+    }
+}

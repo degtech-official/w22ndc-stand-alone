@@ -1,0 +1,417 @@
+use super::{
+    Key, Renderer, Scene,
+    camera::Camera,
+    frame::{Actor, Sample},
+    gpu::Gpu,
+    lights,
+    motion::{self, Pose},
+    paint,
+};
+use crate::profile::Quality;
+use egui::TextureId;
+use glam::{Mat4, Vec3, Vec4};
+use std::collections::BTreeMap;
+use std::f32::consts::PI;
+use w22_protocol::{
+    catalog::Part,
+    math::{BATCH, HZ},
+    orders::Op,
+    state::{Body, View},
+    terrain::{TRANSFER_TICKS, Workshop},
+};
+
+fn model_tier(q: Quality, size: f32) -> u8 {
+    if q.models == 0 || size < 42. {
+        0
+    } else if q.models == 2 && size > 185. {
+        2
+    } else {
+        1
+    }
+}
+
+fn orientation(shop: &Workshop) -> Mat4 {
+    Mat4::from_rotation_y(shop.sy as f32 * (PI * 0.5))
+}
+
+fn slab(g: &mut Gpu, world: Mat4) {
+    let mut pad = |x: f32, z: f32, w: f32, d: f32, top: f32, color: Vec3| {
+        let transform = world
+            * Mat4::from_translation(Vec3::new(x, top - 0.09, z))
+            * Mat4::from_scale(Vec3::new(w, 0.18, d));
+        // The reserved foundation belongs to this player. Only the concrete
+        // ignores the visibility texture, never the surrounding terrain.
+        g.draw(&Key::Cube, transform, color, 7., 1.);
+    };
+    let dark = Vec3::new(0.030, 0.048, 0.079);
+    let mid = Vec3::new(0.082, 0.123, 0.186);
+    let steel = Vec3::new(0.168, 0.226, 0.288);
+    let amber = Vec3::new(0.88, 0.389, 0.058);
+    pad(0., 0., 16., 33.2, 0.040, dark);
+    for i in -2..=2 {
+        let z = i as f32 * 6.4;
+        pad(0., z, 15.78, 6.21, 0.07, mid * if i % 2 == 0 { 1. } else { 0.87 });
+        for s in [-1., 1.] {
+            pad(7.76 * s, z, 0.125, 5.92, 0.078, steel);
+            pad(-0.2, z + 2.31 * s, 13.8, 0.146, 0.079, dark);
+            pad(-0.2, z + 2.11 * s, 13.8, 0.065, 0.081, steel);
+            for cross in [-3.4, 1.3, 5.7] {
+                pad(cross, z + 2.59 * s, 0.19, 0.48, 0.084, steel);
+            }
+            for edge in [-1., 1.] {
+                pad(7.47 * s, z + 2.7 * edge, 0.65, 0.135, 0.085, amber);
+            }
+        }
+    }
+}
+
+fn base(g: &mut Gpu, cam: &Camera, b: Body, q: Quality, t: f32) {
+    if b.hp <= 0 || !cam.contains(b.at, 10400) {
+        return;
+    }
+    let origin = Mat4::from_translation(cam.world(b.at, 0.));
+    let matrix = origin * Mat4::from_scale(Vec3::new(1.57, 1.08, 1.57));
+    let key = Key::model("center", model_tier(q, 12540. * cam.scale));
+    let side = paint(b.side);
+    motion::contact(
+        g,
+        origin * Mat4::from_translation(Vec3::Y * 0.044),
+        9.2,
+        9.2,
+        0.78,
+    );
+    g.articulate(&key, matrix, side, Vec4::Y, |node| {
+        if node.name == "Signal tower" {
+            node.local * Mat4::from_rotation_y(t * 0.78)
+        } else {
+            node.local
+        }
+    });
+    let pos = origin * Mat4::from_translation(Vec3::Y * 6.49);
+    motion::spot(g, pos, [0.49, 0.49], side, (0.5 + 0.5 * (t * 2.9).sin()).powi(5));
+}
+
+fn unit_matrix(a: &Actor, cam: &Camera) -> Mat4 {
+    let b = a.body;
+    let yaw = a.heading;
+    if b.riding != 0 {
+        return Mat4::from_translation(cam.world(b.at, b.lift as f32)) * Mat4::from_rotation_y(-yaw);
+    }
+    let mut center = cam.world(b.at, b.lift as f32);
+    let orientation = Mat4::from_rotation_y(-yaw);
+    if b.air && b.lift > 0 {
+        center.y += 0.056 * (a.pose.time * 2.7).sin();
+        Mat4::from_translation(center) * orientation * Mat4::from_rotation_z(-0.057 * a.speed)
+    } else {
+        let d = (b.radius as f32 * 0.78).max(500.);
+        let (x, z) = ((d * yaw.cos()) as i64, (d * yaw.sin()) as i64);
+        let alt = |u, v| cam.map.ground(b.at.offset(u, v)) as f32;
+        let (front, rear, right, left) = (alt(x, z), alt(-x, -z), alt(-z, x), alt(z, -x));
+        center.y = center.y.max((front + rear + right + left) * 0.00025);
+        Mat4::from_translation(center)
+            * orientation
+            * Mat4::from_rotation_x((left - right).atan2(d * 2.))
+            * Mat4::from_rotation_z((front - rear).atan2(d * 2.))
+    }
+}
+
+fn trailer_matrix(cam: &Camera, at: w22_protocol::math::Pos, heading: i64, length: f32) -> Mat4 {
+    let yaw = heading as f32 * PI / 18000.;
+    let dx = length * 460.;
+    let (x, z) = ((dx * yaw.cos()) as i64, (dx * yaw.sin()) as i64);
+    let front = cam.map.ground(at.offset(x, z)) as f32;
+    let back = cam.map.ground(at.offset(-x, -z)) as f32;
+    let mut p = cam.world(at, 18.);
+    p.y = p.y.max((front + back) * 0.0005 + 0.018);
+    Mat4::from_translation(p)
+        * Mat4::from_rotation_y(-yaw)
+        * Mat4::from_rotation_z((front - back).atan2(dx * 2.))
+}
+
+pub struct Display<'a> {
+    pub camera: &'a Camera,
+    pub state: &'a View,
+    pub frame: &'a Sample,
+    pub quality: Quality,
+    pub dt: f32,
+    pub reduced: bool,
+    pub opened: bool,
+    pub pixels: f32,
+}
+impl Renderer {
+    pub fn field(&mut self, display: Display<'_>) -> TextureId {
+        let Display {
+            camera: cam,
+            state: v,
+            frame,
+            quality: q,
+            dt,
+            opened,
+            reduced,
+            pixels,
+        } = display;
+        let g = &mut self.gpu;
+        let q = g.quality(q);
+        let time = frame.tick / HZ as f32;
+        g.begin(q, Some(&cam.map), &v.grid);
+        g.clip_terrain(cam);
+        g.draw(&Key::Terrain, Mat4::IDENTITY, Vec3::ONE, 1., 1.);
+        let mut sources = BTreeMap::new();
+        self.payloads.sync(v);
+        if !cam.icons {
+            for b in w22_companion::formation::visible_rocks(v, &cam.map) {
+                if !cam.contains(b.at, 19000) {
+                    continue;
+                }
+                let at = cam.world(b.at, 0.);
+                let scale = Vec3::new(
+                    b.w as f32 / 3500.,
+                    (b.h as f32 + 350.) / 6000.,
+                    b.d as f32 / 2500.,
+                );
+                let root = Mat4::from_translation(at - Vec3::Y * 0.35)
+                    * Mat4::from_rotation_y((b.id % 2) as f32 * PI);
+                let lod = model_tier(q, b.w as f32 * cam.scale * 1.1).min(1);
+                g.draw(
+                    &Key::model("outcrop", lod),
+                    root * Mat4::from_scale(scale),
+                    Vec3::ONE,
+                    0.,
+                    1.,
+                );
+                motion::contact(
+                    g,
+                    Mat4::from_translation(at + Vec3::Y * 0.045),
+                    b.w as f32 * 0.00155,
+                    b.d as f32 * 0.00158,
+                    0.78,
+                );
+            }
+            for p in &v.piles {
+                if p.empty || v.tick - p.seen >= BATCH || !cam.contains(p.at, 3800) {
+                    continue;
+                }
+                let name = ["pile-1", "pile-2", "pile-3"][p.id.rem_euclid(3) as usize];
+                let key = Key::model(name, model_tier(q, 4750. * cam.scale));
+                let at = cam.world(p.at, 0.);
+                let world = Mat4::from_translation(at) * Mat4::from_rotation_y(p.id as f32 * 1.196);
+                g.draw(&key, world, Vec3::ONE, 0., 1.);
+                motion::contact(g, Mat4::from_translation(at + Vec3::Y * 0.016), 3.7, 3.54, 0.72);
+            }
+            base(g, cam, v.center, q, time);
+            for enemy in v.contacts.iter().filter(|c| c.visible && c.body.hull.is_none()) {
+                base(g, cam, enemy.body, q, time);
+            }
+            if cam.contains(v.shop.yard.at, 19400) {
+                slab(
+                    g,
+                    Mat4::from_translation(cam.world(v.shop.yard.at, 0.)) * orientation(&v.shop),
+                )
+            }
+            let buildings = std::iter::once((v.side, &v.shop)).chain(
+                v.shops
+                    .iter()
+                    .filter(|b| v.tick - b.seen < BATCH && b.side != v.side)
+                    .map(|b| (b.side, &b.shop)),
+            );
+            for (side, shop) in buildings {
+                if !cam.contains(shop.hall.at, 19500) {
+                    continue;
+                }
+                let own = side == v.side;
+                let mut active = vec![false; shop.lanes.len()];
+                if own {
+                    for (here, line) in active.iter_mut().zip(&v.lines) {
+                        *here = line.job.is_some()
+                    }
+                    if shop.sx * shop.sy < 0 {
+                        active.reverse()
+                    }
+                }
+                let face = orientation(shop);
+                let root = Mat4::from_translation(cam.world(shop.hall.at, 100.)) * face;
+                motion::contact(
+                    g,
+                    root * Mat4::from_translation(Vec3::Y * 0.008),
+                    12.65,
+                    2.4 + shop.hall.w as f32 * 0.00142,
+                    0.85,
+                );
+                let tier = model_tier(q, 16000. * cam.scale);
+                let hall = &mut self.halls[side];
+                hall.draw(g, root, paint(side), tier, &active, time, dt, own && opened);
+                if own {
+                    for (i, (place, line)) in shop.lanes.iter().zip(&v.lines).enumerate() {
+                        let Some(job) = line.job.as_ref().filter(|j| j.op == Op::Build) else {
+                            continue;
+                        };
+                        let parts: Vec<Part> = job.items.iter().map(|i| i.kind).collect();
+                        if let Some(rig) = self.rigs.fit(&parts) {
+                            let Some(hull) = job.hull else { continue };
+                            let left = job.remaining as f32
+                                + if job.blocked {
+                                    0.
+                                } else {
+                                    (v.tick as f32 - frame.tick).max(0.)
+                                };
+                            let progress = ((job.total as f32 - left)
+                                / (job.total - TRANSFER_TICKS).max(1) as f32)
+                                .clamp(0., 1.);
+                            let k = (1. - left / TRANSFER_TICKS as f32).clamp(0., 1.);
+                            let out = k * k * (3. - 2. * k);
+                            let from = cam.world(place.at, 380.);
+                            let exit = cam.world(shop.gate_for(i, hull), 0.);
+                            let mut at = from.lerp(exit, out);
+                            at.y = from.y + (exit.y - from.y) * ((out - 0.60) * 2.5).clamp(0., 1.);
+                            let pose = Pose {
+                                disabled: out == 0.,
+                                time,
+                                travel: -(exit - at).length(),
+                                fold: 1.,
+                                building: Some(progress),
+                                ..Default::default()
+                            };
+                            motion::unit(
+                                g,
+                                &self.rigs.book,
+                                &rig,
+                                Mat4::from_translation(at) * face,
+                                paint(side),
+                                tier.min(1),
+                                cam.scale * 1000.,
+                                pose,
+                            );
+                            if q.effects > 0 && !reduced && progress < 1. {
+                                super::effects::spark(
+                                    g,
+                                    at + Vec3::Y * rig.bounds.max.y,
+                                    time,
+                                    job.id,
+                                    1.,
+                                    5,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            self.payloads.draw(g, cam, frame.tick, q.models);
+            for actor in &frame.actors {
+                let b = actor.body;
+                if !cam.contains(b.at, if b.air { 23800 } else { 7600 }) {
+                    continue;
+                }
+                let Some(rig) = self.rigs.fit(&actor.parts) else {
+                    continue;
+                };
+                let size = rig.bounds.size();
+                let ppm = cam.scale * 1000.;
+                let tier = model_tier(q, size.x * ppm);
+                let world = unit_matrix(actor, cam);
+                let foot =
+                    Mat4::from_translation(cam.world(b.at, 46.)) * Mat4::from_rotation_y(-actor.heading);
+                let shade = if b.lift > 480 { 0.25 } else { 0.81 };
+                motion::contact(g, foot, size.x * 0.71, size.z * 0.74, shade);
+                let mut pose = actor.pose;
+                if reduced {
+                    pose.time = 0.;
+                }
+                if let Some(muzzle) =
+                    motion::unit(g, &self.rigs.book, &rig, world, paint(b.paint), tier, ppm, pose)
+                {
+                    sources.insert(b.id, muzzle);
+                }
+                if b.side == v.side
+                    && let Some(u) = v.unit(b.id)
+                {
+                    super::effects::systems(g, world, u, frame.tick, q.effects, reduced)
+                }
+                if let Some(t) = b.trailer {
+                    let [length, _, w] = self.rigs.book.envelopes[t.kind.key()];
+                    let bed = trailer_matrix(cam, t.at, t.heading, length);
+                    let front = bed.transform_point3(Vec3::new(length * 0.49, 0.19, 0.));
+                    let hinge = world.transform_point3(Vec3::new(-size.x * 0.42, size.y * 0.39, 0.));
+                    let steel = Vec3::new(0.255, 0.245, 0.219);
+                    motion::bar(g, front, hinge, 0.065, steel, 1., false);
+                    motion::contact(g, bed, length * 0.8, w * 0.89, 0.74);
+                    for side in [-1., 1.] {
+                        let runner = bed * Mat4::from_translation(Vec3::new(0., 0.086, w * side * 0.34));
+                        g.draw(
+                            &Key::Cube,
+                            runner * Mat4::from_scale(Vec3::new(length * 0.92, 0.126, 0.13)),
+                            steel,
+                            6.,
+                            1.,
+                        );
+                        if tier > 0 {
+                            motion::bar(
+                                g,
+                                runner.transform_point3(Vec3::new(length * 0.38, 0., 0.)),
+                                hinge,
+                                0.028,
+                                steel,
+                                1.,
+                                false,
+                            );
+                        }
+                    }
+                    g.draw(
+                        &Key::model(t.kind.key(), tier),
+                        bed * Mat4::from_translation(Vec3::Y * 0.155),
+                        paint(b.paint),
+                        0.,
+                        1.,
+                    );
+                }
+                if actor.speed > 0. && !b.air && q.effects > 0 && !reduced {
+                    let n = if q.effects == 2 { 10 } else { 4 };
+                    for i in 0..n {
+                        let f = (time * 1.52 + i as f32 * 0.382).fract();
+                        let sign = if i % 2 == 0 { 1. } else { -1. };
+                        let r = (0.15 + f * 0.81) * size.z.min(2.);
+                        let plume = world
+                            * Mat4::from_translation(Vec3::new(
+                                -size.x * 0.4 - f * 2.7,
+                                f * 0.35 + 0.12,
+                                sign * size.z * 0.42,
+                            ));
+                        motion::spot(
+                            g,
+                            plume,
+                            [1.52 * r, r],
+                            Vec3::new(0.62, 0.555, 0.48),
+                            0.23 * (1. - f) * actor.speed,
+                        );
+                    }
+                }
+            }
+        }
+        let eye = Vec3::new(0., cam.cos, cam.sin);
+        let up = Vec3::new(0., cam.sin, -cam.cos);
+        let aspect = cam.area.width() / cam.area.height().max(1.);
+        let at = cam.world(cam.at, 0.);
+        let view = super::camera(at, eye, up, cam.span * 0.001, aspect, 1250.);
+        let (near, far) = lights(at, cam.span * 0.001 * aspect.max(1.) * 1.13, q);
+        let flash = super::effects::draw(g, cam, v, frame.tick, &sources, q.effects, reduced);
+        let scale = q.scale as f32 * 0.01 * pixels;
+        let width = (cam.area.width() * scale).round().max(1.) as u32;
+        let height = (cam.area.height() * scale).round().max(1.) as u32;
+        let level = (512. * 2f32.powi(q.materials as i32) * 0.047 / (cam.scale * 1000. * scale)).log2();
+        let shadows = if cam.icons { 0. } else { q.shadows as f32 };
+        let scene = Scene {
+            view,
+            light_near: near,
+            light_far: far,
+            eye: eye.extend(time),
+            quality: Vec4::new(
+                q.materials as f32,
+                q.lights as f32,
+                shadows,
+                if cam.icons { 2. } else { 0. },
+            ),
+            flash,
+            volume: Vec4::new(0., 0., 0., level),
+        };
+        g.render([width, height], scene)
+    }
+}

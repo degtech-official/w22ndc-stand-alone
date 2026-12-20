@@ -1,46 +1,103 @@
-name: Build desktop clients
+name: Сборка с утверждённым ядром
 on:
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
+
 jobs:
   package:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 18
+        include:
+          - os: windows-2025
+            platform: win32-x64
+            ext: .exe
+          - os: macos-15
+            platform: darwin-arm64
+            ext: ''
+          - os: macos-15-intel
+            platform: darwin-x64
+            ext: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 115
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_BUILD_JOBS: "3"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      RUST_BACKTRACE: "1"
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24.22.3'
-      - if: runner.os == 'Windows'
-        shell: cmd
-        run: build-windows.cmd
-      - if: runner.os == 'macOS'
-        run: ./build-macos.command
-      - if: runner.os == 'macOS'
+      - name: Native Rust toolchain
         run: |
-          for f in out/*.app; do
-            ditto -c -k --sequesterRsrc --keepParent "$f" "${f%.app}.zip"
-            shasum -a 256 "${f%.app}.zip"
-          done
-      - if: runner.os == 'Windows'
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          rustup override set 1.99.1
+          rustc --version --verbose
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: cargo-deps-1.99.1-${{ matrix.platform }}-${{ hashFiles('native/Cargo.lock') }}
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            native/target/release/deps
+            native/target/release/build
+            native/target/release/.fingerprint
+      - name: Select a previously compared engine
+        id: approval
         shell: pwsh
         run: |
-          Get-ChildItem out -Directory | ForEach-Object {
-            $file = "$($_.FullName).zip"
-            Compress-Archive -LiteralPath $_.FullName -DestinationPath $file
-            Get-FileHash -LiteralPath $file
-          }
+          $approval = Get-Content -LiteralPath 'release/baseline.json' -Raw | ConvertFrom-Json
+          if ("$($approval.run)" -notmatch '^[0-9]+$') { throw 'Baseline' }
+          "run=$($approval.run)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.approval.outputs.run }}
+          name: native-${{ matrix.platform }}
+          path: approved
+      - name: Build a fresh user interface and local adapter
+        working-directory: native
+        run: cargo build --locked --release -p w22ndc -p w22-companion -p w22-pack
+      - name: Check signature, engine hash, MCP and application
+        run: |
+          native/target/release/w22-pack${{ matrix.ext }} release approved
+          cat out/*/publication.json
+      - name: Validate Windows resources and extracted archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Get-ChildItem out/*/*.zip
+          Expand-Archive -LiteralPath $package.FullName -DestinationPath 'check'
+          $client = Get-Item -LiteralPath 'check/W22NDC Stand-alone/W22NDC Stand-alone.exe'
+          $meta = Get-Content out/*/publication.json -Raw | ConvertFrom-Json
+          if ($client.VersionInfo.ProductVersion -cne $meta.version -or $client.VersionInfo.FileVersion -cne $meta.version) { throw 'Version resource' }
+          $check = Start-Process -FilePath $client.FullName -ArgumentList '--check-verified' -WindowStyle Hidden -PassThru -Wait
+          if ($check.ExitCode) { throw 'ZIP validation' }
+      - name: Verify the Mac bundle after extraction
+        if: runner.os == 'macOS'
+        run: |
+          /usr/bin/ditto -x -k out/*/*.zip check
+          app="check/W22NDC Stand-alone.app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          "$app/Contents/MacOS/W22NDC Stand-alone" --check-verified
+          if /usr/sbin/system_profiler SPDisplaysDataType | grep -q 'Metal Support'; then
+            "$app/Contents/MacOS/W22NDC Stand-alone" --smoke
+          else
+            echo "No physical Metal adapter on this runner. Package and core checks completed."
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: W22NDC-${{ matrix.runner }}
-          path: out/*.zip
+          name: package-${{ matrix.platform }}
           if-no-files-found: error
           compression-level: 0
-          retention-days: 7
+          retention-days: 14
+          path: |
+            out/*/*.zip
+            out/*/publication.json
