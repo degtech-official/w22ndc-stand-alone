@@ -78,6 +78,7 @@ pub fn list() -> Result<Vec<ReplayInfo>> {
 pub struct Recorder {
     info: ReplayInfo,
     out: GzEncoder<BufWriter<File>>,
+    encoded: Vec<u8>,
     dir: PathBuf,
     grid: Vec<u8>,
     cache: Cache,
@@ -106,6 +107,7 @@ impl Recorder {
         Ok(Self {
             info,
             out,
+            encoded: Vec::new(),
             dir,
             grid: vec![0; GRID * GRID],
             cache: Cache::default(),
@@ -126,8 +128,12 @@ impl Recorder {
         let mut frame = v.clone();
         frame.grid.clear();
         self.cache.pack(&mut frame);
-        serde_json::to_writer(&mut self.out, &Record { frame, grid })?;
-        self.out.write_all(b"\n")?;
+        // Feed the local playback encoder one complete line. Otherwise the
+        // compressor runs on every comma and field in the player's view.
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, &Record { frame, grid })?;
+        self.encoded.push(b'\n');
+        self.out.write_all(&self.encoded)?;
         self.info.ticks = v.tick;
         if let Some(r) = &v.finished {
             self.info.complete = !r.incomplete;
@@ -158,7 +164,7 @@ pub struct Playback {
     cache: Cache,
     pub paused: bool,
     pub speed: u8,
-    pub next: u64,
+    pub next: std::time::Duration,
     pub last: Option<View>,
     pub ended: bool,
 }
@@ -177,7 +183,7 @@ impl Playback {
             cache: Cache::default(),
             paused: false,
             speed: 1,
-            next: 0,
+            next: std::time::Duration::ZERO,
             last: None,
             ended: false,
         })

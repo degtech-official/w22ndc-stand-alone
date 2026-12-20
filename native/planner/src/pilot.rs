@@ -1,7 +1,7 @@
-use crate::{
-    relay,
-    selection::{Locks, choose},
-};
+//! Local opponent for practice. Has only the observations and orders of a player.
+mod operations;
+mod production;
+use operations::{clear_lane, docked, link_plan, strike};
 use std::collections::{BTreeMap, BTreeSet};
 use w22_protocol::{
     catalog::*,
@@ -20,79 +20,29 @@ pub struct Pilot {
     objective: Option<Pos>,
 }
 
-fn has(stock: &[Item], items: &[Part]) -> bool {
-    let mut have = [0; 42];
-    for k in stock.iter().filter(|k| k.acceptable()) {
-        have[k.kind as usize] += 1
-    }
-    items.iter().all(|&k| {
-        let n = &mut have[k as usize];
-        *n -= 1;
-        *n >= 0
-    })
-}
-fn salvage_order(v: &View) -> Option<Order> {
-    if v.recycler.is_none()
-        || v.recycler.as_ref()?.job.is_some()
-        || v.queue.iter().any(|j| matches!(j.op, Op::Make | Op::Scrap))
-    {
-        return None;
-    }
-    let needed = Part::AmmoLight.spec();
-    let supply = v
-        .warehouse
-        .iter()
-        .filter(|k| k.kind == Part::AmmoLight && k.acceptable())
-        .count();
-    if supply >= 8 {
-        return None;
-    }
-    if v.metal >= needed.metal && v.electronics >= needed.electronics {
-        return Some(Order::new(Op::Make).part(Part::AmmoLight));
-    }
-    let missing_metal = v.metal < needed.metal;
-    let spare = v
-        .warehouse
-        .iter()
-        .filter(|k| {
-            !k.kind.spec().unique
-                && (!k.acceptable()
-                    || matches!(
-                        k.kind,
-                        Part::AntiAir
-                            | Part::AmmoAa
-                            | Part::Contact
-                            | Part::Drop
-                            | Part::PlateLight
-                            | Part::Tool
-                            | Part::GunMedium
-                    )
-                    || v.warehouse
-                        .iter()
-                        .filter(|p| p.kind == k.kind && p.acceptable())
-                        .take(6)
-                        .count()
-                        > 5
-                        && k.kind != Part::AmmoLight)
-        })
-        .max_by_key(|k| {
-            let (m, e) = salvage(k);
-            (
-                (if missing_metal { m } else { e }) * 1000 / k.kind.spec().cut,
-                k.id,
-            )
-        })?;
-    Some(Order {
-        item: spare.id,
-        ..Order::new(Op::Scrap)
-    })
-}
-
 impl Pilot {
     fn gather(&mut self, v: &View, u: &Unit, underway: &mut BTreeSet<Id>) -> Option<Order> {
         let b = u.body;
         let order = |op| Order::new(op).one(b.id);
         if let Some(prog) = u.program {
+            // A hovering carrier can reach the service radius over a roof.
+            // Guide it to a clear landing before resuming the delivery.
+            if b.air
+                && prog.stage == Stage::Back
+                && docked(v, u)
+                && b.lift > 100
+                && !u.has(TaskKind::Move)
+                && u.cruise == Some(0)
+                && b.at.dist(v.shop.receiving()) > 1500
+            {
+                return Some(Order {
+                    z: Some(0),
+                    ..order(Op::Move).at(v.shop.receiving())
+                });
+            }
+            if prog.op == Op::Return || prog.op == Op::Deliver {
+                return None;
+            }
             let data = self.last.entry(b.id).or_insert((v.tick, b.at, prog.target));
             if data.1.dist(b.at) > 2400
                 || data.2 != prog.target
@@ -106,7 +56,7 @@ impl Pilot {
             }
             return None;
         }
-        if u.has(TaskKind::Move) {
+        if u.has(TaskKind::Move) || b.air && u.charging && u.energy * 100 < u.max_energy * 50 {
             return None;
         }
         if !u.cargo.is_empty() {
@@ -127,7 +77,11 @@ impl Pilot {
             .piles
             .iter()
             .filter(|s| {
-                !s.empty && !self.visited.contains(&s.id) && !underway.contains(&s.id) && accessible(s.at)
+                !s.empty
+                    && !self.visited.contains(&s.id)
+                    && !underway.contains(&s.id)
+                    && accessible(s.at)
+                    && s.at.range2(v.home.at) < sq(129000)
             })
             .min_by_key(|s| {
                 let tier = match s.label.as_str() {
@@ -175,35 +129,7 @@ impl Pilot {
                 .min_by_key(|a| a.range2(p))
                 .unwrap_or(p)
         });
-        let chain = relay::positions(p, goal);
-        let surveyors = v
-            .units
-            .iter()
-            .filter(|u| u.body.air && u.body.weapon.is_none() && u.component(Part::Locator))
-            .collect::<Vec<_>>();
-        let mut connected = 0;
-        for (i, u) in surveyors.iter().enumerate() {
-            let dest = if i == 0 {
-                p.offset(v.home.sx * 3000, -v.home.sy * 6100)
-            } else if let Some(&next) = chain.get(i - 1) {
-                next
-            } else {
-                continue;
-            };
-            if !u.linked {
-                continue;
-            }
-            if u.body.at.dist(dest) > 1600 {
-                if !u.has(TaskKind::Move) && (i == 0 || i - 1 == connected) {
-                    out.push(Order {
-                        z: Some(24000),
-                        ..Order::new(Op::Move).one(u.body.id).at(dest)
-                    });
-                }
-            } else if i != 0 && i - 1 == connected {
-                connected += 1
-            }
-        }
+        let (missing, gaps) = link_plan(v, goal, &mut out);
         let mut underway: BTreeSet<_> = v
             .units
             .iter()
@@ -212,73 +138,31 @@ impl Pilot {
         let fighters = v
             .units
             .iter()
-            .filter(|u| u.body.weapon == Some(Weapon::Light))
+            .filter(|u| u.body.weapon == Some(Weapon::Light) && u.linked)
             .count();
         for u in &v.units {
-            if !u.linked || u.energy == 0 {
+            if !u.linked || !u.online() {
                 continue;
             }
             let b = u.body;
-            let order = |op| Order::new(op).one(b.id);
             if b.weapon.is_none() && u.component(Part::Manipulator) {
                 if let Some(o) = self.gather(v, u, &mut underway) {
                     out.push(o)
                 }
             } else if b.weapon.is_some() {
-                let by_bay = v.shop.lanes.iter().any(|l| l.at.dist(b.at) < 15000);
-                if u.rounds() + u.reserve() == 0 || u.energy * 100 < u.max_energy * 16 {
-                    if !by_bay && !u.has(TaskKind::Move) && u.program.is_none() {
-                        out.push(order(Op::Return))
-                    }
-                    continue;
-                }
-                if by_bay && u.energy * 100 < u.max_energy * 24 || connected < chain.len() {
-                    continue;
-                }
-                if let Some(target) = known.filter(|c| c.visible && b.at.dist(c.body.at) < u.reach + 5800) {
-                    if u.target != target.body.id && !u.has(TaskKind::Fire) {
-                        out.push(order(Op::Attack).target(target.body.id))
-                    }
-                } else if !u.has(TaskKind::Move) && b.at.dist(goal) > 29000 {
-                    let spread = (b.id % 9 - 4) * 3300;
-                    let dest = goal
-                        .towards(p, 18500)
-                        .offset(spread, -spread * v.home.sx * v.home.sy);
-                    out.push(order(Op::Move).at(dest));
-                }
+                strike(v, u, goal, gaps, &mut out)
             }
         }
-        if let Some(order) = salvage_order(v) {
-            out.push(order)
-        }
-        if v.lines.iter().any(|l| l.job.is_none())
-            && !v.queue.iter().any(|j| !matches!(j.op, Op::Make | Op::Scrap))
-        {
-            let projects = defaults();
-            let mut plans = Vec::new();
-            if !v.units.iter().any(|u| u.component(Part::Manipulator)) {
-                plans.push(projects[1].clone())
-            }
-            if surveyors.len() <= chain.len() {
-                plans.push(projects[0].clone());
-                let mut heavy = projects[0].clone();
-                heavy.parts[0] = Part::HullS;
-                heavy.name = "Связной S".into();
-                plans.push(heavy)
-            }
-            if fighters < 10 {
-                plans.push(projects[2].clone())
-            }
-            if v.recycler.is_none() && has(&v.warehouse, RECYCLER) {
-                out.push(Order::new(Op::InstallRecycler))
-            } else if let Some(order) = plans
-                .iter()
-                .find_map(|b| choose(b, &v.warehouse, v.tier, &Locks::new()).order(b).ok())
-            {
-                out.push(order)
+        production::build(v, missing, fighters, &mut out);
+        for u in &v.units {
+            if u.body.air || u.body.weapon.is_some() {
+                clear_lane(v, u, &mut out);
             }
         }
-        out.truncate(32);
+        if let Some(job) = production::recycle(v, missing, fighters, &out) {
+            out.push(job);
+        }
+        out.truncate(w22_protocol::wire::MAX_ORDERS);
         out
     }
 }

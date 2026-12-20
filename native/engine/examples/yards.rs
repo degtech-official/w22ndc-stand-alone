@@ -56,7 +56,14 @@ fn main() {
         }
     }
     let build = Hull::L.spec().build;
-    advance(&mut w, build - TRANSFER_TICKS);
+    let stay = build - TRANSFER_TICKS;
+    let active = (w.tick + stay - 390).div_euclid(390) * 390 + 184 - w.tick;
+    assert!((0..stay - 45).contains(&active));
+    advance(&mut w, active);
+    frames(&w, out, "working");
+    advance(&mut w, stay - 22 - active);
+    frames(&w, out, "raising");
+    advance(&mut w, 22);
     frames(&w, out, "built");
     advance(&mut w, TRANSFER_TICKS / 2);
     frames(&w, out, "half");

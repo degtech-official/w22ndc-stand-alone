@@ -3831,6 +3831,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "w22-orders",
  "w22-protocol",
  "zip",
 ]
@@ -3868,6 +3869,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "tempfile",
  "w22-companion",
  "w22-delivery",
  "w22-orders",
@@ -3875,6 +3877,7 @@ dependencies = [
  "wgpu",
  "winit",
  "winresource",
+ "zune-jpeg",
 ]
 
 [[package]]

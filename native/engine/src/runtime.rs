@@ -32,13 +32,36 @@ fn verify() -> Result<Manifest> {
     ensure!(manifest.check == verification::self_test(), "SELF_TEST");
     Ok(manifest)
 }
+
+// The wall clock only schedules local training and review. A late wake may
+// drain the next due batch without another sleep. Simulation steps stay fixed
+// and online rooms have their own clock. Half milliseconds matter at 8x.
+fn local_period(rate: u8) -> Duration {
+    Duration::from_millis(TICK_MS) / u32::from(rate)
+}
+fn local_deadline(now: u64, rate: u8) -> Duration {
+    Duration::from_millis(now) + local_period(rate)
+}
+fn local_due(next: &mut Duration, now: u64, rate: u8) -> bool {
+    let elapsed = Duration::from_millis(now);
+    if elapsed < *next {
+        return false;
+    }
+    if elapsed.saturating_sub(*next) > Duration::from_millis(TICK_MS) {
+        // A system suspend must not force a long uninterruptible catch-up.
+        *next = elapsed;
+    }
+    *next += local_period(rate);
+    true
+}
+
 struct Training {
     room: Room,
     game: Option<Match>,
     bots: Vec<Pilot>,
     paused: bool,
     speed: u8,
-    next: u64,
+    next: Duration,
 }
 impl Training {
     fn new(name: String, seed: String, count: usize) -> Check<Self> {
@@ -82,7 +105,7 @@ impl Training {
             bots: (0..count).map(|_| Pilot::default()).collect(),
             paused: false,
             speed: 1,
-            next: 0,
+            next: Duration::ZERO,
         })
     }
     fn start(&mut self, now: u64) -> Check<Response> {
@@ -92,15 +115,14 @@ impl Training {
         let g = Match::new(&self.room.seed, self.room.capacity, 0)?;
         let frame = g.frame();
         self.game = Some(g);
-        self.next = now + TICK_MS;
+        self.next = local_deadline(now, self.speed);
         Ok(frame)
     }
     fn poll(&mut self, now: u64, out: &mut Vec<Response>) {
         let Some(g) = &mut self.game else { return };
-        if self.paused || g.w.finished.is_some() || now < self.next {
+        if self.paused || g.w.finished.is_some() || !local_due(&mut self.next, now, self.speed) {
             return;
         }
-        self.next = (self.next + TICK_MS / self.speed as u64).max(now.saturating_sub(100));
         let mut inputs = vec![vec![]; self.room.capacity];
         inputs[0] = g.inbox.take();
         if g.w.tick % HZ == 0 {
@@ -175,7 +197,7 @@ impl Runtime {
         self.next_check = now + 10000;
         Ok(known)
     }
-    fn playback(&mut self, key: &str) -> Check {
+    fn playback(&mut self, key: &str, now: u64) -> Check {
         let mut review = Playback::open(key).map_err(|_| "REPLAY")?;
         let info = &review.info;
         let players = info
@@ -204,6 +226,7 @@ impl Runtime {
         let view = review.frame().map_err(|_| "REPLAY")?.ok_or("REPLAY")?;
         self.out.push(Response::Room { room });
         self.out.push(Response::Frame { view: Box::new(view) });
+        review.next = local_deadline(now, review.speed);
         self.game = Activity::Review(Box::new(review));
         Ok(())
     }
@@ -283,12 +306,12 @@ impl Runtime {
                 let speed = match &mut self.game {
                     Local(t) if t.game.is_some() => {
                         t.paused = yes;
-                        t.next = now + TICK_MS;
+                        t.next = local_deadline(now, t.speed);
                         t.speed
                     }
                     Review(r) => {
                         r.paused = yes;
-                        r.next = now + TICK_MS;
+                        r.next = local_deadline(now, r.speed);
                         r.speed
                     }
                     _ => return Err("ONLINE"),
@@ -303,10 +326,12 @@ impl Runtime {
                 let paused = match &mut self.game {
                     Local(t) if t.game.is_some() => {
                         t.speed = rate;
+                        t.next = local_deadline(now, rate);
                         t.paused
                     }
                     Review(r) => {
                         r.speed = rate;
+                        r.next = local_deadline(now, rate);
                         r.paused
                     }
                     _ => return Err("ONLINE"),
@@ -322,7 +347,7 @@ impl Runtime {
                     items: replay::list().unwrap_or_default(),
                 });
             }
-            Request::Replay { key } if home => self.playback(&key)?,
+            Request::Replay { key } if home => self.playback(&key, now)?,
             Request::Again => {
                 if let Online(n) = &mut self.game {
                     n.again()?;
@@ -342,7 +367,7 @@ impl Runtime {
                     }
                     Review(r) => {
                         let key = r.info.key.clone();
-                        self.playback(&key)?
+                        self.playback(&key, now)?
                     }
                     _ => return Err("ROOM"),
                 }
@@ -403,8 +428,10 @@ impl Runtime {
                     self.home()
                 }
             }
-            Activity::Review(r) if !r.ended && !r.paused && now >= r.next => {
-                r.next = now + TICK_MS / r.speed as u64;
+            Activity::Review(r) if !r.ended && !r.paused => {
+                if !local_due(&mut r.next, now, r.speed) {
+                    return;
+                }
                 match r.frame() {
                     Ok(Some(v)) => self.out.push(Response::Frame { view: Box::new(v) }),
                     Ok(None) => r.ended = true,
@@ -445,12 +472,19 @@ impl Runtime {
                 break;
             }
             let delay = match &self.game {
-                Activity::Home => 250,
-                Activity::Local(t) if t.game.is_none() || t.paused => 100,
-                Activity::Online(_) => 4,
-                _ => 8,
+                Activity::Home => Duration::from_millis(250),
+                Activity::Online(_) => Duration::from_millis(4),
+                Activity::Local(t)
+                    if !t.paused && t.game.as_ref().is_some_and(|g| g.w.finished.is_none()) =>
+                {
+                    t.next.saturating_sub(Duration::from_millis(now()))
+                }
+                Activity::Review(r) if !r.paused && !r.ended => {
+                    r.next.saturating_sub(Duration::from_millis(now()))
+                }
+                _ => Duration::from_millis(100),
             };
-            match rx.recv_timeout(Duration::from_millis(delay)) {
+            match rx.recv_timeout(delay) {
                 Ok(r) => {
                     if let Err(code) = self.request(r, now()) {
                         self.out.push(Response::err(code))
@@ -526,4 +560,32 @@ pub fn verify_installation() -> Result<()> {
     let release = verify()?;
     println!("W22NDC {VERSION} · {}", release.rules);
     Ok(())
+}
+
+#[cfg(test)]
+mod local_timing {
+    use super::*;
+    #[test]
+    fn slow_timer_wakes_do_not_round_down_playback_speed() {
+        for rate in [1, 2, 4, 8] {
+            let mut deadline = local_deadline(0, rate);
+            let mut observed = 0;
+            // Host wakes 64 times per second. Eight-times speed requires 80
+            // observations per second, each still a complete simulation batch.
+            for pulse in 1..=64 * 60 {
+                let now = pulse * 1000 / 64;
+                while local_due(&mut deadline, now, rate) {
+                    observed += 1;
+                }
+            }
+            assert_eq!(observed, u32::from(rate) * 600);
+        }
+    }
+    #[test]
+    fn sleep_does_not_accumulate_a_backlog() {
+        let mut deadline = local_deadline(0, 8);
+        assert!(local_due(&mut deadline, 90_000, 8));
+        assert!(!local_due(&mut deadline, 90_000, 8));
+        assert_eq!(deadline, local_deadline(90_000, 8));
+    }
 }
