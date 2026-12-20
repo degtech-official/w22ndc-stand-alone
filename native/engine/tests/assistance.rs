@@ -174,7 +174,7 @@ fn supply_never_substitutes_a_missing_serial_and_returns_broken_ammo_to_the_carr
     assert_eq!(*slot(&mut altered, 1, AmmoAa), broken);
     assert_eq!(altered.units[0].cargo[0].id, 701);
     w.step();
-    assert_eq!(w.units[1].rounds(), 14);
+    assert_eq!(w.units[1].rounds(), AmmoAa.capacity());
     assert_eq!(w.units[1].mag, 702);
     assert_eq!(w.units[0].cargo[1], broken);
     assert_eq!(w.players[0].log.last().unwrap().code, "SUPPLIED");

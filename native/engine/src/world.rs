@@ -232,7 +232,6 @@ impl Player {
 pub struct Projectile {
     pub focus: Id,
     pub precision: bool,
-    pub key: u32,
     pub source: Id,
     pub side: usize,
     pub target: Id,
@@ -240,7 +239,6 @@ pub struct Projectile {
     pub damage: i64,
     pub tick: i64,
     pub due: i64,
-    pub hit: bool,
     pub impact: Pos,
 }
 #[derive(Clone, Debug, Serialize)]

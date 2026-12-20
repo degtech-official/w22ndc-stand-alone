@@ -111,7 +111,43 @@ fn aim_back_while_moving_forward_and_scan_then_keep_the_projectile_in_flight() {
     assert_eq!(w.shots.len(), 1);
     run(&mut w, 10);
     assert!(w.shots.is_empty());
-    assert_eq!(w.live(target).unwrap().hp < before, s.hit);
+    assert!(w.live(target).unwrap().hp < before);
+}
+
+#[test]
+fn same_shot_for_all_seeds_uses_the_state_at_discharge() {
+    let (base, id, target) = duel();
+    for state in [1, 49, 50, 75, 94, 100] {
+        let expected = ((15i64 * state + 50) / 100).max(1);
+        let mut reference = None;
+        for seed in (0..100u64).chain([u64::MAX]) {
+            let mut w = base.clone();
+            // The same layout and sight lines, a different tick stream.
+            w.seed = seed;
+            let u = w.units.iter_mut().find(|u| u.body.id == id).unwrap();
+            u.parts.iter_mut().find(|p| p.id == u.gun).unwrap().condition = state;
+            for _ in 0..4 * HZ {
+                w.step();
+                if !w.shots.is_empty() {
+                    break;
+                }
+            }
+            let shot = w.shots.first().unwrap().clone();
+            assert_eq!(shot.damage, expected);
+            assert_eq!(shot.impact, w.unit(target).unwrap().body.at);
+            let u = w.units.iter_mut().find(|u| u.body.id == id).unwrap();
+            u.parts.iter_mut().find(|p| p.id == u.gun).unwrap().condition = 1;
+            let delay = shot.due - w.tick;
+            run(&mut w, delay);
+            let h = w.unit(target).unwrap().systems.last_hit.as_ref().unwrap();
+            let result = (h.hull, h.armor, h.wear.clone());
+            assert_eq!(
+                h.hull + h.armor + h.wear.iter().map(|(_, loss)| loss).sum::<i64>(),
+                expected
+            );
+            assert_eq!(reference.get_or_insert_with(|| result.clone()), &result);
+        }
+    }
 }
 #[test]
 fn the_last_observation_is_not_a_live_tracking_feed() {
@@ -156,7 +192,6 @@ fn simultaneous_destruction_is_a_draw_and_the_result_cannot_be_changed() {
         w.shots.push(w22_core::world::Projectile {
             focus: 0,
             precision: false,
-            key: 1,
             source: 0,
             side: 1 - i,
             target: v.id,
@@ -164,7 +199,6 @@ fn simultaneous_destruction_is_a_draw_and_the_result_cannot_be_changed() {
             damage: v.hp,
             tick: 0,
             due: 2,
-            hit: true,
             impact: v.at,
         });
     }

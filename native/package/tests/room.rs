@@ -347,3 +347,59 @@ fn signed_match() -> Result<()> {
     }
     Ok(())
 }
+
+// Surrender through a normal order so all four players remain connected.
+// A second round needs a new, unanimous ready vote. A survivor is not
+// allowed to carry the old stock, orders or control over another side.
+#[test]
+#[ignore = "Requires an approved public network core"]
+fn approved_rooms_rematch() -> Result<()> {
+    let path = std::env::var_os("W22_RELEASE_CORE").context("W22_RELEASE_CORE")?;
+    let path = std::fs::canonicalize(path)?;
+    let mut peers = start_room(&path, 4, SEED)?;
+    let mut bases = vec![];
+    for p in &peers {
+        let v = p.frame(|v| v.tick > 0)?;
+        bases.push((
+            v.center,
+            v.shop,
+            v.units.iter().map(|u| u.body.id).collect::<Vec<_>>(),
+        ));
+    }
+    for p in &mut peers[..3] {
+        p.input(1, Order::new(Op::Resign))?;
+    }
+    let mut first = None;
+    for p in &peers {
+        let result = p.frame(|v| v.finished.is_some())?.finished.unwrap();
+        ensure!(!result.incomplete && result.winner == Some(3));
+        ensure!(*first.get_or_insert_with(|| result.clone()) == result);
+    }
+    for p in &mut peers {
+        p.send(Request::Again)?;
+    }
+    for p in &peers {
+        let r =
+            p.room(|r| r.checked && r.members.len() == 4 && r.members.iter().all(|member| !member.ready))?;
+        ensure!(!r.can_start && r.local == p.id && r.seed == SEED);
+    }
+    for p in &mut peers {
+        p.send(Request::Ready { yes: true })?;
+    }
+    peers[0].room(|r| r.can_start)?;
+    peers[0].send(Request::Start)?;
+    for (p, (center, shop, units)) in peers.iter_mut().zip(bases) {
+        let v = p.frame(|v| v.tick > 0 && v.finished.is_none())?;
+        ensure!(v.seed == SEED && v.side == p.id);
+        ensure!(v.defeated.is_empty() && !v.eliminated && v.center == center && v.shop == shop);
+        ensure!(v.units.iter().map(|u| u.body.id).collect::<Vec<_>>() == units);
+        ensure!(v.warehouse.is_empty() && v.jobs().next().is_none());
+        p.input(2, Order::new(Op::Scan).one(units[1]))?;
+    }
+    for p in &peers {
+        p.receipt(2, "OK")?;
+        p.frame(|v| v.units[1].scan_at > 0)?;
+    }
+    eprintln!("4 peers started again with the same seed and fresh votes");
+    Ok(())
+}

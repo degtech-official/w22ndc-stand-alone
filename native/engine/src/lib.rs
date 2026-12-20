@@ -12,6 +12,7 @@ pub mod freight;
 pub mod game;
 pub(crate) mod gameplay;
 pub(crate) mod identity;
+mod impact;
 pub mod industry;
 pub(crate) mod ledger;
 pub mod logistics;

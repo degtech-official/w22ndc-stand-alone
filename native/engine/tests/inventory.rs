@@ -79,7 +79,7 @@ fn field_layout_and_published_inventory() {
                     assert_eq!(a.kind, *key);
                     assert_eq!(a, Item { id: a.id, ..b });
                     if a.kind == AmmoHeavy {
-                        assert_eq!(a.rounds, 8)
+                        assert_eq!(a.rounds, AmmoHeavy.capacity())
                     }
                 }
             }

@@ -5,6 +5,7 @@ fn same_full_width_seed_reproduces_terrain_and_independent_events() {
     assert_eq!(HZ, 60);
     assert_eq!(2 * EDGE, 768_000);
     assert_eq!(CENTER_HP, 1920);
+    assert_eq!(Weapon::Aa.against_center(false), 0);
     for seed in [0, 1, 0x1_0000_0000, u64::MAX] {
         assert_eq!(seed_number(&seed.to_string()), Ok(seed));
         let map = Map::new(seed);
@@ -12,11 +13,11 @@ fn same_full_width_seed_reproduces_terrain_and_independent_events() {
         assert_eq!(map.heights.len(), 257 * 257);
         let sample = tick_seed(seed, 98);
         assert_ne!(sample, tick_seed(seed, 99));
-        let a = draw(sample, Domain::Hit, 3414, 1, 1_000_000);
-        let b = draw(sample, Domain::Hit, 3415, 1, 1_000_000);
+        let a = draw(sample, Domain::Crate, 3414, 1, 1_000_000);
+        let b = draw(sample, Domain::Crate, 3415, 1, 1_000_000);
         assert_ne!(a, b);
-        assert_eq!(a, draw(sample, Domain::Hit, 3414, 1, 1_000_000));
-        assert_eq!(b, draw(sample, Domain::Hit, 3415, 1, 1_000_000));
+        assert_eq!(a, draw(sample, Domain::Crate, 3414, 1, 1_000_000));
+        assert_eq!(b, draw(sample, Domain::Crate, 3415, 1, 1_000_000));
     }
     assert!(seed_number("18446744073709551616").is_err());
     assert!(seed_number("-1").is_err());
@@ -119,4 +120,38 @@ fn the_only_way_to_issue_an_order_is_a_defined_intent() {
             .is_err()
     );
     assert!(Order::new(Op::Attack).one(1).target(2).check().is_ok());
+}
+
+#[test]
+fn ammunition_capacity_changes_without_changing_full_and_empty_mass() {
+    use Part::*;
+    for (part, rounds, full, payload) in [
+        (AmmoLight, 36, 1400, 960),
+        (AmmoMedium, 30, 12000, 9000),
+        (AmmoHeavy, 24, 56000, 44000),
+        (AmmoAp, 21, 16000, 6300),
+        (AmmoAa, 42, 1550, 1120),
+        (AmmoArt, 6, 20000, 15000),
+    ] {
+        let mut m = Item::new(part, 1);
+        assert_eq!(
+            (m.rounds, m.grams, m.kind.payload_grams()),
+            (rounds, full, payload)
+        );
+        let mut previous = (0, 0);
+        for n in 0..=rounds {
+            m.rounds = n;
+            let current = salvage(&m);
+            assert!(current.0 >= previous.0 && current.1 >= previous.1);
+            let qty = ((full - payload) * rounds + payload * n) * 1000 / (full * rounds);
+            assert_eq!(
+                current,
+                (
+                    part.spec().metal * qty / 1000 * 75 / 100,
+                    part.spec().electronics * qty / 1000 * 65 / 100
+                )
+            );
+            previous = current;
+        }
+    }
 }

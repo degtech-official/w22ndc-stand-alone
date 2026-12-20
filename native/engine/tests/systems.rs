@@ -89,6 +89,49 @@ fn radar_needs_continuous_reciprocal_visibility_and_the_flare_only_covers_retrea
 }
 
 #[test]
+fn command_center_resists_direct_fire_by_weapon_and_ammunition() {
+    for (parts, nominal, hits, magazines) in [
+        (defaults()[2].parts.clone(), 2, 960, 27),
+        (gun(GunMedium, AmmoMedium), 10, 192, 7),
+        (gun(GunPrecision, AmmoMedium), 8, 240, 8),
+        (gun(GunMedium, AmmoAp), 20, 96, 5),
+        (gun(GunPrecision, AmmoAp), 20, 96, 5),
+        (defaults()[4].parts.clone(), 40, 48, 2),
+    ] {
+        for condition in [50, 75, 100] {
+            let mut w = arena();
+            let base = w.players[1].center;
+            let position = base.at.offset(-21000, 0);
+            w.players[0].center.at = position.offset(0, -18000);
+            w.field.refresh(&w.players);
+            let id = add(&mut w, 0, &parts, position);
+            let u = unit(&mut w, id);
+            let cap = u.rounds();
+            u.parts.iter_mut().find(|k| k.id == u.gun).unwrap().condition = condition;
+            w.submit(0, &Order::new(Op::Attack).one(id).target(base.id))
+                .unwrap();
+            for _ in 0..4 * HZ {
+                w.step();
+                if w.players[1].center.hp < base.hp {
+                    break;
+                }
+            }
+            let damage = base.hp - w.players[1].center.hp;
+            assert_eq!(
+                damage,
+                (nominal * condition + 50) / 100,
+                "{parts:?} at {condition}"
+            );
+            assert_eq!(w.unit(id).unwrap().rounds(), cap - 1);
+            if condition == 100 {
+                assert_eq!((base.hp + damage - 1) / damage, hits);
+                assert_eq!((hits + cap - 1) / cap, magazines);
+            }
+        }
+    }
+}
+
+#[test]
 fn visible_area_is_only_a_position_and_radius_and_an_artillery_shot_survives_its_owner() {
     let mut w = arena();
     let mortar = add(&mut w, 0, &gun(Art, AmmoArt), pt(-14000, 0));
@@ -110,7 +153,13 @@ fn visible_area_is_only_a_position_and_radius_and_an_artillery_shot_survives_its
         }
     }
     let due = w.areas[0].due;
-    assert_eq!(w.unit(mortar).unwrap().rounds(), 2);
+    assert_eq!(w.unit(mortar).unwrap().rounds(), AmmoArt.capacity() - 1);
+    let blast = &w.areas[0];
+    assert_eq!((blast.damage, blast.center_damage), (84, 160));
+    assert_eq!(
+        w.players[1].center.hp,
+        2 * AmmoArt.capacity() * blast.center_damage
+    );
     let a = w.view(1).aim;
     assert_eq!(
         serde_json::to_value(a).unwrap(),
@@ -125,7 +174,7 @@ fn visible_area_is_only_a_position_and_radius_and_an_artillery_shot_survives_its
     run(&mut w, dt - 1);
     assert_eq!(w.players[1].center.hp, 1920);
     w.step();
-    assert_eq!(w.players[1].center.hp, 1836);
+    assert_eq!(w.players[1].center.hp, 1760);
     assert!(w.unit(victim).is_some());
     assert!(w.areas.is_empty());
 }
@@ -206,7 +255,7 @@ fn precision_requires_the_exact_observed_component_and_ap_prefers_it() {
         hit.hull + hit.armor + hit.wear.iter().map(|k| k.1).sum::<i64>(),
         20
     );
-    assert_eq!(w.unit(source).unwrap().rounds(), 6)
+    assert_eq!(w.unit(source).unwrap().rounds(), AmmoAp.capacity() - 1)
 }
 
 const SPIDER: &[Part] = &[HullXs, Wave, Tool, Cpu, Cpu, Cell];

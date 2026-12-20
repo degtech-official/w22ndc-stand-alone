@@ -23,16 +23,24 @@ pub struct Area {
     pub at: Pos,
     pub due: i64,
     pub damage: i64,
+    pub center_damage: i64,
     pub radius: i64,
     pub carrier: i64,
 }
 impl Area {
-    fn new(b: Body, kind: Op, at: Pos, tick: i64) -> Self {
-        let (delay, radius, damage) = match kind {
-            Op::Release => (108, 4500, 90),
-            Op::Touch => (45, 3000, 95),
-            Op::Pulse => (0, 18000, 420),
-            Op::Salvo => (168, 8000, 84),
+    fn new(b: Body, kind: Op, at: Pos, tick: i64, condition: i64) -> Self {
+        use crate::impact::at_discharge;
+        // Both budgets travel with the shell, even after the carrier is gone.
+        let (delay, radius, damage, center_damage) = match kind {
+            Op::Release => (108, 4500, 90, 90),
+            Op::Touch => (45, 3000, 95, 0),
+            Op::Pulse => (0, 18000, 420, 720),
+            Op::Salvo => (
+                168,
+                8000,
+                at_discharge(Weapon::Art.spec().damage, condition),
+                at_discharge(Weapon::Art.against_center(false), condition),
+            ),
             _ => unreachable!(),
         };
         Self {
@@ -43,6 +51,7 @@ impl Area {
             due: tick + delay,
             radius,
             damage,
+            center_damage,
             carrier: b.radius,
         }
     }
@@ -153,7 +162,7 @@ impl World {
             _ => return Err("INTENT"),
         }
         self.units[i].systems.flare_until = 0;
-        self.areas.push(Area::new(b, c.op, b.at, self.tick));
+        self.areas.push(Area::new(b, c.op, b.at, self.tick, 100));
         Ok(())
     }
     pub(crate) fn service(&mut self, i: usize, t: &mut Task) -> Check<bool> {
@@ -225,7 +234,7 @@ impl World {
             return Ok(false);
         }
         self.areas
-            .push(Area::new(u.body, Op::Pulse, u.body.at, self.tick));
+            .push(Area::new(u.body, Op::Pulse, u.body.at, self.tick, 100));
         u.systems.strikes += 1;
         u.systems.next_pulse = self.tick + 24 * HZ;
         for part in u.parts.iter_mut().filter(|k| PRESS.contains(&k.kind)) {
@@ -273,6 +282,7 @@ impl World {
             t.wait = Wait::Cycle;
             return Ok(false);
         }
+        let condition = gun.condition;
         let magazine = u
             .parts
             .iter_mut()
@@ -284,7 +294,7 @@ impl World {
         u.shot_point = Some(at);
         u.ready = self.tick + 6 * HZ;
         u.loaded = false;
-        self.areas.push(Area::new(b, Op::Salvo, at, self.tick));
+        self.areas.push(Area::new(b, Op::Salvo, at, self.tick, condition));
         let z = self.field.altitude(b);
         let end_z = self.field.map.ground(at);
         let fx = self.flash(EffectKind::Shot, b.at, 0);
@@ -326,7 +336,6 @@ impl World {
                     hits.push(Projectile {
                         focus: 0,
                         precision: false,
-                        key: mix(self.random ^ (a.source as u32) ^ mix(id as u32)),
                         source: a.source,
                         side: a.side,
                         target: id,
@@ -334,12 +343,11 @@ impl World {
                         damage,
                         tick: self.tick,
                         due: self.tick,
-                        hit: true,
                         impact: a.at,
                     })
                 }
             };
-            let local = |d: i64| a.damage * (a.radius - d).max(0);
+            let local = |points: i64, d: i64| (points * (a.radius - d).max(0) + a.radius - 1) / a.radius;
             for u in &self.units {
                 let b = u.body;
                 if b.air || b.hp <= 0 || (touch || press) && b.id == a.source {
@@ -352,7 +360,7 @@ impl World {
                 if d >= a.radius || !self.field.visible(eye, b) {
                     continue;
                 }
-                add(b.id, (local(d) + a.radius - 1) / a.radius)
+                add(b.id, local(a.damage, d))
             }
             if !touch {
                 for p in &self.players {
@@ -363,10 +371,10 @@ impl World {
                     }
                     if press {
                         if d <= 12000 && source.is_some_and(|s| self.field.visible(s.body, b)) {
-                            add(b.id, 720)
+                            add(b.id, a.center_damage)
                         }
                     } else if d < 4000 || self.field.visible(eye, b) {
-                        add(b.id, (local(d) + a.radius - 1) / a.radius)
+                        add(b.id, local(a.center_damage, d))
                     }
                 }
             } else if let Some(carrier) = source {

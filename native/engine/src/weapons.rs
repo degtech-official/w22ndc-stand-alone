@@ -143,12 +143,14 @@ pub fn reload(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task) -> bool {
 }
 
 fn damage(w: Weapon, v: Body, ap: bool) -> i64 {
+    if v.is_center() {
+        return w.against_center(ap);
+    }
     if ap {
         return 20;
     }
     if w == Weapon::Light && !v.air {
         match v.hull {
-            None => return 3,
             Some(Hull::M | Hull::L) => return 4,
             Some(Hull::S) => return 7,
             _ => {}
@@ -182,36 +184,24 @@ impl World {
         &mut self.effects.last_mut().unwrap().effect
     }
 
-    fn launch(&mut self, i: usize, v: Body, focus: Id) {
+    fn launch(&mut self, i: usize, v: Body, focus: Id, condition: i64) {
         let u = &mut self.units[i];
         let b = u.body;
         let weapon = b.weapon.unwrap();
         let ap = u.magazine().unwrap().kind == Part::AmmoAp;
         u.shot += 1;
-        let key = mix(mix(mix(b.id as u32) ^ u.gun as u32) ^ (u.shot as u32).wrapping_mul(0x9e3779b1));
-        let flight = div(b.at.dist(v.at), if weapon == Weapon::Art { 810 } else { 5200 }).max(1);
-        let hit = draw(self.random, Domain::Hit, key as Id, v.id, 1000)
-            < if weapon == Weapon::Precision { 990 } else { 964 };
-        let impact = if hit {
-            v.at
-        } else {
-            v.at.offset(
-                3500 + v.radius,
-                draw(self.random, Domain::Scatter, key as Id, 1, 7000) - 3500,
-            )
-        };
+        let flight = div(b.at.dist(v.at), 5200).max(1);
+        let impact = v.at;
         self.shots.push(Projectile {
             focus,
             precision: weapon == Weapon::Precision,
-            key,
             source: b.id,
             side: b.side,
             target: v.id,
             ap,
-            damage: damage(weapon, v, ap),
+            damage: crate::impact::at_discharge(damage(weapon, v, ap), condition),
             tick: self.tick,
             due: self.tick + flight,
-            hit,
             impact,
         });
         u.loaded = false;
@@ -355,15 +345,17 @@ impl World {
             return false;
         }
         if t.work.part != 0
-            && !self
-                .unit(v.id)
-                .is_some_and(|unit| unit.parts.iter().any(|k| k.id == t.work.part && k.condition > 0))
+            && !self.unit(v.id).is_some_and(|unit| {
+                unit.parts
+                    .iter()
+                    .any(|k| k.id == t.work.part && crate::impact::mounted(k))
+            })
         {
             self.players[shooter.side].event(self.tick, "AIM_UNAVAILABLE", shooter.id);
             self.units[i].target = 0;
             return true;
         }
-        self.launch(i, v, t.work.part);
+        self.launch(i, v, t.work.part, gun.condition);
         false
     }
 
@@ -380,7 +372,6 @@ impl World {
             self.impact(&Projectile {
                 focus: 0,
                 precision: false,
-                key: mix(self.random ^ b.id as u32),
                 source: b.id,
                 side: b.side,
                 target: b.id,
@@ -388,7 +379,6 @@ impl World {
                 damage: b.max_hp * 4 + 400,
                 tick: self.tick,
                 due: self.tick,
-                hit: true,
                 impact: b.at,
             })
         }
@@ -410,7 +400,7 @@ impl World {
     }
 
     pub(crate) fn impact(&mut self, s: &Projectile) {
-        let Some(v) = self.live(s.target).filter(|_| s.hit) else {
+        let Some(v) = self.live(s.target) else {
             self.flash(EffectKind::Miss, s.impact, 0);
             return;
         };
@@ -421,77 +411,12 @@ impl World {
             self.players[v.side].center.hp = hp;
         } else if let Ok(i) = self.units.binary_search_by_key(&v.id, |u| u.body.id) {
             let u = &mut self.units[i];
-            let hit = absorb(&mut u.parts, damage, s.ap);
-            let focus = if hit <= 1 || !(s.ap || s.precision) {
-                0
-            } else {
-                (hit - 1).min(div(hit * if s.ap { 85 } else { 65 }, 100))
-            };
-            let rest = hit - focus;
-            let mut hull = if rest <= 1 {
-                rest
-            } else {
-                (rest - 1).min(div(rest * 3, 4))
-            };
-            let mut left = rest - hull;
-            let mut spares: Vec<_> = u
-                .parts
-                .iter_mut()
-                .filter(|k| {
-                    k.condition > 0
-                        && k.kind.hull().is_none()
-                        && !matches!(k.kind, Part::Plate | Part::PlateLight)
-                })
-                .collect();
-            let mut wear = Vec::new();
-            let mut apply = |part: &mut Item, points: i64| {
-                let loss = points.min(part.condition);
-                part.condition -= loss;
-                if part.kind.battery() {
-                    crate::power::limit(part)
-                }
-                wear.push((part.id, loss));
-                loss
-            };
-            if focus > 0 {
-                let target = if s.focus != 0 {
-                    spares.iter().position(|k| k.id == s.focus)
-                } else if spares.is_empty() {
-                    None
-                } else {
-                    Some(draw(
-                        self.random,
-                        Domain::Component,
-                        s.key as Id,
-                        0,
-                        spares.len() as i64,
-                    ) as usize)
-                };
-                left += focus - target.map_or(0, |i| apply(spares.remove(i), focus))
-            }
-            let mut count = 3.min((left + 3) / 4).min(spares.len() as i64);
-            let mut step = 1;
-            while left > 0 && !spares.is_empty() {
-                let index = draw(
-                    self.random,
-                    Domain::Component,
-                    s.key as Id,
-                    step,
-                    spares.len() as i64,
-                ) as usize;
-                let group = count.max(1);
-                left -= apply(spares.remove(index), (left + group - 1) / group);
-                count -= 1;
-                step += 1;
-            }
-            hull += left;
+            let loss = crate::impact::distribute(self.tick, &mut u.parts, damage, s.ap, s.precision, s.focus);
+            hp = (hp - loss.hull).max(0);
             u.systems.last_hit = Some(Hit {
-                tick: self.tick,
-                hull,
-                armor: damage - hit,
-                wear,
+                hull: loss.hull.min(v.hp),
+                ..loss
             });
-            hp = (hp - hull).max(0);
             u.body.hp = hp;
             crate::power::balance(u);
             if let Some(frame) = u.parts.iter_mut().find(|k| k.kind.hull().is_some()) {
@@ -500,8 +425,8 @@ impl World {
             if hp == 0 {
                 let mut items = std::mem::take(&mut u.cargo);
                 for mut k in u.parts.iter().copied().filter(|k| k.condition > 0) {
-                    k.condition =
-                        (k.condition - draw(self.random, Domain::Salvage, s.key as Id, k.id, 63)).max(0);
+                    // Wrecks return damaged parts for repair or recycling.
+                    k.condition = k.condition.min(48);
                     crate::power::limit(&mut k);
                     if k.condition > 0 {
                         items.push(k)
@@ -562,46 +487,5 @@ impl World {
             v.id,
         );
         fx.start_z = z;
-    }
-}
-fn absorb(parts: &mut [Item], damage: i64, ap: bool) -> i64 {
-    let mut left = div(damage * if ap { 12 } else { 90 }, 100).min((damage - 1).max(1));
-    let mut remaining = damage;
-    let mut order = 0usize;
-    for plate in parts {
-        let full = match plate.kind {
-            Part::PlateLight => 24,
-            Part::Plate => {
-                let shield = [54, 43, 34, 27][order.min(3)];
-                order += 1;
-                shield
-            }
-            _ => continue,
-        };
-        let shield = div(full * plate.condition, 100);
-        let used = shield.min(left);
-        if used == 0 {
-            continue;
-        }
-        left -= used;
-        remaining -= used;
-        plate.condition = div((shield - used) * 100, full);
-        if left == 0 {
-            break;
-        }
-    }
-    remaining
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn plate_stack() {
-        let mut kit: Vec<Item> = (0..4).map(|id| Item::new(Part::Plate, id)).collect();
-        assert_eq!(absorb(&mut kit, 100, false), 10);
-        assert_eq!(absorb(&mut kit, 100, false), 32);
-        assert!(kit.iter().all(|p| p.condition == 0));
-        assert_eq!(absorb(&mut [Item::new(Part::Plate, 1)], 20, true), 18);
     }
 }

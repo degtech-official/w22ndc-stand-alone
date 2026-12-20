@@ -178,11 +178,8 @@ pub enum Domain {
     Extra,
     Stack,
     Ridge,
-    Hit,
-    Component,
-    Impact,
-    Scatter,
-    Salvage,
+    // Keep the map and extraction streams independent of retired combat rolls.
+    Salvage = 11,
     Route,
     Crate,
 }

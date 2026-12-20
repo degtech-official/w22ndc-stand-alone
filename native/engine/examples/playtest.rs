@@ -46,6 +46,8 @@ fn main() {
     let mut peak = 0;
     let mut battles = 0;
     let mut concurrent = 0;
+    let mut moving = 0;
+    let mut positions = Vec::new();
     let mut commands = 0;
     let mut failures = BTreeMap::new();
     let mut first = BTreeMap::new();
@@ -79,7 +81,40 @@ fn main() {
         }
         let tick = world.tick;
         let stamp = Instant::now();
-        let receipts = world.advance(&batch);
+        // Observe actual trigger ticks separately from simultaneous orders.
+        // Each batch uses the same public input / step sequence as advance().
+        let receipts = world.input(&batch);
+        let mut shots = false;
+        let mut shot_in_motion = false;
+        for _ in 0..BATCH {
+            if world.finished.is_some() {
+                break;
+            }
+            positions.clear();
+            positions.extend(
+                world
+                    .units
+                    .iter()
+                    .filter(|u| u.body.weapon.is_some())
+                    .map(|u| (u.body.id, u.body.at)),
+            );
+            world.step();
+            for u in &world.units {
+                if u.body.shot_tick != world.tick {
+                    continue;
+                }
+                shots = true;
+                first.entry("shot").or_insert(world.tick);
+                if positions
+                    .iter()
+                    .any(|&(id, at)| id == u.body.id && at != u.body.at)
+                {
+                    first.entry("fire_while_moving").or_insert(world.tick);
+                    shot_in_motion = true;
+                }
+            }
+        }
+        moving += usize::from(shot_in_motion);
         compute.record(stamp);
         assert!(world.finished.is_some() || world.tick - tick == BATCH);
         for (orders, states) in batch.iter().zip(receipts) {
@@ -93,7 +128,6 @@ fn main() {
             }
         }
         peak = peak.max(world.units.len());
-        let shots = world.units.iter().any(|u| u.body.shot_tick > tick);
         if shots || !world.shots.is_empty() {
             busy.0.push(*compute.0.last().unwrap());
         }
@@ -109,9 +143,8 @@ fn main() {
         for (label, ok) in [
             ("delivery", gather),
             ("construction", built),
-            ("shot", shots),
             ("damage", damage),
-            ("fire_while_moving", at_once),
+            ("concurrent_orders", at_once),
         ] {
             if ok {
                 first.entry(label).or_insert(world.tick);
@@ -148,7 +181,7 @@ fn main() {
         "elapsed_seconds":elapsed,"init_ms":init,"ticks":world.tick,"winner":result,
         "stats":stats,"peak_units":peak,"orders":commands,"rejections":failures,
         "first_tick":first,"first_contact":contact,"max_full_view_bytes":snapshot,
-        "firing_batches":battles,"moving_fire_batches":concurrent,"batch_ticks":BATCH,
+        "firing_batches":battles,"moving_fire_batches":moving,"concurrent_order_batches":concurrent,"batch_ticks":BATCH,
         "simulation_us":compute.summary(),"combat_us":busy.summary(),
         "all_pilots_us":decisions.summary(),"single_view_full_json_us":view.summary()})
     );

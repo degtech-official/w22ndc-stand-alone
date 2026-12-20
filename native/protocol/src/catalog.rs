@@ -207,21 +207,25 @@ impl Part {
     }
     pub fn capacity(self) -> i64 {
         match self {
-            Part::AmmoLight => 12,
-            Part::AmmoMedium => 10,
-            Part::AmmoAp => 7,
-            Part::AmmoHeavy => 8,
-            Part::AmmoAa => 14,
-            Part::AmmoArt => 3,
+            Part::AmmoLight => 36,
+            Part::AmmoMedium => 30,
+            Part::AmmoAp => 21,
+            Part::AmmoHeavy => 24,
+            Part::AmmoAa => 42,
+            Part::AmmoArt => 6,
             _ => 0,
         }
     }
-    pub fn round_grams(self) -> i64 {
+    // The full load and the empty housing retain their mass. Use the
+    // fraction of a load left, without rounding each round to whole grams.
+    pub fn payload_grams(self) -> i64 {
         match self {
-            Part::AmmoLight | Part::AmmoAa => 80,
-            Part::AmmoMedium | Part::AmmoAp => 900,
-            Part::AmmoHeavy => 5500,
-            Part::AmmoArt => 5000,
+            Part::AmmoLight => 960,
+            Part::AmmoMedium => 9000,
+            Part::AmmoAp => 6300,
+            Part::AmmoHeavy => 44000,
+            Part::AmmoAa => 1120,
+            Part::AmmoArt => 15000,
             _ => 0,
         }
     }
@@ -379,6 +383,19 @@ pub struct Armament {
     pub ammo: &'static [Part],
 }
 impl Weapon {
+    /// Nominal damage to a command centre, before gun wear and splash falloff.
+    pub fn against_center(self, ap: bool) -> i64 {
+        match self {
+            Self::Light => 2,
+            Self::Medium | Self::Precision if ap => 20,
+            Self::Medium => 10,
+            Self::Precision => 8,
+            Self::Heavy => 40,
+            Self::Art => 160,
+            Self::Aa => 0,
+        }
+    }
+
     pub fn spec(self) -> Armament {
         match self {
             Weapon::Light => Armament {
@@ -575,9 +592,10 @@ pub const RECYCLER: &[Part] = &[
 ];
 pub fn salvage(item: &Item) -> (i64, i64) {
     let part = item.kind.spec();
-    let spent = (item.kind.capacity() - item.rounds).max(0);
-    let remaining = item.grams.min(part.grams - spent * item.kind.round_grams());
-    let q = (1000 * remaining / part.grams).clamp(0, 1000);
+    let capacity = item.kind.capacity().max(1);
+    let spent = capacity - item.rounds.clamp(0, capacity);
+    let remaining = (item.grams * capacity).min(part.grams * capacity - spent * item.kind.payload_grams());
+    let q = (1000 * remaining / (part.grams * capacity)).clamp(0, 1000);
     let s = item.condition.clamp(0, 100);
     (
         part.metal * q / 1000 * (4000 + 35 * s) / 10000,
