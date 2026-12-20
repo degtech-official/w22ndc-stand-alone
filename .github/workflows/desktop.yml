@@ -100,11 +100,13 @@ jobs:
       - name: Play signed two-, three- and four-player rooms from the extracted archive
         working-directory: native
         run: |
-          if [[ "${{ runner.os }}" == Windows ]]; then
-            export W22_RELEASE_CORE="../check/W22NDC Stand-alone/w22-core.exe"
+          # Cargo starts integration tests in native/package, not the shell's directory.
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export W22_RELEASE_CORE="$(cd ../check && pwd -W)/W22NDC Stand-alone/w22-core.exe"
           else
-            export W22_RELEASE_CORE="../check/W22NDC Stand-alone.app/Contents/MacOS/w22-core"
+            export W22_RELEASE_CORE="$(cd ../check && pwd -P)/W22NDC Stand-alone.app/Contents/MacOS/w22-core"
           fi
+          test -f "$W22_RELEASE_CORE"
           cargo test --locked --release -p w22-pack --test room approved_rooms -- --test-threads=1 --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
