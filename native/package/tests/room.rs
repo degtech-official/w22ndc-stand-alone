@@ -403,3 +403,109 @@ fn approved_rooms_rematch() -> Result<()> {
     eprintln!("4 peers started again with the same seed and fresh votes");
     Ok(())
 }
+
+// Simulate an unannounced loss. Only child processes from this disposable
+// room are closed. No resignation request or synthetic clock is used.
+fn lose_connections(path: &Path, lost: usize) -> Result<()> {
+    let mut peers = start_room(path, 4, SEED)?;
+    let mut ticks = [0; 4];
+    for p in &peers {
+        ticks[p.id] = p.frame(|v| v.tick >= 90)?.tick;
+    }
+    let started = Instant::now();
+    for p in &mut peers[..lost] {
+        p.process.kill()?;
+        p.process.wait()?;
+    }
+    let remaining = &mut peers[lost..];
+    let mut suspended = [false; 4];
+    let mut resumed = [false; 4];
+    let majority = lost == 1;
+    let mut session = None;
+    let limit = Duration::from_secs(if majority { 90 } else { 68 });
+    while started.elapsed() < limit && !resumed[lost..].iter().all(|&b| b) {
+        for p in remaining.iter() {
+            let i = p.id;
+            let response = match p.messages.recv_timeout(Duration::from_millis(100)) {
+                Ok(v) => v?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Lost surviving peer {i}"),
+            };
+            match response {
+                Response::Alert { code, .. } => bail!("Surviving peer {i} reported {code}"),
+                Response::State {
+                    paused: true,
+                    waiting,
+                    ..
+                } if !waiting.is_empty() => {
+                    suspended[i] = true;
+                }
+                Response::Frame { view } => {
+                    ensure!(view.finished.is_none(), "Unconfirmed victory for peer {i}");
+                    ensure!(view.tick >= ticks[i], "Peer {i} went backwards");
+                    if suspended[i] && view.tick > ticks[i] {
+                        ensure!(
+                            majority && started.elapsed() >= Duration::from_secs(59),
+                            "Peer {i} ran without agreement"
+                        );
+                        ensure!(view.defeated == [0] && !view.eliminated);
+                        resumed[i] = true;
+                    }
+                    ticks[i] = view.tick;
+                }
+                Response::Home { .. } => bail!("Peer {i} abandoned the match"),
+                Response::Room { room } => {
+                    // The running match also emits Room to refresh reachability
+                    // and latency, including when a peer disappears.
+                    ensure!(room.local == i && room.seed == SEED && room.members.len() == 4);
+                    ensure!(!room.code.is_empty() && room.checked && !room.can_start);
+                    ensure!(session.get_or_insert_with(|| room.code.clone()) == &room.code);
+                }
+                _ => {}
+            }
+        }
+    }
+    ensure!(suspended[lost..].iter().all(|&b| b), "Missing pause");
+    for p in remaining.iter_mut() {
+        ensure!(p.process.try_wait()?.is_none());
+    }
+    if !majority {
+        eprintln!(
+            "Two survivors still waiting after {:.1}s, no result or new ticks",
+            started.elapsed().as_secs_f32()
+        );
+        return Ok(());
+    }
+    ensure!(resumed[lost..].iter().all(|&b| b), "Majority did not resume");
+    for p in remaining.iter_mut() {
+        let v = p.frame(|v| v.tick > ticks[p.id])?;
+        ensure!(v.seed == SEED && v.defeated == [0]);
+        p.input(41, Order::new(Op::Scan).one(v.units[1].body.id))?;
+    }
+    for p in remaining.iter() {
+        p.receipt(41, "OK")?;
+        p.frame(|v| v.units[1].scan_at > 0)?;
+    }
+    for p in &mut remaining[..2] {
+        p.input(42, Order::new(Op::Resign))?;
+    }
+    let mut common = None;
+    for p in remaining.iter() {
+        let result = p.frame(|v| v.finished.is_some())?.finished.unwrap();
+        ensure!(!result.incomplete && result.winner == Some(3));
+        ensure!(*common.get_or_insert_with(|| result.clone()) == result);
+    }
+    eprintln!("Three survivors resumed after loss, accepted orders, and agreed on a winner");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires four approved processes and two real timeout periods"]
+fn approved_rooms_connection_loss() -> Result<()> {
+    let path = std::env::var_os("W22_RELEASE_CORE").context("W22_RELEASE_CORE")?;
+    let path = std::fs::canonicalize(path)?;
+    for lost in [1, 2] {
+        lose_connections(&path, lost).with_context(|| format!("{lost} connections lost"))?;
+    }
+    Ok(())
+}

@@ -52,16 +52,66 @@ fn available(v: &View, u: &Unit) -> Vec<(Item, &'static str)> {
     list.extend(reserve.into_iter().map(|k| (k, "Груз")));
     list
 }
-pub(super) fn best_magazine(v: &View, u: &Unit) -> Option<Id> {
-    available(v, u)
-        .into_iter()
-        .filter(|(k, _)| {
-            u.rounds() == 0
-                || u.magazine()
-                    .is_some_and(|p| k.kind == p.kind && k.rounds > p.rounds)
-        })
-        .max_by_key(|(k, _)| (k.rounds, k.condition, -k.id))
-        .map(|(k, _)| k.id)
+fn best_magazine(v: &View, u: &Unit, reserved: &std::collections::BTreeSet<Id>) -> Option<Id> {
+    let current = u.magazine();
+    let improves = |k: &Item| {
+        k.kind.ammo()
+            && !reserved.contains(&k.id)
+            && current.is_none_or(|m| m.rounds == 0 || (m.kind == k.kind && k.rounds > m.rounds))
+    };
+    let stock = near(v, u).then_some(v.warehouse.as_slice()).unwrap_or_default();
+    stock
+        .iter()
+        .filter(|k| improves(k) && carrying::magazine(u, **k, false).is_ok())
+        .chain(
+            u.cargo
+                .iter()
+                .filter(|k| improves(k) && carrying::field_stock(u, u, k.id).is_ok()),
+        )
+        .max_by_key(|k| (k.rounds, k.condition, -k.id))
+        .map(|k| k.id)
+}
+
+// Each selected gun needs its own serial number. This plan only avoids
+// duplicate requests in our client. Approval stays with the simulation.
+pub(super) fn reload_orders(v: &View, ids: &[Id], pending: &[Order]) -> Vec<Order> {
+    let mut used = std::collections::BTreeSet::new();
+    for task in v
+        .units
+        .iter()
+        .flat_map(|u| &u.queue)
+        .filter(|t| t.kind == TaskKind::Reload)
+    {
+        used.insert(if task.started < 0 {
+            task.work.item
+        } else {
+            task.from
+        });
+    }
+    for order in pending
+        .iter()
+        .filter(|o| o.op == Reload && !o.units.iter().any(|id| ids.contains(id)))
+    {
+        used.insert(order.item);
+    }
+    let unit = crate::scene::frame::by_id(&v.units, |u| u.body.id);
+    let mut guns: Vec<_> = ids
+        .iter()
+        .filter_map(|&id| unit(id))
+        .filter(|u| u.body.weapon.is_some() && !u.has(TaskKind::Reload))
+        .collect();
+    guns.sort_by_key(|u| (!u.linked, u.rounds(), u.body.id));
+    let mut result = Vec::new();
+    for u in guns {
+        if let Some(item) = best_magazine(v, u, &used) {
+            used.insert(item);
+            result.push(Order {
+                item,
+                ..Order::new(Reload).one(u.body.id)
+            });
+        }
+    }
+    result
 }
 
 #[derive(Default)]
@@ -240,7 +290,7 @@ impl Sheet {
         let u = v.unit(id).expect("selection");
         let mut order = Order::new(op.unwrap_or(Stop)).one(id).target(target);
         if op == Some(Reload) {
-            order.item = best_magazine(v, u).unwrap_or(0)
+            order.item = best_magazine(v, u, &Default::default()).unwrap_or(0)
         }
         Self {
             order,

@@ -360,7 +360,15 @@ impl Editor {
         }
     }
 
-    fn lines(&mut self, ui: &Ui, p: &Pen<'_>, area: Rect, v: &View, orders: &mut Option<Order>) {
+    fn lines(
+        &mut self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        area: Rect,
+        v: &View,
+        orders: &mut Option<Order>,
+    ) -> Option<usize> {
+        let mut show = None;
         let s = p.s;
         let c = p.c;
         let left = column(area, 0., area.width() * 0.54);
@@ -416,13 +424,16 @@ impl Editor {
                 pp.right(
                     desc,
                     if j.blocked {
-                        "Выезд занят".into()
+                        "Выезд занят ›".into()
                     } else {
                         time(j.remaining)
                     },
                     mono(12.4 * s),
                     color,
                 );
+                if j.blocked && i < v.lines.len() && pp.hit(ui, ("show-gate", i), work, true).clicked() {
+                    show = Some(i);
+                }
                 pp.bar(
                     row(work, 35. * s, 6. * s),
                     1. - j.remaining as f32 / j.total.max(1) as f32,
@@ -536,6 +547,7 @@ impl Editor {
                 *orders = Some(Order::new(op))
             }
         }
+        show
     }
 
     pub(super) fn production(
@@ -546,14 +558,15 @@ impl Editor {
         footer: Rect,
         v: &View,
         orders: &mut Option<Order>,
-    ) {
+    ) -> Option<usize> {
         let s = p.s;
         let c = p.c;
-        if self.tab == Tab::Factory {
+        let show = if self.tab == Tab::Factory {
             self.lines(ui, p, area, v, orders)
         } else {
-            self.inventory(ui, p, area, v, orders)
-        }
+            self.inventory(ui, p, area, v, orders);
+            None
+        };
         let summary = |x: f32, key: &str, text: String| {
             p.icon(key, footer.left_center() + vec2(x * s, 0.), 18.7 * s, c.accent);
             p.left(
@@ -576,5 +589,6 @@ impl Editor {
         if p.button(ui, "to-drones", r, "grid", "К сборке дрона", Kind::Normal) {
             self.tab = Tab::Rig
         }
+        show
     }
 }

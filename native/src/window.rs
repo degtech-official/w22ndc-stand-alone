@@ -24,6 +24,58 @@ fn app_icon() -> Option<Icon> {
     let (w, h) = img.dimensions();
     Icon::from_rgba(img.into_raw(), w, h).ok()
 }
+// The playthrough uses the same adapter selection, memory preferences and
+// timer features as the desktop window, including on hybrid systems.
+pub(crate) fn graphics_config(mut setup: WgpuSetup) -> WgpuConfiguration {
+    if let WgpuSetup::CreateNew(new) = &mut setup {
+        #[cfg(target_os = "macos")]
+        {
+            new.instance_descriptor.backends = wgpu::Backends::METAL;
+        }
+        #[cfg(windows)]
+        {
+            // Keep native hardware available even if a launcher requests Vulkan.
+            new.instance_descriptor.backends |= wgpu::Backends::DX12;
+            new.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+                adapters
+                    .iter()
+                    .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+                    .filter_map(|adapter| {
+                        let info = adapter.get_info();
+                        // GeForce GT 1030 on Windows (555.85) can lose entire
+                        // tiles on Vulkan with either 24- or 32-bit depth.
+                        if (info.backend, info.vendor, info.device) == (wgpu::Backend::Vulkan, 0x10de, 0x1d01)
+                        {
+                            return None;
+                        }
+                        let class = match info.device_type {
+                            wgpu::DeviceType::DiscreteGpu => 4,
+                            wgpu::DeviceType::IntegratedGpu => 3,
+                            wgpu::DeviceType::VirtualGpu => 2,
+                            wgpu::DeviceType::Other => 1,
+                            _ => 0,
+                        };
+                        Some(((class, info.backend == wgpu::Backend::Dx12), adapter))
+                    })
+                    .max_by_key(|(score, _)| *score)
+                    .map(|(_, adapter)| adapter.clone())
+                    .ok_or_else(|| "Нет подходящего графического устройства".to_owned())
+            }));
+        }
+        let descriptor = new.device_descriptor.clone();
+        new.device_descriptor = Arc::new(move |adapter| {
+            let mut device = descriptor(adapter);
+            device.memory_hints = wgpu::MemoryHints::MemoryUsage;
+            device.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            device
+        });
+    }
+    WgpuConfiguration {
+        wgpu_setup: setup,
+        ..Default::default()
+    }
+}
+
 struct Desktop {
     window: Arc<Window>,
     ctx: Context,
@@ -73,43 +125,7 @@ impl Desktop {
         let window = Arc::new(event.create_window(attrs)?);
         let ctx = Context::default();
         skin::setup(&ctx);
-        let mut setup = WgpuSetup::from_display_handle(event.owned_display_handle());
-        if let WgpuSetup::CreateNew(new) = &mut setup {
-            // Prefer a hardware adapter first, then the native Windows API on
-            // that class of GPU. Vulkan remains available on older drivers.
-            #[cfg(windows)]
-            {
-                new.native_adapter_selector = Some(Arc::new(|adapters, surface| {
-                    adapters
-                        .iter()
-                        .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
-                        .max_by_key(|a| {
-                            let info = a.get_info();
-                            let class = match info.device_type {
-                                wgpu::DeviceType::DiscreteGpu => 4,
-                                wgpu::DeviceType::IntegratedGpu => 3,
-                                wgpu::DeviceType::VirtualGpu => 2,
-                                wgpu::DeviceType::Other => 1,
-                                _ => 0,
-                            };
-                            (class, info.backend == wgpu::Backend::Dx12)
-                        })
-                        .cloned()
-                        .ok_or_else(|| "Нет подходящего графического устройства".to_owned())
-                }));
-            }
-            let descriptor = new.device_descriptor.clone();
-            new.device_descriptor = Arc::new(move |adapter| {
-                let mut device = descriptor(adapter);
-                device.memory_hints = wgpu::MemoryHints::MemoryUsage;
-                device.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-                device
-            });
-        }
-        let config = WgpuConfiguration {
-            wgpu_setup: setup,
-            ..Default::default()
-        };
+        let config = graphics_config(WgpuSetup::from_display_handle(event.owned_display_handle()));
         let mut painter = pollster::block_on(Painter::new(
             ctx.clone(),
             config,
@@ -169,11 +185,15 @@ impl Desktop {
 
     fn draw(&mut self, event: &ActiveEventLoop) -> Result<()> {
         let now = Instant::now();
+        let size = self.window.inner_size();
         let minimized =
-            self.window.inner_size().width == 0 || self.window.inner_size().height == 0 || self.occluded;
+            size.width == 0 || size.height == 0 || self.occluded || self.window.is_minimized() == Some(true);
         let testing = self.smoke || self.capture.is_some();
         if minimized && !testing {
-            self.client.background();
+            self.client.minimized();
+            if self.client.quit {
+                event.exit();
+            }
             self.deadline = now + Duration::from_millis(125);
             return Ok(());
         }
@@ -344,12 +364,12 @@ impl ApplicationHandler for App {
     }
     fn about_to_wait(&mut self, event: &ActiveEventLoop) {
         let Some(d) = &mut self.desktop else { return };
-        if Instant::now() >= d.deadline {
-            if let Err(e) = d.draw(event) {
-                self.error = Some(e);
-                event.exit();
-                return;
-            }
+        if Instant::now() >= d.deadline
+            && let Err(e) = d.draw(event)
+        {
+            self.error = Some(e);
+            event.exit();
+            return;
         }
         event.set_control_flow(ControlFlow::WaitUntil(d.deadline))
     }

@@ -136,7 +136,10 @@ impl Target {
             )
             .create_view(&Default::default())
         };
-        let image = alloc("offscreen", COLOR, TextureUsages::TEXTURE_BINDING);
+        let usage = TextureUsages::TEXTURE_BINDING;
+        #[cfg(test)]
+        let usage = usage | TextureUsages::COPY_SRC;
+        let image = alloc("offscreen", COLOR, usage);
         let depth = alloc("depth", DEPTH, TextureUsages::empty());
         let mut renderer = rs.renderer.write();
         let id = if let Some(id) = replace {
@@ -156,6 +159,8 @@ pub struct Gpu {
     materials: Materials,
     geometry: BTreeMap<Key, Model>,
     missing: BTreeSet<Key>,
+    // Only missing geometry in this frame matters to the assembly preview.
+    pub(super) incomplete: bool,
     request: Sender<Key>,
     loaded: Receiver<(Key, anyhow::Result<Asset>)>,
     pending: BTreeSet<Key>,
@@ -219,6 +224,7 @@ impl Gpu {
             materials,
             geometry,
             missing: Default::default(),
+            incomplete: false,
             request,
             loaded,
             pending: Default::default(),
@@ -268,11 +274,12 @@ impl Gpu {
     }
     pub fn begin(&mut self, q: Quality, map: Option<&Map>, visible: &[u8]) {
         self.serial += 1;
+        self.incomplete = false;
         if let Some(t) = &mut self.tracks {
             t.clear()
         }
         self.land.clear();
-        if self.serial % 120 == 0 {
+        if self.serial.is_multiple_of(120) {
             self.geometry.retain(|k, m| {
                 matches!(k, Key::Cube | Key::Plane | Key::Terrain) || self.serial - m.last_used < 300
             });
@@ -362,9 +369,11 @@ impl Gpu {
             if self.geometry.contains_key(&fallback) {
                 &fallback
             } else {
+                self.incomplete |= !self.missing.contains(key);
                 return false;
             }
         } else {
+            self.incomplete |= matches!(key, Key::Model(..)) && !self.missing.contains(key);
             return false;
         };
         let m = self.geometry.get_mut(key).unwrap();
@@ -385,6 +394,11 @@ impl Gpu {
         }
         true
     }
+    #[cfg(test)]
+    pub(super) fn read_scene(&self) -> Vec<u8> {
+        read_rgba(&self.rs, self.screen.image.texture())
+    }
+
     pub fn render(&mut self, wh: [u32; 2], scene: Scene) -> egui::TextureId {
         let d = &self.rs.device;
         let queue = &self.rs.queue;
@@ -521,4 +535,58 @@ impl Gpu {
         queue.submit([encoder.finish()]);
         self.screen.id
     }
+}
+
+#[cfg(test)]
+pub(crate) fn read_rgba(rs: &RenderState, texture: &Texture) -> Vec<u8> {
+    let device = &rs.device;
+    let (w, h) = (texture.width(), texture.height());
+    let stride = (w * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
+    let read = device.create_buffer(&BufferDescriptor {
+        label: Some("scene test"),
+        size: u64::from(stride) * u64::from(h),
+        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        TexelCopyBufferInfo {
+            buffer: &read,
+            layout: TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    rs.queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    read.slice(..)
+        .map_async(MapMode::Read, move |ok| tx.send(ok).unwrap());
+    device.poll(PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let data = read.slice(..).get_mapped_range().unwrap();
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for row in data.chunks_exact(stride as usize) {
+        out.extend_from_slice(&row[..(w * 4) as usize]);
+    }
+    drop(data);
+    read.unmap();
+
+    match texture.format() {
+        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => {
+            for rgba in out.chunks_exact_mut(4) {
+                rgba.swap(0, 2);
+            }
+        }
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => {}
+        other => panic!("expected a four-channel display texture, got {other:?}"),
+    }
+    out
 }

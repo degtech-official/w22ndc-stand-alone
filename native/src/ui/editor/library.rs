@@ -19,25 +19,6 @@ fn thumbnail(p: &Blueprint) -> &'static str {
     }
 }
 
-fn first_fit(stock: &[Item], project: &Blueprint) -> usize {
-    let mut free = [0usize; 42];
-    for i in stock.iter().filter(|i| i.acceptable()) {
-        free[i.kind as usize] += 1
-    }
-    project
-        .parts
-        .iter()
-        .filter(|&&kind| {
-            let n = &mut free[kind as usize];
-            if *n == 0 {
-                false
-            } else {
-                *n -= 1;
-                true
-            }
-        })
-        .count()
-}
 impl Editor {
     pub(super) fn shelf(
         &mut self,
@@ -79,6 +60,7 @@ impl Editor {
             })
             .collect::<Vec<_>>();
         let count = data.len();
+        let available = stock.map(|v| crate::ui::stock::Available::from(&v.warehouse));
         let custom = data.iter().any(|b| b.id.starts_with("P-"));
         let dy = 55. * s;
         let height = count as f32 * dy + 28. * s * if custom { 2. } else { 1. };
@@ -129,8 +111,8 @@ impl Editor {
                 let text = column(r, 71. * s, r.width() - 76. * s);
                 let label = &pp.clip(text);
                 label.left(row(text, 3.8 * s, 22. * s), &b.name, bold(13.1 * s), c.text);
-                let (info, ink) = if let Some(v) = stock {
-                    let n = first_fit(&v.warehouse, b);
+                let (info, ink) = if let Some(available) = available {
+                    let n = b.parts.len() - available.missing(&b.parts).count();
                     (
                         format!("{} из {} деталей", n, b.parts.len()),
                         if n == b.parts.len() { c.good } else { c.amber },
@@ -241,19 +223,20 @@ impl Editor {
             self.yaw,
             if profile.reduced { 0. } else { time_elapsed },
         ) {
-            p.p.image(
-                texture,
-                field,
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                Color32::WHITE,
-            );
-            if scene.busy() {
+            if scene.preparing_preview() {
                 p.text(
-                    field.left_bottom(),
-                    Align2::LEFT_BOTTOM,
-                    "Загрузка…",
-                    font(11.8 * s),
-                    c.muted,
+                    field.center(),
+                    Align2::CENTER_CENTER,
+                    "Подготовка сборки…",
+                    bold(15. * s),
+                    c.soft,
+                );
+            } else {
+                p.p.image(
+                    texture,
+                    field,
+                    Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                    Color32::WHITE,
                 );
             }
         } else {

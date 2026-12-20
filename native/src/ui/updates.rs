@@ -333,14 +333,12 @@ impl Client {
             "box",
             "Выбрать файл",
             kind(Kind::Normal),
-        ) {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Архив W22NDC рядом с catalog.json")
-                .add_filter("W22NDC", &["zip"])
-                .pick_file()
-            {
-                next = Some(Action::Import(path))
-            }
+        ) && let Some(path) = rfd::FileDialog::new()
+            .set_title("Архив W22NDC рядом с catalog.json")
+            .add_filter("W22NDC", &["zip"])
+            .pick_file()
+        {
+            next = Some(Action::Import(path))
         }
         if let Some(action) = next {
             updates.begin(action)

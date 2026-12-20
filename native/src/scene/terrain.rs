@@ -8,7 +8,7 @@ use w22_protocol::terrain::{SIDE, STEP};
 const TILE: usize = 16;
 const ROW: usize = (SIDE - 1) / TILE;
 const STRIDE: u32 = 6 * (TILE * TILE) as u32;
-const _: () = assert!((SIDE - 1) % TILE == 0);
+const _: () = assert!((SIDE - 1).is_multiple_of(TILE));
 
 pub(super) fn indices(out: &mut Vec<u32>) {
     out.reserve(6 * (SIDE - 1) * (SIDE - 1));

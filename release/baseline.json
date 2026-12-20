@@ -1,8 +1,8 @@
 {
-  "version": "0.0.44-alpha-00",
-  "run": 50619761157,
-  "source": "b3fcb120cf2a5d4c4c7f26e55613aa663e526730",
-  "proof": "60bccba197410adf7be35de4ef4929b333894053806618490d2ac0f38cb51edf",
+  "version": "0.0.45-alpha-00",
+  "run": 50658831029,
+  "source": "195434d4349dfa76b4732807db68affee981cc49",
+  "proof": "8fe2476c6f5ea41d6e6b58954bda02123da9a3c0227c66f41333e5d927fb9ee1",
   "frames": 108000,
   "restored": 7
 }

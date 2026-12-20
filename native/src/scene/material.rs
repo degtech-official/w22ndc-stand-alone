@@ -242,6 +242,7 @@ mod tests {
     use super::*;
     #[test]
     fn procedural_paint_matches_every_mip() {
+        let _lock = crate::scene::GRAPHICS_TEST.lock().unwrap();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -303,6 +304,8 @@ mod tests {
                     pixels += 1;
                 }
             }
+            drop(bytes);
+            read.unmap();
             smaller(&mut truth, side as usize)
         }
         eprintln!("{:?} {pixels} matching texels", adapter.get_info().backend);

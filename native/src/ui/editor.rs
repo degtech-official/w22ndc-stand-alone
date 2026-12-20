@@ -126,6 +126,12 @@ impl Editor {
             scroll_parts: 0.,
         }
     }
+    pub(super) fn project(&self) -> &Blueprint {
+        &self.draft
+    }
+    pub(super) fn show_project(&mut self) {
+        self.tab = Tab::Rig;
+    }
     fn select(&mut self, project: &Blueprint) {
         self.draft = project.clone();
         self.locks.clear();
@@ -448,11 +454,13 @@ impl Client {
             p.line(pos2(r.left(), y), pos2(r.right(), y), c.border)
         }
         let close = editor.header(ui, p, header, stock);
+        let mut gate = None;
+        let mut source = false;
         let mut save = None;
         if let Some(v) = stock
             && editor.tab != Tab::Rig
         {
-            editor.production(ui, p, body, footer, v, &mut send);
+            gate = editor.production(ui, p, body, footer, v, &mut send);
         } else {
             let library = column(body, 0., body.width() * 0.219);
             let center = column(body, library.width() + 36. * s, body.width() * 0.31);
@@ -519,16 +527,61 @@ impl Client {
                     ui,
                     "library",
                     box_at(
-                        footer.left() + 198. * s,
+                        footer.left() + 173. * s,
                         footer.center().y - 16. * s,
-                        215. * s,
+                        137. * s,
                         32. * s,
                     ),
                     "book",
-                    "Библиотека пресетов",
+                    "Пресеты",
                     Kind::Normal,
                 ) {
                     go = Some(Page::Presets)
+                }
+                if let Some(b) = self.battle.as_mut()
+                    && !v.eliminated
+                {
+                    let pinned = b.tracking();
+                    let rect = control(927., 101.);
+                    if p.button(
+                        ui,
+                        "track-stock",
+                        rect,
+                        "pin",
+                        if pinned { "Снять" } else { "На поле" },
+                        if pinned { Kind::Active } else { Kind::Normal },
+                    ) {
+                        b.toggle_watch()
+                    }
+                    if ui.rect_contains_pointer(rect) {
+                        p.hit(ui,"tracking-about",rect,false).on_hover_text(
+                            "Показывать на поле, что есть на складе для текущего проекта и какие детали нужно найти"
+                        );
+                    }
+                }
+                let missing = crate::ui::stock::Available::from(&v.warehouse)
+                    .missing(&editor.draft.parts)
+                    .count();
+                if missing > 0
+                    && !v.eliminated
+                    && p.button(
+                        ui,
+                        "source-parts",
+                        control(816., 184.),
+                        "filter",
+                        &format!("Найти детали  ·  {missing}"),
+                        Kind::Normal,
+                    )
+                {
+                    if self
+                        .battle
+                        .as_mut()
+                        .is_some_and(|b| b.open_filter(v, Some(&editor.draft)))
+                    {
+                        source = true;
+                    } else {
+                        message = Some(("Для поиска нужен сборщик на связи".into(), true));
+                    }
                 }
                 let filled = editor.built.is_none()
                     && value.choice.status.is_ok()
@@ -674,7 +727,12 @@ impl Client {
         if let Some((note, bad)) = message {
             self.report(&note, bad)
         }
-        if close {
+        if let Some(lane) = gate {
+            if let (Some(b), Some(v)) = (self.battle.as_mut(), self.view.as_deref()) {
+                b.locate_gate(v, lane);
+            }
+            self.back()
+        } else if close || source {
             self.back()
         } else if let Some(page) = go {
             self.push(page)

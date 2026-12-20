@@ -6,15 +6,47 @@ use w22_protocol::{
     state::{Body, TaskKind, Unit, View, Wait},
 };
 
-pub struct Actor {
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Own(&'a Unit),
+    Seen(&'a [Part]),
+}
+
+impl<'a> Source<'a> {
+    fn unit(self) -> Option<&'a Unit> {
+        match self {
+            Self::Own(unit) => Some(unit),
+            Self::Seen(_) => None,
+        }
+    }
+}
+
+pub struct Actor<'a> {
     pub body: Body,
-    pub parts: Vec<Part>,
+    source: Source<'a>,
     pub heading: f32,
     pub pose: Pose,
     pub speed: f32,
 }
-pub struct Sample {
-    pub actors: Vec<Actor>,
+impl<'a> Actor<'a> {
+    pub fn unit(&self) -> Option<&'a Unit> {
+        self.source.unit()
+    }
+    // Resolve only the assemblies actually visible in the viewport.
+    pub(super) fn parts<'b>(&'b self, scratch: &'b mut Vec<Part>) -> &'b [Part] {
+        match self.source {
+            Source::Seen(parts) => parts,
+            Source::Own(u) => {
+                scratch.clear();
+                scratch.extend(u.parts.iter().map(|p| p.kind));
+                scratch
+            }
+        }
+    }
+}
+
+pub struct Sample<'a> {
+    pub actors: Vec<Actor<'a>>,
     pub tick: f32,
 }
 
@@ -61,15 +93,43 @@ fn position(a: Body, b: Body, f: f32) -> Body {
         ..b
     }
 }
-impl Sample {
-    pub fn new(v: &View, before: Option<&View>, since: f32, rate: f32) -> Self {
+// The view can have gaps and can change order when machines leave. For a
+// large view reuse a single index for all queries within this snapshot.
+pub(crate) fn positions<'a, T>(
+    rows: &'a [T],
+    key: impl Fn(&T) -> Id + 'a,
+) -> impl Fn(Id) -> Option<usize> + 'a {
+    let index = (rows.len() > 16).then(|| {
+        let mut keys: Vec<_> = rows.iter().enumerate().map(|(i, row)| (key(row), i)).collect();
+        keys.sort_unstable();
+        keys
+    });
+    move |id| {
+        if let Some(keys) = &index {
+            let at = keys.partition_point(|&(n, _)| n < id);
+            let &(n, i) = keys.get(at)?;
+            (n == id).then_some(i)
+        } else {
+            rows.iter().position(|r| key(r) == id)
+        }
+    }
+}
+
+pub(crate) fn by_id<'a, T>(rows: &'a [T], key: impl Fn(&T) -> Id + 'a) -> impl Fn(Id) -> Option<&'a T> + 'a {
+    let find = positions(rows, key);
+    move |id| find(id).map(|i| &rows[i])
+}
+impl<'a> Sample<'a> {
+    pub fn new(v: &'a View, before: Option<&View>, since: f32, rate: f32) -> Self {
         let old =
             before.filter(|a| a.seed == v.seed && a.side == v.side && (1..=15).contains(&(v.tick - a.tick)));
         let gap = old.map_or(0, |a| v.tick - a.tick);
         let f = (since * rate * HZ as f32 / gap.max(1) as f32).clamp(0., 1.);
         let tick = v.tick as f32 - gap as f32 * (1. - f);
         let mut actors = Vec::with_capacity(v.units.len() + v.contacts.len());
-        let mut add = |current: Body, prev: Option<Body>, u: Option<&Unit>, parts: Vec<Part>| {
+        let current_contacts = by_id(&v.contacts, |c| c.body.id);
+        let mut add = |current: Body, prev: Option<Body>, source: Source<'a>| {
+            let u = source.unit();
             if current.hull.is_none() || current.hp <= 0 {
                 return;
             }
@@ -109,7 +169,7 @@ impl Sample {
                 0.
             };
             let target = u
-                .and_then(|u| v.contact(u.target))
+                .and_then(|u| current_contacts(u.target))
                 .filter(|c| c.visible)
                 .map(|c| c.body);
             let mut pitch = target.map_or(0., |t| {
@@ -139,6 +199,7 @@ impl Sample {
                 scan: u.is_some_and(|u| u.scan_until > v.tick),
                 handling,
                 building: None,
+                grips: [None; 2],
                 fold: if handling { 0. } else { 0.61 + speed * 0.39 },
                 thrust: if b.air { 0.50 + speed * 0.38 } else { 0. },
                 disabled: u.is_some_and(|u| u.energy == 0),
@@ -148,27 +209,26 @@ impl Sample {
             };
             actors.push(Actor {
                 body: b,
-                parts,
+                source,
                 heading: b.heading as f32 * RAD,
                 pose,
                 speed,
             });
         };
+        let units = by_id(old.map_or(&[][..], |a| &a.units), |u| u.body.id);
         for u in &v.units {
-            let last = old.and_then(|v| v.unit(u.body.id)).map(|a| a.body);
-            add(u.body, last, Some(u), u.parts.iter().map(|i| i.kind).collect())
+            let last = units(u.body.id).map(|a| a.body);
+            add(u.body, last, Source::Own(u));
         }
         // Never blend towards an unobserved point, even when a sighting is recent.
+        let contacts = by_id(old.map_or(&[][..], |a| &a.contacts), |c| c.body.id);
         for c in v.contacts.iter().filter(|c| c.visible) {
-            let last = old
-                .and_then(|v| v.contact(c.body.id))
-                .filter(|a| a.visible)
-                .map(|a| a.body);
-            add(c.body, last, None, c.modules.clone());
+            let last = contacts(c.body.id).filter(|a| a.visible).map(|a| a.body);
+            add(c.body, last, Source::Seen(&c.modules));
         }
         Self { actors, tick }
     }
-    pub fn actor(&self, id: Id) -> Option<&Actor> {
+    pub fn actor(&self, id: Id) -> Option<&Actor<'a>> {
         self.actors.iter().find(|a| a.body.id == id)
     }
 }
@@ -185,6 +245,20 @@ mod tests {
         assert_eq!(ram(350., None, ready).1, 1.);
         assert_eq!(ram(368., None, ready).1, 0.);
         assert_eq!(ram(369., None, 0), (0., 0.));
+    }
+    #[test]
+    fn sample_index_matches_direct_read_on_small_and_large_out_of_order_views() {
+        for n in [0, 1, 16, 17, 51, 246] {
+            let entries: Vec<_> = (0..n)
+                .rev()
+                .map(|i| ((i * 73) % 503, i))
+                .chain([(77, 1), (77, 2)])
+                .collect();
+            let lookup = by_id(&entries, |&(id, _)| id);
+            for id in -1..504 {
+                assert_eq!(lookup(id), entries.iter().find(|e| e.0 == id));
+            }
+        }
     }
     #[test]
     fn interpolation_takes_the_short_arc() {

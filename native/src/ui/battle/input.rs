@@ -27,6 +27,8 @@ impl Battle {
     pub(super) fn choose(&mut self, focus: Option<Focus>, extend: bool) {
         self.mode = None;
         self.custom = None;
+        self.march.quick = false;
+        self.dragging = None;
         self.special = Mode::Normal;
         self.page = 0;
         if let Some(Focus::Unit(id)) = focus {
@@ -57,7 +59,7 @@ impl Battle {
             return;
         }
         if save {
-            self.groups[n] = self.selection.clone();
+            self.set_group(n, self.selection.clone());
             return;
         }
         let mut ids = self.groups[n].clone();
@@ -150,8 +152,31 @@ impl Battle {
         replay: bool,
         out: &mut Vec<Action>,
     ) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        // Tab can give a non-text HUD control focus. That must not lock
+        // out overview, control groups or subsequent RTS shortcuts.
+        if ui.ctx().text_edit_focused() {
             return;
+        }
+        // Keyboard pan and tactical overview own navigation in the field.
+        // Leave focus navigation alone in menus and dialogs.
+        if ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::Tab | Key::ArrowUp | Key::ArrowRight | Key::ArrowLeft | Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+        }) {
+            ui.memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
         }
         let m = ui.input(|i| i.modifiers);
         for n in 0..10 {
@@ -195,17 +220,22 @@ impl Battle {
             }
             match name {
                 "overview" => self.cam.overview(),
+                "idle" => self.idle_units(v, m.shift, out),
+                "alarm" => self.go_to_alarm(out),
                 "focus" => {
                     if let Some(f) = self.focus {
                         self.jump(v, f, false)
                     }
                 }
+                "stock" if !replay && !v.eliminated => self.toggle_watch(),
                 "workshop" if !replay => out.push(Action::Open(Page::Workshop)),
                 _ if replay => {}
                 _ => {
                     let op = match name {
                         "move" => Op::Move,
                         "attack" => Op::Attack,
+                        "advance" => Op::AttackMove,
+                        "formation" => Op::Formation,
                         "guard" => Op::Guard,
                         "patrol" => Op::Patrol,
                         "hold" => Op::Hold,
@@ -312,6 +342,50 @@ impl Battle {
                     self.commit_custom(v, layout, self.gesture(v, mouse), out)
                 }
                 self.dragging = None
+            }
+            return;
+        }
+        if !replay
+            && !v.eliminated
+            && self.mode.is_none()
+            && self.selection.len() > 1
+            && (response.drag_started_by(Secondary) || alternate && response.drag_started_by(Primary))
+        {
+            self.mode = Some(Op::Formation);
+            self.march.quick = true;
+            self.dragging = ui.input(|i| i.pointer.press_origin());
+        }
+        if self.mode == Some(Op::Formation) && !replay {
+            if !self.march.quick
+                && (response.secondary_clicked() || alternate && response.clicked_by(Primary))
+            {
+                self.mode = None;
+                self.dragging = None;
+                return;
+            }
+            if response.drag_started_by(Primary) {
+                self.dragging = ui.input(|i| i.pointer.press_origin());
+            }
+            if response.clicked_by(Primary)
+                || response.drag_stopped_by(Primary)
+                || self.march.quick && response.drag_stopped_by(Secondary)
+            {
+                if inside {
+                    let mut g = self.gesture(v, mouse);
+                    g.at = g.at.bounded(0);
+                    self.commit_march(v, g, out)
+                } else {
+                    if self.march.quick {
+                        self.mode = None
+                    }
+                    self.dragging = None;
+                    self.march.quick = false;
+                }
+            } else if !ui.input(|i| i.pointer.any_down()) {
+                self.dragging = None;
+                if std::mem::take(&mut self.march.quick) {
+                    self.mode = None;
+                }
             }
             return;
         }

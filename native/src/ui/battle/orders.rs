@@ -53,7 +53,7 @@ impl Tool {
         let (icon, bind) = match key {
             Move => ("move", "move"),
             Patrol => ("route", "patrol"),
-            AttackMove => ("flag", ""),
+            AttackMove => ("flag", "advance"),
             Attack => ("attack", "attack"),
             Guard => ("guard", "guard"),
             Collect => ("load", "collect"),
@@ -70,7 +70,7 @@ impl Tool {
             Return => ("return", "return"),
             Stock => ("ammo", ""),
             Supply => ("box", ""),
-            Formation => ("formation", ""),
+            Formation => ("formation", "formation"),
             Repair => ("wrench", ""),
             Rally => ("flag", ""),
             LoadId => ("box", ""),
@@ -204,7 +204,7 @@ impl Battle {
                 Do(Move),
                 Do(Attack),
                 Do(Guard),
-                Do(Patrol),
+                Do(AttackMove),
                 Do(Hold),
                 Do(Stop),
                 Do(Pursue),
@@ -307,7 +307,18 @@ impl Battle {
         if !self.selection.is_empty() && !layout.buttons.is_empty() {
             tools[11] = Tool::Personal(0)
         }
-        let items = self.extras(v, layout, &tools);
+        let displaced = if self.selection.len() > 1 {
+            Some(std::mem::replace(&mut tools[9], Tool::Command(Formation)))
+        } else {
+            None
+        };
+        let mut items = self.extras(v, layout, &tools);
+        if let Some(old) = displaced
+            && !items.contains(&old)
+            && !tools.contains(&old)
+        {
+            items.insert(0, old)
+        }
         // Keep a single overflow action in the last slot. Longer lists
         // are split into balanced groups, keeping Stop on those pages.
         let groups = if items.len() == 11 {
@@ -405,6 +416,10 @@ impl Battle {
             );
             return;
         }
+        if self.mode == Some(Formation) {
+            self.march_palette(ui, p, area, s, enabled);
+            return;
+        }
         let pad = 4.5 * s;
         let width = (area.width() + pad) / 6.;
         let height = (area.height() + pad) / 2.;
@@ -471,7 +486,7 @@ impl Battle {
                 Tool::Piece => active = self.special == Mode::Serial,
                 Tool::More => disabled |= self.selection.is_empty(),
                 Tool::Focus => disabled |= self.focus.is_none(),
-                Tool::Free => disabled |= !v.units.iter().any(|u| u.idle()),
+                Tool::Free => disabled |= !v.units.iter().any(ready_for_orders),
                 Tool::Roof => active = self.inspect,
                 _ => {}
             }
@@ -571,7 +586,13 @@ impl Battle {
                         Tool::Command(Touch) => "Подорвать заряд и носитель рядом с врагом".into(),
                         Tool::Command(Release) => "Сбросить заряд на текущей позиции".into(),
                         Tool::Command(Pulse) => "Удар по площади вокруг машины".into(),
+                        Tool::Command(Rally) => {
+                            "Место сбора новых машин · или выберите центр и укажите точку ПКМ".into()
+                        }
                         Tool::Command(Repeat) => "Повторять рейсы до исчерпания кучи".into(),
+                        Tool::Command(Formation) => {
+                            "Выбрать строй и интервал · тяните ПКМ на карте для быстрого приказа".into()
+                        }
                         Tool::Command(AttackMove) => "Двигаться и атаковать по пути".into(),
                         Tool::Command(Stop) => "Прервать все приказы выделенных машин".into(),
                         _ => name.to_string(),
@@ -625,11 +646,7 @@ impl Battle {
                     Tool::Roof => self.inspect = !self.inspect,
                     Tool::Overview => self.cam.overview(),
                     Tool::Zoom => self.cam.zoom(self.cam.area.center(), 0.74),
-                    Tool::Free => {
-                        if let Some(u) = v.units.iter().find(|u| u.idle()) {
-                            self.jump(v, Focus::Unit(u.body.id), true)
-                        }
-                    }
+                    Tool::Free => self.idle_units(v, ui.input(|i| i.modifiers.shift), out),
                     Tool::Home => self.jump(v, Focus::Center, true),
                 }
             }
@@ -643,34 +660,41 @@ impl Battle {
         frames: Frames,
         v: &View,
         enabled: bool,
-        _out: &mut Vec<Action>,
+        replay: bool,
+        profile: &Profile,
     ) {
         let s = frames.s;
         let area = frames.area.shrink(10. * s);
         let mut left = area.left();
+        let unit = crate::scene::frame::by_id(&v.units, |u| u.body.id);
         for n in (1..=9).chain(std::iter::once(0)) {
             let ids = &self.groups[n];
             if ids.is_empty() {
                 continue;
             }
-            let count = ids.iter().filter(|&&id| v.unit(id).is_some()).count();
-            if count == 0 {
-                continue;
-            }
-            let name = if ids
-                .iter()
-                .all(|&id| v.unit(id).is_some_and(|u| u.component(Part::Manipulator)))
-            {
-                "Сбор"
-            } else if ids.iter().all(|&id| v.unit(id).is_some_and(|u| u.body.air)) {
-                "Разведка"
-            } else if ids
-                .iter()
-                .all(|&id| v.unit(id).is_some_and(|u| u.body.weapon.is_some()))
-            {
-                "Бой"
+            let count = ids.len();
+            let kind = if !self.fixed[n] {
+                n
             } else {
-                "Группа"
+                let Some(first) = unit(ids[0]) else {
+                    continue;
+                };
+                let k = role(first);
+                if ids
+                    .iter()
+                    .skip(1)
+                    .all(|&id| unit(id).is_some_and(|u| role(u) == k))
+                {
+                    k
+                } else {
+                    0
+                }
+            };
+            let name = match kind {
+                1 => "Сбор",
+                2 => "Разведка",
+                3 => "Бой",
+                _ => "Группа",
             };
             let w = if name == "Разведка" { 116. } else { 98. };
             let r = box_at(left, area.top(), w * s, 24. * s);
@@ -702,13 +726,23 @@ impl Battle {
             }
             left = r.right() + 5. * s;
         }
-        for (i, key) in ["plus", "minus", "focus", "map", "eye"].iter().enumerate() {
+        for (i, key) in ["plus", "minus", "focus", "map", "eye", "attack", "pin"]
+            .iter()
+            .enumerate()
+        {
+            if i == 6 && (replay || v.eliminated) {
+                continue;
+            }
             let r = centred(
                 area.right() - 13. * s,
                 area.top() + (14. + 32. * i as f32) * s,
                 27. * s,
             );
-            let color = if i == 3 && self.cam.icons || i == 4 && self.inspect {
+            let color = if i == 3 && self.cam.icons
+                || i == 4 && self.inspect
+                || i == 5 && self.ranges
+                || i == 6 && self.watch.open
+            {
                 GREEN
             } else {
                 WHITE
@@ -734,16 +768,21 @@ impl Battle {
                         }
                     }
                     3 => self.cam.overview(),
-                    _ => self.inspect = !self.inspect,
+                    4 => self.inspect = !self.inspect,
+                    5 => self.ranges = !self.ranges,
+                    _ => self.toggle_watch(),
                 }
             }
             if enabled && hit.hovered() {
+                let note = format!("Детали · {}", profile.key("stock"));
                 let name = [
                     "Приблизить",
                     "Отдалить",
                     "К выделению",
                     "Вся карта",
                     "Заглянуть в цех",
+                    "Дальность · Alt",
+                    &note,
                 ][i];
                 let info = box_at(r.left() - 139. * s, r.top(), 131. * s, r.height());
                 p.p.rect_filled(info, 5. * s, DARK);
@@ -774,86 +813,56 @@ impl Battle {
             WHITE,
         );
     }
+}
 
-    pub(super) fn filter_dialog(&mut self, ui: &Ui, p: &Pen<'_>, v: &View, out: &mut Vec<Action>) {
-        let Some(mut filter) = self.filters.take() else {
-            return;
-        };
-        let (s, c) = (p.s, p.c);
-        let r = p.page(1048., 634.);
-        p.p.rect_filled(p.bounds, 0., Color::from_black_alpha(117));
-        p.card(r);
-        let left = r.left() + 29. * s;
-        let top = r.top() + 24. * s;
-        p.heading(
-            box_at(left, top, r.width() - 60. * s, 58. * s),
-            "Что забирать",
-            "ФИЛЬТР СБОРЩИКА",
-        );
-        if p.button(
-            ui,
-            "filter-cancel",
-            centred(r.right() - 34. * s, r.top() + 36. * s, 32. * s),
-            "x",
-            "",
-            Kind::Normal,
-        ) {
-            return;
-        }
-        let height = (r.height() - 187. * s) / 14.;
-        let width = (r.width() - 55. * s) / 3.;
-        for (i, part) in w22_protocol::catalog::PARTS.into_iter().enumerate() {
-            let rect = box_at(
-                left + (i / 14) as f32 * width,
-                top + 84. * s + (i % 14) as f32 * height,
-                width - 14. * s,
-                height,
-            );
-            let mut selected = filter.contains(&part);
-            if p.check(ui, ("filter", i), rect, part.spec().name, &mut selected) {
-                if selected {
-                    filter.push(part)
-                } else {
-                    filter.retain(|p| *p != part)
+// Use one of the public, synthetic snapshots written by the yards example.
+// The probe never runs a game or reads a personal match recording.
+#[cfg(test)]
+#[test]
+#[ignore = "set W22_WORKSHOP_VIEW to bay-0-1.json produced by the yards example"]
+fn command_bar_scaling() {
+    use std::{hint::black_box, time::Instant};
+    let path = std::env::var_os("W22_WORKSHOP_VIEW").expect("missing test snapshot");
+    let mut v: View = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let seed = v.units[0].clone();
+    let layout = Layout::default();
+    let mut battle = Battle::new(&v);
+    for n in [2, 32, 128, 420] {
+        v.units = (0..n)
+            .map(|i| {
+                let mut u = seed.clone();
+                u.body.id = 50000 + (n - i) * 3;
+                u
+            })
+            .collect();
+        battle.roster(&v);
+        battle.selection = v.units.iter().rev().map(|u| u.body.id).collect();
+        let mut time = [0u128; 81];
+        for ns in &mut time {
+            let start = Instant::now();
+            battle.validate(black_box(&v));
+            let (tools, pages) = battle.available(black_box(&v), &layout);
+            assert!(pages >= 2);
+            for t in tools {
+                if let Tool::Command(op) = t {
+                    black_box(battle.units(&v).filter(|u| usable(u, op)).count());
                 }
             }
+            *ns = start.elapsed().as_nanos();
         }
-        let bottom = r.bottom() - 55. * s;
-        if p.button(
-            ui,
-            "filter-any",
-            box_at(left, bottom, 144. * s, 34. * s),
-            "redo",
-            "Брать всё",
-            Kind::Normal,
-        ) {
-            filter.clear()
-        }
-        let count = if filter.is_empty() {
-            "Без ограничений".to_string()
-        } else {
-            format!("Выбрано  {} из 42", filter.len())
-        };
-        p.left(
-            box_at(left + 166. * s, bottom, 257. * s, 34. * s),
-            count,
-            font(14. * s),
-            c.soft,
-        );
-        if p.button(
-            ui,
-            "filter-apply",
-            box_at(r.right() - 234. * s, bottom, 204. * s, 34. * s),
-            "ok",
-            "Применить",
-            Kind::Primary,
-        ) {
-            out.push(Action::Send(Order {
-                filter: Some(filter),
-                ..Order::new(Filter).group(self.eligible(v, Filter))
-            }));
-        } else {
-            self.filters = Some(filter)
-        }
+        time.sort_unstable();
+        eprintln!("commands n={n} median={} ns p95={} ns", time[40], time[76]);
+        assert_eq!(battle.eligible(&v, Move), battle.selection);
+        // Reorder the view, change selection between publications and
+        // destroy the first selected unit. No stale index may retarget it.
+        v.units.reverse();
+        battle.selection.rotate_left(1);
+        assert_eq!(battle.eligible(&v, Move), battle.selection);
+        let gone = battle.selection[0];
+        v.units.retain(|u| u.body.id != gone);
+        battle.roster(&v);
+        battle.validate(&v);
+        assert!(!battle.selection.contains(&gone));
+        assert_eq!(battle.eligible(&v, Move), battle.selection);
     }
 }

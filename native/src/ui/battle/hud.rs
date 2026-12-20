@@ -3,7 +3,66 @@ use super::*;
 use crate::ui::messages::{clock, event};
 use egui::{ColorImage, CursorIcon, Sense, TextureOptions};
 use w22_protocol::orders::Op::*;
-use w22_protocol::state::GRID;
+use w22_protocol::{
+    catalog::Weapon,
+    math::div,
+    state::{CENTER_HP, GRID},
+};
+
+/// This estimate uses only the selected machine and a hypothetical intact centre.
+fn siege_estimate(weapon: Weapon, ammo: Part, condition: i64) -> Option<(i64, i64)> {
+    if condition <= 0 || !weapon.spec().ammo.contains(&ammo) {
+        return None;
+    }
+    let nominal = weapon.against_center(ammo == Part::AmmoAp);
+    if nominal == 0 {
+        return None;
+    }
+    let hit = div(nominal * condition.min(100), 100).max(1);
+    Some((hit, (CENTER_HP + hit - 1) / hit))
+}
+
+fn ammunition_hint(ui: &mut Ui, u: &Unit, weapon: Weapon) {
+    let Some(mag) = u.magazine() else {
+        ui.label("Магазин неисправен. Замените его в цехе или у снабженца.");
+        return;
+    };
+    ui.strong(mag.kind.spec().name);
+    ui.label(format!(
+        "В магазине осталось {} из {}",
+        mag.rounds,
+        mag.kind.capacity()
+    ));
+    let Some(barrel) = u.parts.iter().find(|p| p.id == u.gun && p.condition > 0) else {
+        ui.label("Орудие вышло из строя");
+        return;
+    };
+    ui.label(format!("{} · {}%", barrel.kind.spec().name, barrel.condition));
+    ui.label(format!(
+        "Дальность огня · {}",
+        ranges::reach_label(weapon, u.reach)
+    ));
+    if let Some((hit, count)) = siege_estimate(weapon, mag.kind, barrel.condition) {
+        ui.label(format!("Прямой урон по центру за выстрел · {hit}"));
+        ui.label(format!("Попаданий по целому центру · {count}"));
+        if weapon == Weapon::Art {
+            ui.label("При удалении от точки удара урон падает.");
+        }
+    } else if weapon == Weapon::Aa {
+        ui.label("Только по воздушным целям");
+    }
+    if mag.rounds == 0 {
+        ui.label("Нужен новый магазин");
+    }
+}
+
+fn ammunition(u: &Unit) -> String {
+    let Some(mag) = u.magazine() else {
+        return "—".into();
+    };
+    format!("{}/{}", mag.rounds, mag.kind.capacity())
+}
+
 pub(super) fn badge(p: &Pen<'_>, r: Rect, s: f32, key: &str, label: &str, c: Color) {
     let h = r.height();
     p.p.rect(
@@ -39,7 +98,7 @@ fn slot(p: &Pen<'_>, r: Rect, s: f32) -> Rect {
 fn cut(r: Rect, x: f32, w: f32) -> Rect {
     box_at(r.left() + x, r.top(), w, r.height())
 }
-fn row(r: Rect, s: f32, n: usize) -> Rect {
+pub(super) fn row(r: Rect, s: f32, n: usize) -> Rect {
     box_at(r.left(), r.top() + (n as f32) * 23.3 * s, r.width(), 22.6 * s)
 }
 pub(super) fn value(p: &Pen<'_>, r: Rect, s: f32, key: &str, name: &str, v: &str, c: Color) {
@@ -59,7 +118,75 @@ pub(super) fn mass(g: i64) -> String {
     }
 }
 
+// Keep hints in the vacant order rows. A replay has no command targets.
+fn next_action(u: &Unit) -> (&'static str, &'static str) {
+    if !u.online() {
+        if u.energy == 0 {
+            ("Разряжен", "Нужна зарядка")
+        } else {
+            ("Нет управления", "Проверьте детали")
+        }
+    } else if !u.cargo.is_empty() && usable(u, Deliver) {
+        ("ПКМ по цеху", "Сдать груз на склад")
+    } else if u.body.weapon.is_some() && u.rounds() + u.reserve() == 0 {
+        ("Нет боеприпасов", "Пополните запас")
+    } else if usable(u, Attack) {
+        ("ПКМ по врагу — огонь", "По своему — охрана")
+    } else if usable(u, Salvo) {
+        ("Артиллерия", "Укажите точку залпа")
+    } else if usable(u, Collect) {
+        ("ПКМ по куче деталей", "Рейсы повторяются")
+    } else if u.body.air {
+        (
+            "ПКМ по карте — лететь",
+            if usable(u, Scan) {
+                "Локатор на борту"
+            } else {
+                "Следите за связью"
+            },
+        )
+    } else {
+        ("ПКМ по карте — ехать", "Shift добавит точку")
+    }
+}
+
 impl Battle {
+    // A GATE event identifies a one-based production line, not an object.
+    // Only select a blocker we can still see on our own live radio link.
+    fn blocker(v: &View, lane: usize) -> Option<Id> {
+        let job = v.lines.get(lane)?.job.as_ref().filter(|j| j.blocked)?;
+        let hull = job.hull?;
+        v.shop.lanes.get(lane)?;
+        let at = v.shop.gate_for(lane, hull);
+        let flying = job.items.iter().any(|k| k.kind == Part::Jet);
+        let clearance = hull.spec().radius + 100;
+        v.units
+            .iter()
+            .filter(|u| u.linked && u.body.hp > 0)
+            .map(|u| &u.body)
+            .filter(|b| {
+                (b.air == flying || b.lift < 3000)
+                    && b.at.range2(at) < w22_protocol::math::sq(b.radius + clearance)
+                    || b.trailer.is_some_and(|t| t.touches(at, clearance))
+            })
+            .min_by_key(|b| (b.at.range2(at), b.id))
+            .map(|b| b.id)
+    }
+    pub(in crate::ui) fn locate_gate(&mut self, v: &View, lane: usize) {
+        let Some(door) = v.shop.lanes.get(lane) else {
+            return;
+        };
+        let at = v
+            .lines
+            .get(lane)
+            .and_then(|l| l.job.as_ref()?.hull)
+            .map_or(door.exit, |h| v.shop.gate_for(lane, h));
+        self.cam.jump(at);
+        self.choose(
+            Some(Self::blocker(v, lane).map_or(Focus::Workshop, Focus::Unit)),
+            false,
+        );
+    }
     fn banner(
         &mut self,
         ui: &Ui,
@@ -70,6 +197,7 @@ impl Battle {
         assist: &str,
         enabled: bool,
         replay: bool,
+        stalled: bool,
         out: &mut Vec<Action>,
     ) {
         let s = f.s;
@@ -175,44 +303,64 @@ impl Battle {
         }
         let active = item(992., 111., "wave", "В строю", v.units.len().to_string(), c.good);
         if enabled && p.hit(ui, "select-fleet", active, true).clicked() {
-            self.selection = v.units.iter().map(|u| u.body.id).collect();
-            self.focus = self.selection.first().copied().map(Focus::Unit);
-        }
-        let idle: Vec<_> = v.units.iter().filter(|u| u.idle()).map(|u| u.body.id).collect();
-        let free = item(1103., 122., "pause", "Без дела", idle.len().to_string(), c.amber);
-        if enabled && p.hit(ui, "idle", free, !idle.is_empty()).clicked() {
-            let index = self
-                .selection
-                .first()
-                .and_then(|id| idle.iter().position(|v| v == id))
-                .map_or(0, |i| i + 1);
-            self.jump(v, Focus::Unit(idle[index % idle.len()]), true);
-        }
-        item(1225., 106., "clock", "", clock(v.tick), c.accent);
-        let latency = room.and_then(|m| m.members.iter().filter_map(|row| row.ms).max());
-        let status = cell(1331., w - 1498.);
-        let latency = latency.map(|x| format!("{x} мс")).unwrap_or_else(|| {
-            if replay {
-                "Запись".into()
-            } else {
-                "Локально".into()
+            if let Some(first) = v.units.first() {
+                self.choose(Some(Focus::Unit(first.body.id)), false);
+                self.selection = v.units.iter().map(|u| u.body.id).collect();
+                self.group_scroll = 0.;
             }
+        }
+        let idle = v.units.iter().filter(|u| ready_for_orders(u)).count();
+        let free = item(1103., 122., "pause", "Без дела", idle.to_string(), c.amber);
+        let hit = p.hit(ui, "idle", free, enabled && idle != 0);
+        if enabled && hit.clicked() {
+            self.idle_units(v, ui.input(|i| i.modifiers.shift), out)
+        }
+        hit.on_hover_text("Следующая свободная машина · с Shift выбрать все");
+        item(1225., 106., "clock", "", clock(v.tick), c.accent);
+        let network = room.is_some_and(|room| {
+            matches!(
+                room.mode,
+                w22_protocol::wire::Mode::Join | w22_protocol::wire::Mode::Host
+            )
         });
+        let status = cell(1331., w - 1498.);
+        let latency = if replay {
+            "Запись".into()
+        } else if !network {
+            "Локально".into()
+        } else if stalled {
+            "Пауза".into()
+        } else {
+            room.and_then(|m| {
+                m.members
+                    .iter()
+                    .filter(|row| !row.left && row.side != m.local)
+                    .filter_map(|row| row.ms)
+                    .max()
+            })
+            .map_or_else(|| "Сеть".into(), |x| format!("{x} мс"))
+        };
+        let ink = if network && stalled { c.amber } else { c.good };
+        if network {
+            let press = p.hit(ui, "network-status", status, enabled);
+            if enabled && press.clicked() {
+                out.push(Action::Open(Page::MatchNetwork))
+            }
+            if enabled && press.hovered() {
+                p.p.rect_filled(status, 3. * s, c.focused);
+            }
+            press.on_hover_text("Связь, задержка и сверка матча");
+        }
         if status.width() > 66. * s {
-            p.icon(
-                "signal",
-                status.left_center() + vec2(15. * s, 0.),
-                15. * s,
-                c.good,
-            );
+            p.icon("signal", status.left_center() + vec2(15. * s, 0.), 15. * s, ink);
             p.left(
                 cut(status, 27. * s, status.width() - 28. * s),
                 latency,
                 font(11.6 * s),
-                c.good,
+                ink,
             );
         } else {
-            p.icon("signal", status.center(), 16. * s, c.good)
+            p.icon("signal", status.center(), 16. * s, ink)
         }
         let ai = cell(w - 161., 119.).shrink2(vec2(1., 5.) * s);
         badge(p, ai, s, "ai", assist, c.accent);
@@ -304,6 +452,16 @@ impl Battle {
             s,
             GREEN,
         );
+        if let Some(point) = v.rally {
+            let at = mini(area, point);
+            ink.circle(at, 3.8 * s, DARK, Stroke::new(s * 1.25, GREEN));
+            ink.line_segment([at, at - vec2(0., 8. * s)], Stroke::new(s * 1.5, GREEN));
+            ink.line_segment(
+                [at - vec2(0., 8. * s), at + vec2(5., -7.) * s],
+                Stroke::new(s * 2.7, GREEN),
+            );
+        }
+        self.alarm_on_map(&ink, area, v, s);
         let view = self.cam.frame().map(|a| mini(area, a));
         for n in 0..4 {
             ink.line_segment([view[n], view[(n + 1) % 4]], (s, WHITE));
@@ -314,8 +472,11 @@ impl Battle {
                 .on_hover_cursor(CursorIcon::Crosshair);
             if let Some(at) = res.interact_pointer_pos() {
                 let point = unmini(area, at);
-                if (res.secondary_clicked() || res.clicked() && self.mode.is_some()) && !replay {
-                    self.execute(v, None, point, false, out)
+                if res.secondary_clicked() && self.mode == Some(Op::Formation) {
+                    self.mode = None;
+                    self.dragging = None;
+                } else if (res.secondary_clicked() || res.clicked() && self.mode.is_some()) && !replay {
+                    self.execute(v, None, point, ui.input(|i| i.modifiers.shift), out)
                 } else if res.dragged_by(egui::PointerButton::Primary) || res.clicked() {
                     self.cam.jump(point);
                 }
@@ -349,16 +510,24 @@ impl Battle {
                 };
                 meter(1, "guard", "Корпус", u.body.hp, u.body.max_hp, c.good);
                 meter(2, "cell", "Заряд", u.energy, u.max_energy, c.accent);
-                if u.body.weapon.is_some() {
+                if let Some(weapon) = u.body.weapon {
                     value(
                         p,
                         row(r, s, 3),
                         s,
                         "ammo",
                         "Снаряды",
-                        &format!("{} + {}", u.rounds(), u.reserve()),
+                        &ammunition(u),
                         if u.rounds() == 0 { c.amber } else { c.text },
                     );
+                    if enabled {
+                        ui.interact(
+                            row(r, s, 3),
+                            egui::Id::unique(("magazine-info", id)),
+                            Sense::hover(),
+                        )
+                        .on_hover_ui(|ui| ammunition_hint(ui, u, weapon));
+                    }
                 } else {
                     let g = u.cargo.iter().map(|i| i.grams).sum::<i64>()
                         + 10 * (u.systems.metal + u.systems.electronics);
@@ -371,6 +540,8 @@ impl Battle {
                 }
                 let state = if !u.linked {
                     "Нет связи"
+                } else if u.held && !u.auto_fire && u.queue.is_empty() {
+                    "Остановлен"
                 } else if u.held {
                     "Удержание"
                 } else if u.idle() {
@@ -418,8 +589,18 @@ impl Battle {
                     if !list.intersects(rect) {
                         continue;
                     }
-                    if enabled && pp.hit(ui, ("unit-row", u.body.id), rect, true).clicked() {
+                    let hit = pp.hit(ui, ("unit-row", u.body.id), rect, enabled);
+                    if enabled && hit.clicked() {
                         go = Some(Focus::Unit(u.body.id))
+                    }
+                    if enabled {
+                        if hit.hovered() {
+                            pp.p.rect_filled(rect, 4. * s, c.focused);
+                        }
+                        hit.on_hover_ui(|ui| {
+                            ui.label(&u.name);
+                            ui.label("Щелчок — выбрать и показать\nShift + щелчок — убрать из выделения");
+                        });
                     }
                     pp.icon(icon(u), rect.left_center() + vec2(7. * s, 0.), 14. * s, c.accent);
                     pp.left(
@@ -438,7 +619,7 @@ impl Battle {
                     pp.right(
                         rect,
                         if u.body.weapon.is_some() {
-                            format!("{} + {}", u.rounds(), u.reserve())
+                            ammunition(u)
                         } else {
                             format!("{} шт.", u.cargo.len())
                         },
@@ -447,7 +628,11 @@ impl Battle {
                     );
                 }
                 if let Some(f) = go {
-                    self.jump(v, f, true)
+                    if ui.input(|events| events.modifiers.shift) {
+                        self.choose(Some(f), true)
+                    } else {
+                        self.jump(v, f, true)
+                    }
                 }
             }
             Some(Focus::Center) => {
@@ -603,6 +788,10 @@ impl Battle {
         replay: bool,
         out: &mut Vec<Action>,
     ) {
+        if self.selection.len() > 1 {
+            self.squad(ui, p, r, s, v, enabled);
+            return;
+        }
         let c = p.c;
         let h = row(r, s, 0);
         let Some(u) = self.lead(v) else {
@@ -668,8 +857,53 @@ impl Battle {
             }
             return;
         }
-        let title = if u.guard > 0 {
+        if !replay
+            && self.selection.len() == 1
+            && (u.idle() || u.held && u.queue.is_empty())
+            && let Some(lane) = (0..v.lines.len()).find(|&n| Self::blocker(v, n) == Some(u.body.id))
+        {
+            p.left(h, format!("Ворота {} заняты", lane + 1), bold(13.9 * s), c.red);
+            p.left(row(r, s, 1), "Машина на выезде", font(12.1 * s), c.text);
+            p.left(row(r, s, 2), "Линия ждёт проезда", font(12.1 * s), c.soft);
+            let d =
+                Rect::from_center_size(row(r, s, 4).center() - vec2(0., 6. * s), vec2(r.width(), 27. * s));
+            if p.button(
+                ui,
+                ("move-clear", lane),
+                d,
+                "move",
+                "Отвести машину",
+                if enabled && u.online() {
+                    Kind::Primary
+                } else {
+                    Kind::Disabled
+                },
+            ) {
+                let aim = v.shop.lanes[lane]
+                    .exit
+                    .offset(-v.shop.sx * 7600, -v.shop.sy * 20100);
+                let mut cmd = Order::new(Move).one(u.body.id).at(aim);
+                let to =
+                    arrival::destinations(v, w22_companion::formation::visible_rocks(v, &self.cam.map), &cmd)
+                        .and_then(|mut pairs| pairs.pop())
+                        .map(|(_, to)| to)
+                        .filter(|&to| !v.shop.apron().contains(to, u.body.radius));
+                if let Some(to) = to {
+                    self.target = Some((to, Instant::now(), Move));
+                    cmd = cmd.at(to);
+                    out.push(Action::Send(cmd));
+                } else {
+                    out.push(Action::Tip("Нет свободного места. Укажите точку вручную."));
+                }
+            }
+            return;
+        }
+        let title = if self.march.in_group(u.body.id) {
+            "В строю"
+        } else if u.guard > 0 {
             "Охрана"
+        } else if u.held && !u.auto_fire && u.queue.is_empty() {
+            "Стоп"
         } else if u.held {
             "Удержание"
         } else {
@@ -696,16 +930,42 @@ impl Battle {
             c.good,
         );
         if u.queue.is_empty() {
-            let status = if !u.linked {
-                "Вне зоны связи"
+            let hint = (u.idle() && !replay).then(|| next_action(u));
+            let status = if let Some((line, _)) = hint {
+                line
             } else if u.idle() {
                 "Ждёт приказа"
-            } else if u.program.is_some() {
-                wait_name(u.blocked)
+            } else if let Some(pr) = u.program {
+                if u.blocked != Wait::None {
+                    wait_name(u.blocked)
+                } else {
+                    use w22_protocol::state::Stage::*;
+                    match pr.stage {
+                        Out => "К цели",
+                        Back => "Возвращается",
+                        Inspect => "Осмотр",
+                        Load => "Погрузка",
+                        Unload => "Разгрузка",
+                        Stock => "У склада",
+                        Repair => "Ремонт",
+                        Supply => "Снабжение",
+                        Patrol => "Патруль",
+                    }
+                }
+            } else if u.held && !u.auto_fire {
+                "Приказы сняты"
             } else {
                 "Следит за целями"
             };
-            p.left(row(r, s, 1), status, font(12.4 * s), c.soft);
+            p.left(
+                row(r, s, 1),
+                status,
+                font(12.4 * s),
+                if hint.is_some() { c.text } else { c.soft },
+            );
+            if let Some((_, line)) = hint {
+                p.left(row(r, s, 2), line, font(11.9 * s), c.soft);
+            }
             if let Some(program) = u.program
                 && let Some(pile) = v.site(program.target)
             {
@@ -884,21 +1144,33 @@ impl Battle {
             } else {
                 &j.name
             };
-            let time = if j.blocked {
-                "Занято".into()
+            let gate = j
+                .blocked
+                .then(|| {
+                    v.lines
+                        .iter()
+                        .position(|l| l.job.as_ref().is_some_and(|job| job.id == j.id))
+                })
+                .flatten();
+            let time = if let Some(lane) = gate {
+                format!("Ворота {}  ›", lane + 1)
             } else {
                 format!("{} с", (j.remaining + HZ - 1) / HZ)
             };
-            p.right(h, time, font(11.6 * s), ink);
-            let text = cut(h, 0., h.width() - 53. * s);
+            let width = p.right(h, time, font(11.6 * s), ink).width();
+            let text = cut(h, 0., (h.width() - width - 8. * s).max(0.));
             p.clip(text).left(text, name, bold(11.9 * s), c.text);
             p.bar(
                 box_at(d.left(), d.top() + 24. * s, d.width(), 4.4 * s),
                 1. - j.remaining as f32 / j.total.max(1) as f32,
                 ink,
             );
-            if enabled && !replay && p.hit(ui, ("line", j.id), d, true).clicked() {
-                out.push(Action::Open(Page::Workshop))
+            if enabled && (!replay || gate.is_some()) && p.hit(ui, ("line", j.id), d, true).clicked() {
+                if let Some(lane) = gate {
+                    self.locate_gate(v, lane)
+                } else {
+                    out.push(Action::Open(Page::Workshop))
+                }
             }
         }
     }
@@ -956,7 +1228,18 @@ impl Battle {
             if !row.intersects(area) {
                 continue;
             }
-            let focus = if v.unit(e.object).is_some() {
+            let gate = (e.code == "GATE")
+                .then(|| usize::try_from(e.object).ok()?.checked_sub(1))
+                .flatten()
+                .filter(|&n| n < v.shop.lanes.len());
+            let focus = if gate.is_some() {
+                Some(Focus::Workshop)
+            } else if matches!(
+                e.code.as_str(),
+                "GATE" | "ELIMINATED" | "QUEUED" | "CANCELLED" | "COMPLETE" | "UPGRADED"
+            ) {
+                None
+            } else if v.unit(e.object).is_some() {
                 Some(Focus::Unit(e.object))
             } else if v.site(e.object).is_some() {
                 Some(Focus::Pile(e.object))
@@ -971,7 +1254,7 @@ impl Battle {
             if react.hovered() {
                 label.p.rect_filled(row, 2. * s, c.focused);
             }
-            let ink = if matches!(e.code.as_str(), "LOST" | "UNDER_ATTACK" | "REJECTED") {
+            let ink = if matches!(e.code.as_str(), "LOST" | "UNDER_ATTACK" | "REJECTED" | "GATE") {
                 c.red
             } else if matches!(e.code.as_str(), "DELIVERED" | "BUILT" | "KILL") {
                 c.good
@@ -989,7 +1272,12 @@ impl Battle {
                 && react.clicked()
                 && let Some(where_) = focus
             {
-                self.jump(v, where_, true)
+                if let Some(lane) = gate {
+                    self.locate_gate(v, lane)
+                } else {
+                    self.jump(v, where_, true)
+                }
+                self.expand = false;
             }
         }
     }
@@ -1009,8 +1297,9 @@ impl Battle {
         rate: u8,
         out: &mut Vec<Action>,
     ) {
-        self.banner(ui, p, f, v, room, assist, enabled, replay, out);
-        self.groups_panel(ui, p, f, v, enabled, out);
+        self.banner(ui, p, f, v, room, assist, enabled, replay, paused, out);
+        self.groups_panel(ui, p, f, v, enabled, replay, profile);
+        self.alarm_button(ui, p, f, v, profile.key("alarm"), enabled, out);
         let s = f.s;
         let c = p.c;
         let area = f.bottom.shrink2(vec2(7., 6.) * s);
@@ -1052,5 +1341,23 @@ impl Battle {
         self.orders(
             ui, p, commands, s, v, profile, layout, enabled, replay, paused, rate, out,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn estimate_uses_chambered_ammunition_and_no_enemy_data() {
+        use Part::*;
+        assert_eq!(siege_estimate(Weapon::Light, AmmoLight, 100), Some((2, 960)));
+        assert_eq!(siege_estimate(Weapon::Medium, AmmoMedium, 100), Some((10, 192)));
+        assert_eq!(siege_estimate(Weapon::Precision, AmmoMedium, 100), Some((8, 240)));
+        assert_eq!(siege_estimate(Weapon::Precision, AmmoAp, 100), Some((20, 96)));
+        assert_eq!(siege_estimate(Weapon::Heavy, AmmoHeavy, 75), Some((30, 64)));
+        assert_eq!(siege_estimate(Weapon::Art, AmmoArt, 100), Some((160, 12)));
+        assert_eq!(siege_estimate(Weapon::Heavy, AmmoHeavy, 0), None);
+        assert_eq!(siege_estimate(Weapon::Light, AmmoAp, 100), None);
+        assert_eq!(siege_estimate(Weapon::Aa, AmmoAa, 100), None);
     }
 }

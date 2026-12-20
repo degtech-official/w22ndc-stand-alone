@@ -174,7 +174,15 @@ impl Client {
             let mut mesh = Mesh::with_texture(texture.id());
             let w = if scout { 1040. * s } else { 1050. * s };
             let h = w * texture.aspect_ratio().recip();
-            let origin = centre - vec2(w * 0.50, h * 0.46);
+            let origin = centre
+                - vec2(
+                    w * 0.50,
+                    h * if self.page == Page::Home && !self.studio_day() {
+                        0.50
+                    } else {
+                        0.46
+                    },
+                );
             for &at in std::iter::once(&centre).chain(rim.iter()) {
                 let delta = at - origin;
                 let uv = pos2((delta.x / w).clamp(0., 1.), (delta.y / h).clamp(0., 1.));
@@ -208,6 +216,9 @@ impl Client {
         }
         p.add(Shape::line(stars[208..222].to_vec(), Stroke::new(2.4 * s, RED)));
         plus(p, stars[211], 9. * s, 2.5 * s, RED);
+        if self.page == Page::Home {
+            return;
+        }
         let tank = self.page == Page::Results;
         let label = if scout {
             "Разведчик XS"
@@ -246,13 +257,128 @@ impl Client {
         );
     }
 
+    fn film_controls(&mut self, ui: &Ui, pen: &Pen, centre: Pos2, span: f32) {
+        let scale = span / 850.;
+        let tag = Rect::from_center_size(centre + vec2(235., 238.) * scale, vec2(182., 36.) * scale);
+        let full = Rect::from_center_size(tag.right_center() + vec2(26., 0.) * scale, vec2(36., 36.) * scale);
+        let large = pen
+            .hit(
+                ui,
+                "view-film",
+                Rect::from_center_size(centre, vec2(725., 414.) * scale),
+                true,
+            )
+            .on_hover_text("Смотреть во всё окно");
+        let change = pen
+            .hit(ui, "switch-film", tag, true)
+            .on_hover_text(if self.studio_day() {
+                "Показать ночной поиск"
+            } else {
+                "Показать студийную съёмку"
+            });
+        let play = pen
+            .hit(ui, "play-film", full, true)
+            .on_hover_text("Смотреть с начала");
+        pen.paint_button(tag, Kind::Normal, change.hovered());
+        pen.paint_button(full, Kind::Normal, play.hovered() || large.hovered());
+        let (icon, name) = if self.studio_day() {
+            ("sun", "Сборщик M-01")
+        } else {
+            ("moon", "Ночной поиск")
+        };
+        pen.icon(
+            icon,
+            tag.left_center() + vec2(21. * scale, 0.),
+            17. * scale,
+            pen.c.accent,
+        );
+        pen.text(
+            tag.center(),
+            Align2::CENTER_CENTER,
+            name,
+            bold(13.5 * scale),
+            pen.c.text,
+        );
+        pen.icon(
+            "chev",
+            tag.right_center() - vec2(19. * scale, 0.),
+            15. * scale,
+            pen.c.soft,
+        );
+        pen.icon("play", full.center(), 19. * scale, pen.c.accent);
+        if change.clicked() {
+            self.profile.studio_day = !self.studio_day();
+            self.night_unavailable = false;
+            self.save();
+        } else if (large.clicked() || play.clicked())
+            && let Some(r) = &mut self.reel
+        {
+            if play.clicked() || self.profile.reduced {
+                r.restart();
+            }
+            self.cinema = true;
+        }
+    }
+
+    pub(super) fn cinema(&mut self, ui: &Ui, pen: &Pen) {
+        pen.p.rect_filled(pen.bounds, 0., C::BLACK);
+        if let Some(texture) = self.reel.as_ref().and_then(|r| r.texture.as_ref()) {
+            let width = pen
+                .bounds
+                .width()
+                .min(pen.bounds.height() * texture.aspect_ratio());
+            let frame =
+                Rect::from_center_size(pen.bounds.center(), vec2(width, width / texture.aspect_ratio()));
+            pen.p.image(
+                texture.id(),
+                frame,
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                C::WHITE,
+            );
+        }
+        let close = ui.input(|i| {
+            i.key_pressed(Key::Escape) || i.pointer.primary_clicked() || i.pointer.secondary_clicked()
+        });
+        if close {
+            self.cinema = false;
+        } else {
+            let now = Instant::now();
+            if ui.input(|i| i.pointer.delta().length_sq() > 0.0) {
+                self.film_hint = Some(now)
+            }
+            if self.film_hint.is_none() {
+                self.film_hint = Some(now)
+            }
+            if self.film_hint.is_some_and(|t| t.elapsed().as_millis() < 1850) {
+                let r = Rect::from_center_size(
+                    pen.bounds.right_top() + vec2(-100., 42.) * pen.s,
+                    vec2(154., 33.) * pen.s,
+                );
+                pen.p.rect_filled(r, 17. * pen.s, C::from_black_alpha(167));
+                pen.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    "Esc    К меню",
+                    bold(13.5 * pen.s),
+                    C::WHITE,
+                );
+            } else {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            }
+        }
+        self.last = Instant::now();
+    }
+
     pub(super) fn home(&mut self, ui: &mut Ui, pen: &Pen) {
         let (c, r) = (pen.c, pen.bounds);
         let (w, h) = (r.width(), r.height());
         let s = pen.s;
         let x = w * 0.107;
         let y = h * 0.48 - 190. * s;
-        self.film(pen, pos2(w * 0.638, h * 0.50), (w * 0.565).min(h * 1.012), false);
+        let centre = pos2(w * 0.638, h * 0.5);
+        let span = (w * 0.565).min(h * 1.012);
+        self.film(pen, centre, span, false);
+        self.film_controls(ui, pen, centre, span);
         pen.text(
             pos2(x + 2. * s, y),
             Align2::LEFT_CENTER,

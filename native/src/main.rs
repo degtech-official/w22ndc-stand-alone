@@ -24,11 +24,9 @@ fn run() -> Result<()> {
         }
         Some("--check" | "--check-verified") => {
             let assets = bridge::assets()?;
-            for key in ["hero", "orbit", "result"] {
-                anyhow::ensure!(
-                    assets.join("menu").join(format!("{key}.mjpeg")).is_file(),
-                    "Studio"
-                )
+            for key in [film::NIGHT, "hero", "orbit", "result"] {
+                let count = film::inspect(&assets, key)?;
+                println!("Studio {key} {count}");
             }
             let mut runtime = bridge::Bridge::spawn()?;
             let start = std::time::Instant::now();

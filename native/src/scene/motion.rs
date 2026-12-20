@@ -51,6 +51,7 @@ pub struct Pose {
     pub stroke: f32,
     pub armed: bool,
     pub building: Option<f32>,
+    pub(super) grips: [Option<super::salvage::Grip>; 2],
 }
 
 pub fn bar(g: &mut Gpu, a: Vec3, b: Vec3, width: f32, color: Vec3, alpha: f32, emit: bool) {
@@ -354,8 +355,17 @@ pub fn unit(
                 g.articulate(&asset, matrix, tint, flags, |n| n.local);
             }
         } else if k == "manipulator" {
+            let moving = pose
+                .grips
+                .get(arm)
+                .copied()
+                .flatten()
+                .map(|grip| grip.draw(g, book, p, matrix, lod, ppm, rig.hold));
             g.articulate(&asset, matrix, tint, NORMAL, |n| {
-                n.local * elbow(&n.name, arm, pose)
+                n.local
+                    * moving
+                        .as_ref()
+                        .map_or_else(|| elbow(&n.name, arm, pose), |hand| hand.joint(&n.name))
             });
             arm += 1;
         } else if k == "jet" {
@@ -409,70 +419,6 @@ pub fn unit(
     muzzle
 }
 
-#[derive(Default)]
-pub struct Hall {
-    pub hoist: f32,
-    pub transfer: f32,
-    pub roof: f32,
-}
-impl Hall {
-    pub fn draw(
-        &mut self,
-        g: &mut Gpu,
-        world: Mat4,
-        tint: Vec3,
-        lod: u8,
-        active: &[bool],
-        time: f32,
-        dt: f32,
-        opened: bool,
-    ) {
-        let n = active.len().clamp(1, 5);
-        let id = if n == 1 {
-            "workshop".into()
-        } else {
-            format!("workshop-{n}")
-        };
-        let cycle = time * 0.225;
-        let f = cycle.fract();
-        let mut busy = [0f32; 5];
-        let mut count = 0;
-        for (i, &on) in active.iter().take(5).enumerate() {
-            if on {
-                busy[count] = 6.4 * i as f32 - 3.2 * (n - 1) as f32;
-                count += 1;
-            }
-        }
-        let z = busy[cycle as usize % count.max(1)];
-        self.hoist += (z - self.hoist) * (1. - (-dt * 3.1).exp());
-        self.transfer += (z - self.transfer) * (1. - (-dt * 1.75).exp());
-        self.roof += (opened as u8 as f32 - self.roof) * (1. - (-dt * 10.).exp());
-        let push = if count == 0 {
-            0.
-        } else {
-            (0.5 - 0.5 * (TAU * f).cos()) * 7.75
-        };
-        g.articulate(&Key::model(&id, lod), world, tint, NORMAL, |node| {
-            let shift = match node.name.as_str() {
-                "Gantry" => Vec3::X * (-4.65 + push),
-                "Hoist" => Vec3::new(
-                    0.,
-                    if count == 0 {
-                        0.
-                    } else {
-                        -0.57 * (TAU * f).cos().powi(8)
-                    },
-                    self.hoist,
-                ),
-                "Transfer" => Vec3::Z * self.transfer,
-                "Roof" if self.roof > 0.95 => return Mat4::ZERO,
-                "Roof" => Vec3::Y * (self.roof * 1.58),
-                _ => Vec3::ZERO,
-            };
-            Mat4::from_translation(shift) * node.local
-        });
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +459,7 @@ mod gpu_sanity {
     use wgpu::{BufferDescriptor, BufferUsages};
     #[test]
     fn vertex_stream_matches_cpu_for_negative_travel_and_detailed_grips() {
+        let _lock = crate::scene::GRAPHICS_TEST.lock().unwrap();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -589,6 +536,8 @@ mod gpu_sanity {
             }
             assert_eq!(sample.flags, Vec4::new(6., 1., 0., 0.));
         }
+        drop(bytes);
+        read.unmap();
         eprintln!(
             "{:?} links={} max error={largest}",
             adapter.get_info().backend,

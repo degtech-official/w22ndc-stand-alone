@@ -1,13 +1,17 @@
 mod assistant;
 mod battle;
 mod editor;
+#[cfg(all(test, debug_assertions))]
+mod journey;
 mod lobby;
+mod match_link;
 mod menu;
 mod messages;
 mod sessions;
 mod settings;
 pub mod skin;
 mod sounds;
+mod stock;
 mod updates;
 mod widgets;
 use crate::adaptive::Adaptive;
@@ -52,6 +56,7 @@ enum Page {
     Battle,
     Workshop,
     Pause,
+    MatchNetwork,
     Results,
 }
 
@@ -103,6 +108,9 @@ pub struct Client {
     page: Page,
     history: Vec<Page>,
     reel: Option<Reel>,
+    night_unavailable: bool,
+    cinema: bool,
+    film_hint: Option<Instant>,
     connect: Connect,
     library: Vec<ReplayInfo>,
     room: Option<Room>,
@@ -115,7 +123,7 @@ pub struct Client {
     last: Instant,
     age: Instant,
     toast: Option<(String, Instant, bool)>,
-    alert: Option<(String, Option<usize>)>,
+    link: match_link::Link,
     serial: u64,
     testing: String,
 }
@@ -165,6 +173,9 @@ impl Client {
             page: Page::Home,
             history: vec![],
             reel: None,
+            night_unavailable: false,
+            cinema: false,
+            film_hint: None,
             library: vec![],
             room: None,
             view: None,
@@ -176,7 +187,7 @@ impl Client {
             last: now,
             age: now,
             toast: None,
-            alert: None,
+            link: Default::default(),
             serial: 0,
             testing,
         };
@@ -213,6 +224,9 @@ impl Client {
         if self.page == Page::Updates {
             self.updates.leave()
         }
+        if self.page == Page::Results && std::mem::take(&mut self.sessions.show_report) {
+            return;
+        }
         if matches!(self.page, Page::Lobby | Page::Results) {
             self.sessions.open_library = self.is_replay();
             self.request(Request::Leave);
@@ -248,7 +262,7 @@ impl Client {
                 self.preparing = None;
                 self.view = None;
                 self.previous = None;
-                self.alert = None;
+                self.link = Default::default();
                 self.paused = false;
                 self.waiting.clear();
                 self.rate = 1;
@@ -273,13 +287,14 @@ impl Client {
                     self.connect.seats = room.capacity
                 }
                 if new {
+                    self.toast = None;
                     self.battle = None;
                     self.view = None;
                     self.previous = None;
                     self.paused = false;
                     self.rate = 1;
                     self.waiting.clear();
-                    self.alert = None;
+                    self.link = Default::default();
                     self.sessions = Default::default();
                     if self.scene.is_none() && self.preparing.is_none() {
                         self.preparing =
@@ -293,12 +308,17 @@ impl Client {
             Response::Frame { view } => {
                 self.listen(&view);
                 if let Some(battle) = &mut self.battle {
-                    for order in battle.release(&view) {
+                    for order in battle.release(&view, self.view.as_deref()) {
                         self.local_input(order)
                     }
                 }
                 if view.finished.is_some() {
+                    self.waiting.clear();
+                    self.link.waiting(false, Instant::now());
                     if self.page != Page::Results {
+                        if self.toast.as_ref().is_some_and(|(_, _, error)| !*error) {
+                            self.toast = None;
+                        }
                         self.ai.leave(&self.profile)
                     }
                     self.goto(Page::Results)
@@ -315,24 +335,19 @@ impl Client {
             } => {
                 self.paused = paused;
                 self.rate = rate;
-                self.waiting = waiting
+                self.waiting = waiting;
+                if self.link.waiting(!self.waiting.is_empty(), Instant::now()) {
+                    self.report("Матч продолжается", false);
+                }
             }
             Response::Alert { code, side } => {
                 self.connect.busy = false;
-                if matches!(
-                    code.as_str(),
-                    "CONFLICT"
-                        | "DRIFT"
-                        | "COMBAT_DRIFT"
-                        | "STOCK_DRIFT"
-                        | "FOG_DRIFT"
-                        | "DRIVE_DRIFT"
-                        | "INVALID_PACKET"
-                        | "SEED_DRIFT"
-                        | "HISTORY"
-                ) {
-                    self.alert = Some((code, side))
-                } else {
+                let online = self
+                    .room
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.mode, Mode::Host | Mode::Join));
+                let observed = self.view.as_ref().map_or(0, |v| v.tick);
+                if !online || !self.link.receive(&code, side, observed) {
                     self.report(messages::why(&code), true)
                 }
             }
@@ -358,7 +373,7 @@ impl Client {
         self.report("Нет связи с ядром игры", true);
         false
     }
-    fn order(&mut self, mut order: Order) {
+    fn order(&mut self, order: Order) {
         if self.is_replay() {
             return;
         }
@@ -366,17 +381,22 @@ impl Client {
         if order.op.unit()
             && let (Some(b), Some(v)) = (&mut self.battle, &self.view)
         {
-            match b.hold(v, &mut order) {
-                0 => {}
-                usize::MAX => self.report("Нет связи. Очередь ожидания заполнена", true),
-                n => self.report(&format!("Ждём связи  ·  машин {n}"), false),
+            match b.schedule(v, order) {
+                Err(message) => self.report(message, true),
+                Ok((commands, lost)) => {
+                    if lost != 0 {
+                        self.report(&format!("Ждём связи  ·  машин {lost}"), false);
+                    }
+                    self.audio.cue(Cue::Order);
+                    for command in commands {
+                        self.local_input(command);
+                    }
+                }
             }
-            if order.units.is_empty() {
-                return;
-            }
+        } else {
+            self.audio.cue(Cue::Order);
+            self.local_input(order);
         }
-        self.audio.cue(Cue::Order);
-        self.local_input(order);
     }
     fn is_replay(&self) -> bool {
         self.room.as_ref().is_some_and(|r| r.mode == Mode::Replay)
@@ -402,6 +422,17 @@ impl Client {
                 self.report("Не удалось сохранить выбор версии", true)
             }
         }
+    }
+    fn studio_day(&self) -> bool {
+        self.profile.studio_day || self.night_unavailable
+    }
+    pub fn minimized(&mut self) {
+        self.pause_sampling();
+        if let Some(reel) = self.reel.as_mut() {
+            reel.suspend();
+        }
+        self.audio.suspend();
+        self.background();
     }
     pub fn background(&mut self) {
         if self.updates.poll() && self.room.is_none() && self.view.is_none() {
@@ -437,10 +468,17 @@ impl Client {
             && self.testing.is_empty()
             && self.age.elapsed().as_millis() > delay
             && (!drawn || self.scene.as_ref().is_none_or(|s| !s.busy()))
-            && self.reel.as_ref().is_none_or(|r| r.texture.is_some())
+            && self
+                .reel
+                .as_ref()
+                .is_none_or(|r| r.texture.is_some() || r.error.is_some())
     }
     pub fn frame_time(&mut self, cpu: Duration, interval: Duration) {
         if self.page != Page::Battle {
+            #[cfg(debug_assertions)]
+            if self.reel.is_some() && std::env::var_os("W22_TEST_TIMING").is_some() {
+                eprintln!("menu {} {}", cpu.as_micros(), interval.as_micros());
+            }
             self.adaptive.pause_sampling();
             return;
         }
@@ -466,7 +504,7 @@ impl Client {
     pub fn fps(&self) -> u16 {
         if self.view.is_some() || self.page == Page::Presets {
             crate::adaptive::display_limit(self.profile.fps, self.display_millihertz)
-        } else if self.reel.is_some() && !self.profile.reduced {
+        } else if self.reel.is_some() && (self.cinema || !self.profile.reduced) {
             48
         } else {
             30
@@ -490,7 +528,11 @@ impl Client {
             .min(pen.bounds.height() / 695.);
         self.check_test();
         self.ai.apply_skin(&mut pen);
+        if self.page != Page::Home || self.ai.alert || self.ai.review {
+            self.cinema = false;
+        }
         if self.ai.alert {
+            self.audio.film(None);
             self.wall(&pen);
             self.control_warning(ui, &pen);
             return;
@@ -499,7 +541,7 @@ impl Client {
             self.ai.review = false;
             return;
         }
-        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        if !self.cinema && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(Key::Escape)) {
             match self.page {
                 Page::Battle => {
                     if let Some(b) = &mut self.battle
@@ -518,17 +560,45 @@ impl Client {
             }
         }
         let wanted = match self.page {
-            Page::Home => Some("hero"),
-            Page::Results => Some("result"),
+            #[cfg(debug_assertions)]
+            Page::Home if self.testing.starts_with("bay-") => None,
+            Page::Home if self.studio_day() => Some("hero"),
+            Page::Home => Some(crate::film::NIGHT),
+            Page::Results if !self.sessions.show_report => Some("result"),
             Page::Connect | Page::Create => Some("orbit"),
             _ => None,
         };
         if self.reel.as_ref().map(|r| r.name) != wanted {
             self.reel = wanted.and_then(|key| Reel::open(&self.assets, key).ok());
         }
+        let still = self.profile.reduced && !self.cinema;
         if let Some(r) = &mut self.reel {
-            r.poll(ui.ctx(), self.profile.reduced)
+            let scale = if self.cinema { 1. } else { 0.705 };
+            let target =
+                pen.bounds.width().min(pen.bounds.height() * 16. / 9.) * ui.ctx().pixels_per_point() * scale;
+            r.poll(
+                ui.ctx(),
+                still,
+                target <= if r.name == crate::film::NIGHT { 960. } else { 864. },
+            );
+            if r.name == crate::film::NIGHT && r.error.is_some() {
+                self.night_unavailable = true;
+                self.cinema = false;
+                self.report("Ночной ролик недоступен. Проверьте файлы игры.", true);
+            }
         }
+        let clock = self
+            .reel
+            .as_ref()
+            .filter(|r| r.name == crate::film::NIGHT && !still && !self.ai.review && r.error.is_none())
+            .and_then(Reel::epoch)
+            .map(|t| (t, self.cinema));
+        self.audio.film(clock);
+        if self.cinema {
+            self.cinema(ui, &pen);
+            return;
+        }
+        self.film_hint = None;
         if self.ai.review && self.ai.state.offer.is_some() {
             self.wall(&pen);
             self.review_plan(ui, &pen);
@@ -545,6 +615,7 @@ impl Client {
             Page::Connect | Page::Create => self.connect_page(ui, &pen),
             Page::Lobby => self.lobby(ui, &pen),
             Page::Profile => self.player_name(ui, &pen),
+            Page::MatchNetwork => self.link_page(ui, &pen),
             Page::Pause => self.pause_page(ui, &pen),
             Page::Results => self.results_page(ui, &pen),
             Page::Replays => self.records(ui, &pen),
@@ -552,7 +623,18 @@ impl Client {
             page if page.preferences() => self.settings_page(ui, &pen),
             _ => {}
         }
-        if let Some((s, due, bad)) = &self.toast
+        let (large, open) = if self.page == Page::Battle
+            && let Some(room) = &self.room
+        {
+            self.link.banner(ui, &pen, room, &self.waiting)
+        } else {
+            (false, false)
+        };
+        if open {
+            self.push(Page::MatchNetwork);
+        }
+        if !large
+            && let Some((s, due, bad)) = &self.toast
             && Instant::now() < *due
         {
             let c = if *bad { pen.c.red } else { pen.c.good };
@@ -583,7 +665,26 @@ impl Client {
             }
             let path = std::env::var_os("W22_TEST_CAPTURE").expect("output path");
             let path = std::path::Path::new(&path).with_file_name(format!("bay-{name}.json"));
-            let v: Box<View> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let frames = std::fs::read(path).unwrap();
+            let trace = name.starts_with("collect-");
+            let v: Box<View> = if trace {
+                let mut views: Vec<Box<View>> = serde_json::from_slice(&frames).unwrap();
+                let last = views.pop().unwrap();
+                let temp = self.scene.get_or_insert_with(|| {
+                    crate::scene::Renderer::acquire(
+                        &mut self.preparing,
+                        &self.graphics,
+                        &self.assets,
+                        Quality::level(2),
+                    )
+                });
+                for prior in views {
+                    temp.prime_view(&prior);
+                }
+                last
+            } else {
+                serde_json::from_slice(&frames).unwrap()
+            };
             let mut field = battle::Battle::new(&v);
             self.profile.auto_quality = std::env::var_os("W22_TEST_AUTO").is_some();
             self.profile.quality = Quality::level(
@@ -598,7 +699,27 @@ impl Client {
                 .set(v.home.at.offset(v.home.sx * 17300, -v.home.sy * 2500), 36900.);
             field.selection.clear();
             field.focus = Some(battle::Focus::Workshop);
-            field.inspect = name.ends_with("built") || name.ends_with("half");
+            field.inspect = name.ends_with("built") || name.ends_with("half") || name.ends_with("working");
+            if trace {
+                let unit = &v.units[0];
+                let p = unit.body.at;
+                let tip = unit
+                    .program
+                    .as_ref()
+                    .and_then(|b| v.piles.iter().find(|t| t.id == b.target))
+                    .map_or(p, |pile| pile.at);
+                let (aim, span) = if let Some(hitch) = unit.body.trailer {
+                    (hitch.at, 12000.)
+                } else if p.dist(tip) > 8500 || unit.cargo.len() > 1 {
+                    (p, 8500.)
+                } else {
+                    (tip, 10500.)
+                };
+                let center = p.offset((aim.x - p.x) / 2, (aim.y - p.y) / 2);
+                field.cam.set(center, span);
+                field.focus = None;
+                field.selection = vec![unit.body.id];
+            }
             self.battle = Some(field);
             self.view = Some(v);
             self.goto(Page::Battle);
@@ -795,6 +916,12 @@ impl Client {
             self.page = Page::Presets;
             self.testing.clear();
             return;
+        }
+        match self.testing.as_str() {
+            "cinema" => self.cinema = true,
+            "still" => self.profile.reduced = true,
+            "studio" => self.profile.studio_day = true,
+            _ => {}
         }
         let page = match self.testing.as_str() {
             "assistant" => Page::Assistant,

@@ -1,18 +1,35 @@
 pub mod camera;
+mod depot;
 mod effects;
 mod field;
 pub mod frame;
+mod freight;
 mod gpu;
+#[cfg(all(test, debug_assertions))]
+pub(crate) use gpu::read_rgba;
 mod layout;
 mod material;
 mod mesh;
 mod motion;
 mod pipeline;
+#[cfg(test)]
+mod regression;
+
+// The application uses one graphics device. Keep device creation and
+// teardown separate in headless tests, even with multiple test threads.
+#[cfg(test)]
+pub(crate) static GRAPHICS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+mod salvage;
 mod terrain;
 mod textures;
+#[cfg(all(test, debug_assertions))]
+pub(crate) use textures::DEPTH;
 mod timing;
 mod tracks;
+mod trolley;
+mod workshop;
 pub use field::Display;
+pub(crate) use salvage::has_load;
 
 use crate::profile::Quality;
 use egui::TextureId;
@@ -37,8 +54,9 @@ pub type Warmup = std::thread::JoinHandle<Renderer>;
 pub struct Renderer {
     gpu: gpu::Gpu,
     rigs: Rigs,
-    halls: [motion::Hall; 4],
+    halls: [workshop::Hall; 4],
     payloads: effects::Payloads,
+    salvage: salvage::Salvage,
 }
 fn camera(center: Vec3, direction: Vec3, up: Vec3, span: f32, aspect: f32, depth: f32) -> Mat4 {
     let y = span * 0.5;
@@ -85,10 +103,18 @@ impl Renderer {
             rigs,
             halls: Default::default(),
             payloads: Default::default(),
+            salvage: Default::default(),
         }
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn prime_view(&mut self, v: &w22_protocol::state::View) {
+        self.salvage.sync(v);
     }
     pub fn busy(&self) -> bool {
         self.gpu.busy()
+    }
+    pub fn preparing_preview(&self) -> bool {
+        self.gpu.incomplete
     }
     pub fn take_gpu_time(&mut self) -> Option<f32> {
         self.gpu.time()

@@ -144,7 +144,13 @@ impl Battle {
         self.selection.first().and_then(|&id| v.unit(id))
     }
     pub(super) fn units<'a>(&'a self, v: &'a View) -> impl Iterator<Item = &'a Unit> + 'a {
-        self.selection.iter().filter_map(|&id| v.unit(id))
+        self.selection.iter().enumerate().filter_map(move |(n, &id)| {
+            self.selected_rows
+                .get(n)
+                .and_then(|&i| v.units.get(i))
+                .filter(|u| u.body.id == id)
+                .or_else(|| v.unit(id))
+        })
     }
     pub(super) fn eligible(&self, v: &View, op: Op) -> Vec<Id> {
         self.units(v)
@@ -165,6 +171,9 @@ impl Battle {
     pub(super) fn context(&self, v: &View, hover: Option<Focus>) -> Op {
         if let Some(op) = self.mode {
             return op;
+        }
+        if self.selection.is_empty() && matches!(self.focus, Some(Focus::Center | Focus::Workshop)) {
+            return Op::Rally;
         }
         match hover {
             Some(Focus::Pile(_)) if self.any(v, Op::Collect) => Op::Collect,
@@ -187,7 +196,7 @@ impl Battle {
             _ => Op::Move,
         }
     }
-    fn observed(&self, v: &View, id: Id) -> bool {
+    pub(super) fn observed(&self, v: &View, id: Id) -> bool {
         v.contact(id).is_some_and(|c| c.visible)
             || v.radar
                 .iter()
@@ -218,9 +227,16 @@ impl Battle {
     pub(super) fn arm(&mut self, v: &View, op: Op, out: &mut Vec<Action>) {
         self.special = Mode::Normal;
         self.custom = None;
+        self.dragging = None;
+        self.march.quick = false;
+        if op == Op::Formation && !(2..=32).contains(&self.selection.len()) {
+            out.push(Action::Tip("Для строя выберите от 2 до 32 машин"));
+            return;
+        }
         if op == Op::Filter {
-            self.filters = self.lead(v).map(|u| u.filter.clone());
-            self.mode = None;
+            if !self.open_filter(v, None) {
+                out.push(Action::Tip("Выберите сборщик"))
+            }
             return;
         }
         let group = self.eligible(v, op);
@@ -233,18 +249,26 @@ impl Battle {
             self.open_sheet(v, Some(op), 0, out);
             return;
         }
-        if op == Op::Reload && group.len() == 1 {
-            let u = v.unit(group[0]).unwrap();
-            let item = equipment::best_magazine(v, u);
-            if let Some(item) = item {
-                out.push(Action::Send(Order {
-                    item,
-                    ..Order::new(op).group(group)
-                }))
+        if op == Op::Reload {
+            let orders = equipment::reload_orders(v, &group, &self.pending.entries);
+            if orders.is_empty() {
+                let busy = self
+                    .units(v)
+                    .filter(|u| u.body.weapon.is_some())
+                    .all(|u| u.has(TaskKind::Reload));
+                out.push(Action::Tip(if busy {
+                    "Магазин уже меняется"
+                } else {
+                    "Нет подходящей замены. Проверьте запас в кузове и на складе."
+                }));
             } else {
-                out.push(Action::Tip(
-                    "Нет подходящего магазина. Проверьте груз или вернитесь к цеху.",
-                ))
+                let partial = orders.len() < group.len();
+                out.extend(orders.into_iter().map(Action::Send));
+                if partial {
+                    out.push(Action::Tip(
+                        "Смена магазина назначена только машинам с доступной заменой.",
+                    ));
+                }
             }
             self.mode = None;
             return;
@@ -269,6 +293,17 @@ impl Battle {
         append: bool,
         out: &mut Vec<Action>,
     ) {
+        if self.mode == Some(Op::Formation) {
+            self.commit_march(
+                v,
+                Gesture {
+                    at: point.bounded(0),
+                    ..Default::default()
+                },
+                out,
+            );
+            return;
+        }
         if self.special == Mode::Relay && self.mode == Some(Op::Move) {
             let moves = w22_orders::relay::deploy(v, &self.selection, point.bounded(0));
             let steps = w22_orders::relay::positions(v.home.at, point.bounded(0)).len();
@@ -331,6 +366,15 @@ impl Battle {
                     return;
                 }
             };
+            if op == Op::Attack {
+                order
+                    .units
+                    .retain(|&id| v.unit(id).is_some_and(|u| Self::targetable(v, u, entity)));
+                if order.units.is_empty() {
+                    out.push(Action::Tip("ПВО нужна воздушная цель на сопровождении"));
+                    return;
+                }
+            }
             at = Self::where_is(v, hover).unwrap_or(at);
             if matches!(
                 op,

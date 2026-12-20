@@ -6,6 +6,7 @@ use super::{
     lights,
     motion::{self, Pose},
     paint,
+    workshop::Bay,
 };
 use crate::profile::Quality;
 use egui::TextureId;
@@ -17,7 +18,7 @@ use w22_protocol::{
     math::{BATCH, HZ},
     orders::Op,
     state::{Body, View},
-    terrain::{TRANSFER_TICKS, Workshop},
+    terrain::{BAY_LIMIT, TRANSFER_TICKS, Workshop},
 };
 
 fn model_tier(q: Quality, size: f32) -> u8 {
@@ -92,16 +93,17 @@ fn base(g: &mut Gpu, cam: &Camera, b: Body, q: Quality, t: f32) {
 }
 
 fn unit_matrix(a: &Actor, cam: &Camera) -> Mat4 {
-    let b = a.body;
-    let yaw = a.heading;
+    chassis(a.body, a.heading, cam, a.pose.time, a.speed)
+}
+pub(super) fn chassis(b: Body, yaw: f32, cam: &Camera, time: f32, speed: f32) -> Mat4 {
     if b.riding != 0 {
         return Mat4::from_translation(cam.world(b.at, b.lift as f32)) * Mat4::from_rotation_y(-yaw);
     }
     let mut center = cam.world(b.at, b.lift as f32);
     let orientation = Mat4::from_rotation_y(-yaw);
     if b.air && b.lift > 0 {
-        center.y += 0.056 * (a.pose.time * 2.7).sin();
-        Mat4::from_translation(center) * orientation * Mat4::from_rotation_z(-0.057 * a.speed)
+        center.y += 0.056 * (time * 2.7).sin();
+        Mat4::from_translation(center) * orientation * Mat4::from_rotation_z(-0.057 * speed)
     } else {
         let d = (b.radius as f32 * 0.78).max(500.);
         let (x, z) = ((d * yaw.cos()) as i64, (d * yaw.sin()) as i64);
@@ -115,23 +117,10 @@ fn unit_matrix(a: &Actor, cam: &Camera) -> Mat4 {
     }
 }
 
-fn trailer_matrix(cam: &Camera, at: w22_protocol::math::Pos, heading: i64, length: f32) -> Mat4 {
-    let yaw = heading as f32 * PI / 18000.;
-    let dx = length * 460.;
-    let (x, z) = ((dx * yaw.cos()) as i64, (dx * yaw.sin()) as i64);
-    let front = cam.map.ground(at.offset(x, z)) as f32;
-    let back = cam.map.ground(at.offset(-x, -z)) as f32;
-    let mut p = cam.world(at, 18.);
-    p.y = p.y.max((front + back) * 0.0005 + 0.018);
-    Mat4::from_translation(p)
-        * Mat4::from_rotation_y(-yaw)
-        * Mat4::from_rotation_z((front - back).atan2(dx * 2.))
-}
-
 pub struct Display<'a> {
     pub camera: &'a Camera,
     pub state: &'a View,
-    pub frame: &'a Sample,
+    pub frame: &'a Sample<'a>,
     pub quality: Quality,
     pub dt: f32,
     pub reduced: bool,
@@ -158,6 +147,7 @@ impl Renderer {
         g.draw(&Key::Terrain, Mat4::IDENTITY, Vec3::ONE, 1., 1.);
         let mut sources = BTreeMap::new();
         self.payloads.sync(v);
+        self.salvage.sync(v);
         if !cam.icons {
             for b in w22_companion::formation::visible_rocks(v, &cam.map) {
                 if !cam.contains(b.at, 19000) {
@@ -194,7 +184,10 @@ impl Renderer {
                 let name = ["pile-1", "pile-2", "pile-3"][p.id.rem_euclid(3) as usize];
                 let key = Key::model(name, model_tier(q, 4750. * cam.scale));
                 let at = cam.world(p.at, 0.);
-                let world = Mat4::from_translation(at) * Mat4::from_rotation_y(p.id as f32 * 1.196);
+                let height = self.salvage.height(p.id, frame.tick);
+                let world = Mat4::from_translation(at)
+                    * Mat4::from_rotation_y(p.id as f32 * 1.196)
+                    * Mat4::from_scale(Vec3::new(1., height, 1.));
                 g.draw(&key, world, Vec3::ONE, 0., 1.);
                 motion::contact(g, Mat4::from_translation(at + Vec3::Y * 0.016), 3.7, 3.54, 0.72);
             }
@@ -219,14 +212,25 @@ impl Renderer {
                     continue;
                 }
                 let own = side == v.side;
-                let mut active = vec![false; shop.lanes.len()];
+                let mut slots = [Bay::default(); BAY_LIMIT];
+                let Some(active) = slots.get_mut(..shop.lanes.len()) else {
+                    continue;
+                };
                 if own {
                     for (here, line) in active.iter_mut().zip(&v.lines) {
-                        *here = line.job.is_some()
+                        *here = Bay::own(line, v.tick, frame.tick);
                     }
-                    if shop.sx * shop.sy < 0 {
-                        active.reverse()
+                } else {
+                    for (here, lane) in active.iter_mut().zip(&shop.lanes) {
+                        let passing = frame
+                            .actors
+                            .iter()
+                            .any(|a| a.body.side == side && !a.body.air && a.body.at.dist(lane.exit) < 4300);
+                        *here = Bay::observed(passing);
                     }
+                }
+                if shop.sx * shop.sy < 0 {
+                    active.reverse()
                 }
                 let face = orientation(shop);
                 let root = Mat4::from_translation(cam.world(shop.hall.at, 100.)) * face;
@@ -239,7 +243,7 @@ impl Renderer {
                 );
                 let tier = model_tier(q, 16000. * cam.scale);
                 let hall = &mut self.halls[side];
-                hall.draw(g, root, paint(side), tier, &active, time, dt, own && opened);
+                hall.draw(g, root, paint(side), tier, active, time, dt, own && opened);
                 if own {
                     for (i, (place, line)) in shop.lanes.iter().zip(&v.lines).enumerate() {
                         let Some(job) = line.job.as_ref().filter(|j| j.op == Op::Build) else {
@@ -296,12 +300,18 @@ impl Renderer {
                 }
             }
             self.payloads.draw(g, cam, frame.tick, q.models);
+            if !reduced {
+                self.salvage
+                    .depot
+                    .draw(g, cam, v, frame.tick, q.models, &mut self.rigs);
+            }
+            let mut parts = Vec::new();
             for actor in &frame.actors {
                 let b = actor.body;
                 if !cam.contains(b.at, if b.air { 23800 } else { 7600 }) {
                     continue;
                 }
-                let Some(rig) = self.rigs.fit(&actor.parts) else {
+                let Some(rig) = self.rigs.fit(actor.parts(&mut parts)) else {
                     continue;
                 };
                 let size = rig.bounds.size();
@@ -315,6 +325,24 @@ impl Renderer {
                 let mut pose = actor.pose;
                 if reduced {
                     pose.time = 0.;
+                    pose.handling = false;
+                } else if b.side == v.side && !pose.disabled {
+                    pose.grips = self.salvage.grips(b.id, frame.tick);
+                    if pose.grips.iter().any(Option::is_some)
+                        || actor.unit().is_some_and(|u| {
+                            u.queue.iter().any(|task| {
+                                task.running
+                                    && matches!(
+                                        task.kind,
+                                        w22_protocol::state::TaskKind::Load
+                                            | w22_protocol::state::TaskKind::Inspect
+                                    )
+                            })
+                        })
+                    {
+                        pose.handling = false;
+                        pose.fold = 0.61;
+                    }
                 }
                 if let Some(muzzle) =
                     motion::unit(g, &self.rigs.book, &rig, world, paint(b.paint), tier, ppm, pose)
@@ -322,45 +350,37 @@ impl Renderer {
                     sources.insert(b.id, muzzle);
                 }
                 if b.side == v.side
-                    && let Some(u) = v.unit(b.id)
+                    && let Some(u) = actor.unit()
                 {
+                    if u.linked {
+                        super::freight::Freight {
+                            book: &self.rigs.book,
+                            cargo: &u.cargo,
+                            raw: [u.systems.metal, u.systems.electronics],
+                            color: u.body.paint,
+                            hold: rig.hold,
+                            world,
+                            grips: pose.grips,
+                            ppm,
+                            open: self.salvage.deployment(b.id, frame.tick, reduced),
+                            detailed: tier > 0 && ppm >= 30.,
+                        }
+                        .draw(g);
+                    }
                     super::effects::systems(g, world, u, frame.tick, q.effects, reduced)
                 }
-                if let Some(t) = b.trailer {
-                    let [length, _, w] = self.rigs.book.envelopes[t.kind.key()];
-                    let bed = trailer_matrix(cam, t.at, t.heading, length);
-                    let front = bed.transform_point3(Vec3::new(length * 0.49, 0.19, 0.));
-                    let hinge = world.transform_point3(Vec3::new(-size.x * 0.42, size.y * 0.39, 0.));
-                    let steel = Vec3::new(0.255, 0.245, 0.219);
-                    motion::bar(g, front, hinge, 0.065, steel, 1., false);
-                    motion::contact(g, bed, length * 0.8, w * 0.89, 0.74);
-                    for side in [-1., 1.] {
-                        let runner = bed * Mat4::from_translation(Vec3::new(0., 0.086, w * side * 0.34));
-                        g.draw(
-                            &Key::Cube,
-                            runner * Mat4::from_scale(Vec3::new(length * 0.92, 0.126, 0.13)),
-                            steel,
-                            6.,
-                            1.,
-                        );
-                        if tier > 0 {
-                            motion::bar(
-                                g,
-                                runner.transform_point3(Vec3::new(length * 0.38, 0., 0.)),
-                                hinge,
-                                0.028,
-                                steel,
-                                1.,
-                                false,
-                            );
-                        }
-                    }
-                    g.draw(
-                        &Key::model(t.kind.key(), tier),
-                        bed * Mat4::from_translation(Vec3::Y * 0.155),
-                        paint(b.paint),
-                        0.,
-                        1.,
+                if b.trailer.is_some() {
+                    self.salvage.trolleys.draw(
+                        g,
+                        cam,
+                        super::trolley::Tow {
+                            body: b,
+                            world,
+                            anchor: rig.rear_socket,
+                            tier,
+                            tick: frame.tick,
+                            reduced,
+                        },
                     );
                 }
                 if actor.speed > 0. && !b.air && q.effects > 0 && !reduced {

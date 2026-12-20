@@ -1,12 +1,20 @@
+mod alerts;
+mod arrival;
 mod commands;
 mod equipment;
 mod hud;
 mod input;
 mod labels;
+mod march;
+mod march_ui;
 mod orders;
 mod outbox;
 mod overlay;
 mod personal;
+mod ranges;
+mod sourcing;
+mod squad;
+mod stock_watch;
 use equipment::Sheet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Mode {
@@ -25,9 +33,11 @@ use commands::{on, order_name, step_name, usable, wait_name};
 use egui::Color32 as Color;
 enum Action {
     Send(Order),
+    March(Box<march::Plan>),
     CancelLocal(usize, Id),
     Local(w22_companion::controls::Action),
     Open(Page),
+    WorkshopProject,
     Tip(&'static str),
     Request(Request),
 }
@@ -53,37 +63,113 @@ pub(super) enum Focus {
     Contact(Id),
     Shop(usize),
 }
+
+fn role(u: &Unit) -> usize {
+    if u.body.weapon.is_some()
+        || u.component(Part::Contact)
+        || u.component(Part::Drop)
+        || u.component(Part::Press)
+    {
+        3
+    } else if u.component(Part::Manipulator) {
+        1
+    } else if u.body.air {
+        2
+    } else {
+        0
+    }
+}
+fn ready_for_orders(u: &Unit) -> bool {
+    u.linked && u.online() && u.idle()
+}
+
 pub(super) struct Battle {
     pending: outbox::Outbox,
+    march: march::March,
+    watch: stock_watch::Watch,
+    arrival: Vec<(Id, Pos)>,
     sheet: Option<Sheet>,
     special: Mode,
     pub cam: Camera,
     pub selection: Vec<Id>,
+    selected_rows: Vec<usize>,
     pub focus: Option<Focus>,
     pub last_group: Option<(usize, Instant)>,
     pub groups: [Vec<Id>; 10],
+    fixed: [bool; 10],
     pub custom: Option<usize>,
     pub mode: Option<Op>,
     pub page: usize,
     pub inspect: bool,
+    ranges: bool,
+    alarm: Option<alerts::Alarm>,
     pub target: Option<(Pos, Instant, Op)>,
     pub hover: Option<Focus>,
     pub dragging: Option<Pos2>,
     pub expand: bool,
-    pub filters: Option<Vec<Part>>,
+    filters: Option<sourcing::Picker>,
     pub mini: Option<TextureHandle>,
     pub mini_tick: i64,
+    squad_tab: squad::Tab,
     pub group_scroll: f32,
     pub industry_scroll: f32,
     pub event_scroll: f32,
     pub task_scroll: f32,
 }
 impl Battle {
-    pub(super) fn hold(&mut self, v: &View, order: &mut Order) -> usize {
-        self.pending.hold(v, order)
+    pub(super) fn schedule(&mut self, v: &View, order: Order) -> Result<(Vec<Order>, usize), &'static str> {
+        let spread = order.units.len() > 1 && matches!(order.op, Op::Move | Op::AttackMove | Op::Patrol);
+        let slots = if spread {
+            let rocks = w22_companion::formation::visible_rocks(v, &self.cam.map);
+            let Some(result) = arrival::destinations(v, rocks, &order) else {
+                self.target = None;
+                return Err("Для отряда мало места. Укажите свободный участок.");
+            };
+            result
+        } else {
+            Vec::new()
+        };
+        let replacing = self.march.active().then(|| order.clone());
+        let result = self.pending.queue(v, order, &slots)?;
+        if let Some(sent) = replacing {
+            self.march.replace(&sent)
+        }
+        self.arrival = slots;
+        Ok(result)
     }
-    pub(super) fn release(&mut self, v: &View) -> Vec<Order> {
-        self.pending.release(v)
+    pub(super) fn supersede(&mut self, order: &Order) {
+        self.march.replace(order);
+        self.pending.replace(order)
+    }
+
+    // Automatic role groups follow production. An explicit assignment from
+    // either keyboard or assistant belongs to the player for the rest of play.
+    pub(super) fn set_group(&mut self, n: usize, ids: Vec<Id>) {
+        self.groups[n] = ids;
+        self.fixed[n] = true;
+    }
+    fn roster(&mut self, v: &View) {
+        let lookup = crate::scene::frame::by_id(&v.units, |u| u.body.id);
+        for (n, ids) in self.groups.iter_mut().enumerate() {
+            if self.fixed[n] {
+                ids.retain(|&id| lookup(id).is_some());
+            } else {
+                ids.clear();
+            }
+        }
+        for u in &v.units {
+            let n = role(u);
+            if n > 0 && !self.fixed[n] {
+                self.groups[n].push(u.body.id);
+            }
+        }
+    }
+    pub(super) fn release(&mut self, v: &View, previous: Option<&View>) -> Vec<Order> {
+        self.listen_for_attacks(v, previous);
+        self.roster(v);
+        let mut orders = self.pending.release(v);
+        orders.extend(self.march.advance(v, &self.cam.map, &mut self.pending));
+        orders
     }
     pub(super) fn new(view: &View) -> Self {
         let map = Arc::new(Map::for_sides(
@@ -95,31 +181,27 @@ impl Battle {
             view.home.at.offset(view.home.sx * 5700, -view.home.sy * 2200),
         );
         cam.span = 65700.;
-        let mut groups: [Vec<Id>; 10] = Default::default();
-        for u in &view.units {
-            if u.component(Part::Manipulator) {
-                groups[1].push(u.body.id)
-            }
-            if u.body.weapon.is_some() {
-                groups[3].push(u.body.id)
-            } else if u.body.air {
-                groups[2].push(u.body.id)
-            }
-        }
         let id = view.units.first().map(|u| u.body.id);
-        Self {
+        let mut result = Self {
             pending: outbox::Outbox::default(),
+            march: march::March::default(),
+            watch: Default::default(),
+            arrival: vec![],
             sheet: None,
             special: Mode::Normal,
             cam,
             selection: id.into_iter().collect(),
+            selected_rows: Vec::new(),
             focus: id.map(Focus::Unit),
-            groups,
+            groups: Default::default(),
+            fixed: std::array::from_fn(|n| !(1..=3).contains(&n)),
             last_group: None,
             mode: None,
             custom: None,
             page: 0,
             inspect: false,
+            ranges: false,
+            alarm: None,
             target: None,
             hover: None,
             dragging: None,
@@ -127,16 +209,24 @@ impl Battle {
             filters: None,
             mini: None,
             mini_tick: -1,
+            squad_tab: Default::default(),
             group_scroll: 0.,
             industry_scroll: 0.,
             event_scroll: 0.,
             task_scroll: 0.,
-        }
+        };
+        result.roster(view);
+        result
     }
     pub(super) fn dismiss(&mut self) -> bool {
+        if self.filters.as_mut().is_some_and(|f| f.back()) {
+            return true;
+        }
         if self.sheet.take().is_some() || self.filters.take().is_some() {
             return true;
         }
+        self.dragging = None;
+        self.march.quick = false;
         self.special = Mode::Normal;
         self.custom.take().is_some() || self.mode.take().is_some() || std::mem::take(&mut self.expand)
     }
@@ -172,7 +262,25 @@ impl Battle {
         if self.mode.is_none() {
             self.special = Mode::Normal
         }
-        self.selection.retain(|&id| v.unit(id).is_some());
+        // Only row offsets are cached. Every use below checks the ID
+        // against this view, including selection changes during input.
+        let matches_rows = self.selection.len() == self.selected_rows.len()
+            && self
+                .selection
+                .iter()
+                .zip(&self.selected_rows)
+                .all(|(&id, &i)| v.units.get(i).is_some_and(|u| u.body.id == id));
+        if !matches_rows {
+            self.selected_rows.clear();
+            let lookup = crate::scene::frame::positions(&v.units, |u| u.body.id);
+            self.selection.retain(|&id| {
+                let Some(i) = lookup(id) else {
+                    return false;
+                };
+                self.selected_rows.push(i);
+                true
+            });
+        }
         if self.focus.is_some_and(|f| match f {
             Focus::Unit(id) => v.unit(id).is_none(),
             Focus::Contact(id) => v.contact(id).is_none() && !v.radar.iter().any(|r| r.unit == id),
@@ -181,6 +289,13 @@ impl Battle {
             _ => false,
         }) {
             self.focus = self.selection.first().copied().map(Focus::Unit)
+        }
+        if self.mode == Some(Op::Formation) && (self.selection.len() < 2 || v.eliminated) {
+            self.mode = None;
+            self.dragging = None;
+        }
+        if self.mode != Some(Op::Formation) {
+            self.march.quick = false
         }
         if self.selection.is_empty() {
             self.custom = None;
@@ -230,6 +345,9 @@ impl Client {
         );
         let active = self.page == Page::Battle;
         let mut actions = vec![];
+        if let Some(reason) = state.march.notice.take() {
+            actions.push(Action::Tip(reason))
+        }
         if active && state.filters.is_none() && state.sheet.is_none() {
             state.control(
                 ui,
@@ -263,7 +381,9 @@ impl Client {
             quality: q,
             dt,
             reduced: self.profile.reduced,
-            opened: state.inspect,
+            // The roof can hide the apron in the two south-facing camera views.
+            opened: state.inspect
+                || (v.shop.sy > 0 && v.lines.iter().any(|l| l.job.as_ref().is_some_and(|j| j.blocked))),
             pixels: ui.ctx().pixels_per_point(),
         });
         let p = &pen.p;
@@ -296,13 +416,41 @@ impl Client {
         );
         if active
             && !replay
+            && state.watch.open
+            && state.filters.is_none()
+            && state.sheet.is_none()
+            && let Some(project) = self
+                .editor
+                .as_ref()
+                .map(editor::Editor::project)
+                .or_else(|| self.profile.projects.first())
+        {
+            state.project_card(
+                ui,
+                pen,
+                frames,
+                v,
+                project,
+                state.mode.is_none() && state.custom.is_none(),
+                &mut actions,
+            );
+        }
+        if active
+            && !replay
             && let Some(mut sheet) = state.sheet.take()
             && sheet.show(ui, pen, v, &mut actions)
         {
             state.sheet = Some(sheet)
         }
         if active && state.filters.is_some() {
-            state.filter_dialog(ui, pen, v, &mut actions)
+            state.filter_dialog(
+                ui,
+                pen,
+                v,
+                &self.profile.projects,
+                &self.ai.state.layout.presets,
+                &mut actions,
+            )
         }
         if let Some(e) = scene.error() {
             pen.left(frames.top, e, font(12. * frames.s), pen.c.red);
@@ -313,6 +461,36 @@ impl Client {
         for action in actions {
             match action {
                 Action::Send(order) => self.order(order),
+                Action::March(plan) => {
+                    let (Some(battle), Some(v)) = (&mut self.battle, &self.view) else {
+                        continue;
+                    };
+                    if replay || v.finished.is_some() || v.eliminated {
+                        continue;
+                    }
+                    let members = Order::new(Op::Move).group(plan.route.ids.clone());
+                    let skipped = plan.skipped;
+                    match battle.dispatch_march(v, *plan) {
+                        Ok(orders) => {
+                            self.ai.state.override_orders(&members);
+                            for o in orders {
+                                self.local_input(o);
+                            }
+                            self.audio.cue(Cue::Order);
+                            if skipped > 0 {
+                                self.report(
+                                    &format!(
+                                        "В строю {} из {} · остальные недоступны",
+                                        members.units.len(),
+                                        members.units.len() + skipped
+                                    ),
+                                    true,
+                                )
+                            }
+                        }
+                        Err(reason) => self.report(reason, true),
+                    }
+                }
                 Action::CancelLocal(i, id) => {
                     if let Some(b) = self.battle.as_mut() {
                         b.pending.cancel(i, id)
@@ -322,6 +500,9 @@ impl Client {
                     let skipped = plan.skipped.len();
                     for order in plan.orders {
                         self.ai.state.override_orders(&order);
+                        if let Some(b) = &mut self.battle {
+                            b.supersede(&order);
+                        }
                         self.local_input(order);
                     }
                     self.ai.state.escort = plan.escort;
@@ -331,6 +512,12 @@ impl Client {
                     }
                 }
                 Action::Open(Page::Assistant) if self.ai.state.offer.is_some() => self.ai.review = true,
+                Action::WorkshopProject => {
+                    if let Some(editor) = &mut self.editor {
+                        editor.show_project()
+                    }
+                    self.push(Page::Workshop)
+                }
                 Action::Open(page) => self.push(page),
                 Action::Tip(t) => self.report(t, false),
                 Action::Request(r) => {
@@ -339,4 +526,31 @@ impl Client {
             }
         }
     }
+}
+
+// Exercise the client's group picker on two copies of an observed fighter.
+// No sample object or order is ever sent to the running game.
+#[cfg(all(test, debug_assertions))]
+pub(in crate::ui) fn check_supply_selection(v: &View, fighter: Id) {
+    use w22_protocol::catalog::Item;
+    let mut sample = v.clone();
+    let mut gun = v.unit(fighter).unwrap().clone();
+    gun.body.at = v.shop.lanes[0].at;
+    gun.queue.clear();
+    gun.cargo.clear();
+    gun.body.id = 101;
+    let mag = gun.parts.iter_mut().find(|p| p.id == gun.mag).unwrap();
+    mag.rounds = 0;
+    let kind = mag.kind;
+    sample.units = vec![gun.clone(), gun];
+    sample.units[1].body.id = 102;
+    sample.warehouse = vec![Item::new(kind, 201), Item::new(kind, 202)];
+    let plan = equipment::reload_orders(&sample, &[102, 101], &[]);
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0].units, [101]);
+    assert_eq!(plan[1].units, [102]);
+    assert_eq!((plan[0].item, plan[1].item), (201, 202));
+    sample.warehouse.pop();
+    assert_eq!(equipment::reload_orders(&sample, &[101, 102], &[]).len(), 1);
+    assert!(equipment::reload_orders(&sample, &[102], &plan[..1]).is_empty());
 }

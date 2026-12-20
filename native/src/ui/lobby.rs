@@ -48,12 +48,11 @@ impl Client {
     fn clipboard(&mut self) {
         if let Ok(mut clipboard) = arboard::Clipboard::new()
             && let Ok(raw) = clipboard.get_text()
+            && let Some(addr) = parse_address(&raw, &self.connect.port)
         {
-            if let Some(addr) = parse_address(&raw, &self.connect.port) {
-                self.connect.ip = addr.ip().to_string();
-                self.connect.port = addr.port().to_string();
-                return;
-            }
+            self.connect.ip = addr.ip().to_string();
+            self.connect.port = addr.port().to_string();
+            return;
         }
         self.report("В буфере обмена нет IP-адреса", true)
     }

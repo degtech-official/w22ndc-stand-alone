@@ -696,14 +696,13 @@ impl Client {
                 icon,
                 title,
                 if active { Kind::Primary } else { Kind::Normal },
-            ) {
-                if !self.updates.installing() {
-                    if self.page == Page::Updates && page != Page::Updates {
-                        self.updates.leave()
-                    }
-                    self.page = page;
-                    form.cancel_key();
+            ) && !self.updates.installing()
+            {
+                if self.page == Page::Updates && page != Page::Updates {
+                    self.updates.leave()
                 }
+                self.page = page;
+                form.cancel_key();
             }
             x += (w + 8.) * s;
         }

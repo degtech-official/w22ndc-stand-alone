@@ -71,7 +71,7 @@ pub fn assignable(key: egui::Key) -> bool {
 fn valid_key(name: &str) -> bool {
     egui::Key::from_name(name).is_some_and(|k| k.name() == name && assignable(k))
 }
-pub const KEYS: [(&str, &str, &str); 17] = [
+pub const KEYS: [(&str, &str, &str); 22] = [
     ("move", "Перемещение", "M"),
     ("attack", "Атака", "A"),
     ("guard", "Охрана", "D"),
@@ -89,6 +89,11 @@ pub const KEYS: [(&str, &str, &str); 17] = [
     ("deliver", "Разгрузить", "U"),
     ("return", "На базу", "V"),
     ("reload", "Сменить магазин", "L"),
+    ("formation", "Строй отряда", "Z"),
+    ("advance", "Двигаться и атаковать", "T"),
+    ("idle", "Свободная машина", "N"),
+    ("alarm", "Место последней атаки", "F1"),
+    ("stock", "Детали проекта на поле", "F2"),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -106,6 +111,7 @@ pub struct Profile {
     pub scroll_speed: u16,
     pub edge: bool,
     pub reduced: bool,
+    pub studio_day: bool,
     pub quality: Quality,
     pub projects: Vec<Blueprint>,
     pub keys: BTreeMap<String, String>,
@@ -129,6 +135,7 @@ impl Default for Profile {
             scroll_speed: 100,
             edge: false,
             reduced: false,
+            studio_day: false,
             quality: Quality::default(),
             projects: defaults(),
             keys: BTreeMap::new(),

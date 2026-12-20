@@ -10,12 +10,20 @@ use std::{
     path::Path,
 };
 use w22_protocol::terrain::{Map, SIDE};
+#[path = "bogie.rs"]
+pub(super) mod bogie;
+#[path = "cargo_bed.rs"]
+pub(super) mod cargo_bed;
+#[path = "cradle.rs"]
+pub(super) mod cradle;
+#[path = "machined.rs"]
+mod machined;
 #[path = "walker.rs"]
 pub mod walker;
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct Vertex {
-    position: [f32; 3],
+    pub(super) position: [f32; 3],
     normal: [f32; 3],
     albedo: [u8; 4],
     surface: [u8; 4],
@@ -269,6 +277,14 @@ impl Asset {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
     Leg(walker::Segment, bool),
+    CargoBed(cradle::Style, bool),
+    Case(bool),
+    Wheel(bool),
+    Fork(bool),
+    Crossmember(w22_protocol::catalog::Part, bool),
+    Boom(bool),
+    Shaft(bool),
+    Pin(bool),
     Model(String, u8),
     Support(usize, bool),
     Terrain,
@@ -283,6 +299,14 @@ impl Key {
         let mut bytes = Vec::new();
         match self {
             Self::Leg(segment, detail) => return Ok(walker::mesh(*segment, *detail)),
+            Self::Wheel(detail) => return Ok(bogie::caster(*detail)),
+            Self::Fork(detail) => return Ok(bogie::fork(*detail)),
+            Self::Crossmember(kind, detail) => return Ok(bogie::truck(*kind, *detail)),
+            Self::Boom(detail) => return Ok(bogie::boom(*detail)),
+            Self::Shaft(detail) => return Ok(bogie::shaft(*detail)),
+            Self::Pin(detail) => return Ok(bogie::pin(*detail)),
+            Self::Case(detail) => return Ok(cradle::case(*detail)),
+            Self::CargoBed(kit, detail) => return Ok(cradle::model(*kit, *detail)),
             Self::Support(i, detailed) => {
                 let [offset, length] = cat.hardware[*i][*detailed as usize];
                 let mut file = File::open(assets.join("layouts/support.bin"))?;
@@ -343,6 +367,22 @@ mod tests {
             let name = file.file_stem().unwrap().to_str().unwrap();
             for level in 0..3 {
                 check(Key::model(name, level));
+            }
+        }
+        for quality in [false, true] {
+            check(Key::Wheel(quality));
+            check(Key::Fork(quality));
+            check(Key::Boom(quality));
+            check(Key::Crossmember(w22_protocol::catalog::Part::HullM, quality));
+            check(Key::Shaft(quality));
+            check(Key::Pin(quality));
+        }
+        check(Key::Case(true));
+        check(Key::Case(false));
+        use cradle::Style::*;
+        for style in [Wings, Drawer, Rollers, Twin, RearM, RearL] {
+            for detail in [false, true] {
+                check(Key::CargoBed(style, detail));
             }
         }
         for i in 0..catalog.hardware.len() {

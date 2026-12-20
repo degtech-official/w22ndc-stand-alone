@@ -156,6 +156,9 @@ impl Client {
             Ok(Effect::Submit(orders)) => {
                 let mut numbers = Vec::new();
                 for order in orders {
+                    if let Some(b) = &mut self.battle {
+                        b.supersede(&order);
+                    }
                     self.serial += 1;
                     if !self.request(Request::Input {
                         number: self.serial,
@@ -173,7 +176,7 @@ impl Client {
             }
             Ok(Effect::Group(n, ids)) => {
                 if let Some(b) = &mut self.battle {
-                    b.groups[n] = ids;
+                    b.set_group(n, ids);
                     ok(json!({"slot":n}))
                 } else {
                     w22_companion::error("NO_MATCH")

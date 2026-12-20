@@ -1,6 +1,21 @@
 use super::*;
 use crate::audio::Cue;
 use w22_protocol::state::EffectKind;
+fn cargo_cue(old: &w22_protocol::state::Unit, u: &w22_protocol::state::Unit) -> Option<Cue> {
+    if !old.linked || !u.linked || u.body.hp <= 0 || u.body.side != old.body.side {
+        return None;
+    }
+    if old.body.trailer.is_none() && u.body.trailer.is_some() {
+        return Some(Cue::Latch);
+    }
+    use crate::scene::has_load;
+    match (has_load(old), has_load(u)) {
+        (false, true) => Some(Cue::Extend),
+        (true, false) => Some(Cue::Retract),
+        (true, true) if u.cargo.len() > old.cargo.len() => Some(Cue::Secure),
+        _ => None,
+    }
+}
 impl Client {
     pub(super) fn listen(&mut self, v: &View) {
         let Some(old) = self.view.as_deref() else { return };
@@ -37,6 +52,32 @@ impl Client {
         if let Some(cam) = self.battle.as_ref().map(|b| &b.cam)
             && self.rate <= 2
         {
+            if self.rate == 1
+                && !cam.icons
+                && cam.span < 54600.
+                && v.side == old.side
+                && v.seed == old.seed
+                && (1..=12).contains(&(v.tick - old.tick))
+            {
+                let mut played = 0;
+                let prior = crate::scene::frame::by_id(&old.units, |u| u.body.id);
+                for u in &v.units {
+                    if u.body.side != v.side || !cam.contains(u.body.at, 400) {
+                        continue;
+                    }
+                    let Some(cue) = prior(u.body.id).and_then(|b| cargo_cue(b, u)) else {
+                        continue;
+                    };
+                    let dx = (u.body.at.x - cam.at.x) as f32;
+                    let dy = (u.body.at.y - cam.at.y) as f32;
+                    let gain = (1. - dx.hypot(dy) / 43200.).max(0.) * (1. - cam.span / 54600.);
+                    self.audio.place(cue, gain, dx / cam.span);
+                    played += 1;
+                    if played >= 3 {
+                        break;
+                    }
+                }
+            }
             for fx in v
                 .effects
                 .iter()

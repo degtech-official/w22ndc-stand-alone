@@ -64,6 +64,11 @@ jobs:
       - name: Build a fresh user interface and local adapter
         working-directory: native
         run: cargo build --locked --release -p w22ndc -p w22-companion -p w22-pack
+      - name: Check the native UI and decode every frame at both sizes
+        working-directory: native
+        run: |
+          cargo test --locked --release -p w22ndc --bin w22ndc -- --test-threads=2
+          cargo test --locked --release -p w22ndc --bin w22ndc film::tests::check_studio_frames -- --ignored --nocapture
       - name: Check signature, engine hash, MCP and application
         run: |
           native/target/release/w22-pack${{ matrix.ext }} release approved
@@ -92,6 +97,15 @@ jobs:
           else
             echo "No physical Metal adapter on this runner. Package and core checks completed."
           fi
+      - name: Play signed two-, three- and four-player rooms from the extracted archive
+        working-directory: native
+        run: |
+          if [[ "${{ runner.os }}" == Windows ]]; then
+            export W22_RELEASE_CORE="../check/W22NDC Stand-alone/w22-core.exe"
+          else
+            export W22_RELEASE_CORE="../check/W22NDC Stand-alone.app/Contents/MacOS/w22-core"
+          fi
+          cargo test --locked --release -p w22-pack --test room approved_rooms -- --test-threads=1 --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}

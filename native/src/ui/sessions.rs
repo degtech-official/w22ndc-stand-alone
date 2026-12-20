@@ -1,3 +1,4 @@
+mod report;
 use super::*;
 use messages::clock;
 use w22_protocol::state::ResultView;
@@ -5,6 +6,7 @@ use w22_protocol::state::ResultView;
 #[derive(Default)]
 pub(super) struct Sessions {
     pub resume: bool,
+    pub(super) show_report: bool,
     confirm_leave: bool,
     requested: bool,
     pub saved: Option<String>,
@@ -107,18 +109,50 @@ impl Client {
             mono(20. * s),
             c.accent,
         );
-        p.left(
-            row(49., 32.),
-            if online {
-                "Сетевой матч продолжается"
-            } else if replay {
-                "Запись вашей стороны"
+        if online {
+            let bar = row(49., 32.);
+            let details = if self.link.warned() {
+                "Разбор матча"
             } else {
-                "Тренировка  ·  Полное уничтожение"
-            },
-            font(14.5 * s),
-            if online { c.amber } else { c.soft },
-        );
+                "Связь"
+            };
+            p.left(
+                bar,
+                if self.link.is_waiting() {
+                    "Игра ждёт данные"
+                } else {
+                    "Сетевой матч продолжается"
+                },
+                font(14.5 * s),
+                c.amber,
+            );
+            if p.button(
+                ui,
+                "pause-network",
+                box_at(bar.right() - 171. * s, bar.top(), 171. * s, bar.height()),
+                "signal",
+                details,
+                if self.link.warned() {
+                    Kind::Danger
+                } else {
+                    Kind::Normal
+                },
+            ) {
+                self.push(Page::MatchNetwork);
+                return;
+            }
+        } else {
+            p.left(
+                row(49., 32.),
+                if replay {
+                    "Запись вашей стороны"
+                } else {
+                    "Тренировка  ·  Полное уничтожение"
+                },
+                font(14.5 * s),
+                c.soft,
+            );
+        }
         let seed_row = row(92., 31.);
         p.left(seed_row, "Сид матча", font(14. * s), c.soft);
         if p.button(
@@ -159,7 +193,7 @@ impl Client {
             "resume",
             row(216., 41.),
             "play",
-            if self.sessions.resume || online {
+            if self.sessions.resume || (online && !self.link.is_waiting()) {
                 "Продолжить"
             } else {
                 "Вернуться на поле"
@@ -222,12 +256,14 @@ impl Client {
 
     pub(super) fn results_page(&mut self, ui: &mut Ui, p: &Pen) {
         let Some(v) = self.view.as_deref() else { return };
-        let Some(ResultView {
-            winner,
-            tick,
-            stats,
-            incomplete,
-        }) = &v.finished
+        let Some(
+            result @ ResultView {
+                winner,
+                tick,
+                stats,
+                incomplete,
+            },
+        ) = &v.finished
         else {
             return;
         };
@@ -235,6 +271,7 @@ impl Client {
         let data = stats.get(me).unwrap_or(&v.stats);
         let outcome = *winner;
         let mine = outcome == Some(me);
+        let winner_text = outcome.map(|i| format!("Победитель — {}", report::player(self.room.as_ref(), i)));
         let online = self
             .room
             .as_ref()
@@ -267,7 +304,11 @@ impl Client {
         } else if outcome.is_none() {
             ("Ничья", "На поле не осталось действующих центров.", c.soft)
         } else {
-            ("Поражение", "Командный центр уничтожен.", c.red)
+            (
+                "Поражение",
+                winner_text.as_deref().unwrap_or("Командный центр уничтожен."),
+                c.red,
+            )
         };
         let tag = box_at(x, y, if replay { 128. } else { 213. } * s, 27. * s);
         p.label(
@@ -281,40 +322,78 @@ impl Client {
         );
         p.left(col(44., 80.), heading, title(49. * s), c.text);
         p.left(col(126., 36.), subtitle, font(16.5 * s), c.soft);
-        let card = col(189., 220.);
-        p.card(card);
-        let lines = [
-            ("timer", "Время матча", clock(*tick)),
-            ("box", "Доставлено деталей", number(data.gathered)),
-            ("factory", "Собрано дронов", number(data.built)),
-            (
-                "guard",
-                "Осталось в строю",
-                number(v.units.iter().filter(|u| u.body.hp > 0).count() as i64),
-            ),
-        ];
-        for (i, (ic, text, score)) in lines.iter().enumerate() {
-            let row = box_at(
-                card.left() + 22. * s,
-                card.top() + (10. + 50. * i as f32) * s,
-                card.width() - 44. * s,
-                50. * s,
-            );
-            if i != 0 {
-                p.line(row.left_top(), row.right_top(), c.rule)
-            }
-            p.icon(ic, row.left_center() + vec2(9. * s, 0.), 18. * s, c.accent);
-            p.left(
-                Rect::from_min_max(row.min + vec2(32. * s, 0.), row.max),
-                *text,
-                font(15. * s),
-                c.text,
-            );
-            p.right(row, score, mono(16. * s), c.text);
+        let available = report::available(result, me, v.participants);
+        if available
+            && p.button(
+                ui,
+                "result-sides",
+                box_at(x + 283. * s, y - 5. * s, 205. * s, 37. * s),
+                if self.sessions.show_report {
+                    "user"
+                } else {
+                    "graph"
+                },
+                if self.sessions.show_report {
+                    "Личные итоги"
+                } else {
+                    "Все игроки"
+                },
+                Kind::Normal,
+            )
+        {
+            self.sessions.show_report = !self.sessions.show_report;
         }
-        let center = pos2(p.bounds.width() * 0.698, p.bounds.height() * 0.496);
-        let width = (p.bounds.width() * 0.476).min(740. * s);
-        self.film(p, center, width, false);
+        let card = col(189., 220.);
+        if available && self.sessions.show_report {
+            let board = box_at(
+                card.left(),
+                card.top(),
+                (p.bounds.width() - 2. * x).min(1180. * s),
+                card.height(),
+            );
+            let total = box_at(board.right() - 308. * s, y + 126. * s, 308. * s, 36. * s);
+            p.right(
+                total,
+                format!("Время матча    {}", clock(*tick)),
+                mono(16. * s),
+                c.soft,
+            );
+            report::draw(ui, p, board, self.room.as_ref(), result, me);
+        } else {
+            p.card(card);
+            let lines = [
+                ("timer", "Время матча", clock(*tick)),
+                ("box", "Доставлено деталей", number(data.gathered)),
+                ("factory", "Собрано дронов", number(data.built)),
+                (
+                    "guard",
+                    "Осталось в строю",
+                    number(v.units.iter().filter(|u| u.body.hp > 0).count() as i64),
+                ),
+            ];
+            for (i, (ic, text, score)) in lines.iter().enumerate() {
+                let row = box_at(
+                    card.left() + 22. * s,
+                    card.top() + (10. + 50. * i as f32) * s,
+                    card.width() - 44. * s,
+                    50. * s,
+                );
+                if i != 0 {
+                    p.line(row.left_top(), row.right_top(), c.rule)
+                }
+                p.icon(ic, row.left_center() + vec2(9. * s, 0.), 18. * s, c.accent);
+                p.left(
+                    Rect::from_min_max(row.min + vec2(32. * s, 0.), row.max),
+                    *text,
+                    font(15. * s),
+                    c.text,
+                );
+                p.right(row, score, mono(16. * s), c.text);
+            }
+            let center = pos2(p.bounds.width() * 0.698, p.bounds.height() * 0.496);
+            let width = (p.bounds.width() * 0.476).min(740. * s);
+            self.film(p, center, width, false);
+        }
         p.left(col(428., 37.), "Сид матча", font(14. * s), c.soft);
         let seed_width = (seed.len() as f32 * 9.7 + 49.) * s;
         if p.button(
@@ -327,6 +406,27 @@ impl Client {
         ) {
             ui.ctx().copy_text(seed);
             self.report("Сид скопирован", false);
+        }
+        if online
+            && p.button(
+                ui,
+                "result-network",
+                box_at(x + 359. * s, y + 428. * s, 129. * s, 37. * s),
+                "signal",
+                if self.link.warned() {
+                    "Разбор"
+                } else {
+                    "Связь"
+                },
+                if self.link.warned() {
+                    Kind::Danger
+                } else {
+                    Kind::Normal
+                },
+            )
+        {
+            self.push(Page::MatchNetwork);
+            return;
         }
         let a = col(494., 45.);
         let again = box_at(x, a.top(), 225. * s, a.height());

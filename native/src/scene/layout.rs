@@ -1,3 +1,4 @@
+use super::mesh::{cargo_bed, cradle::Style};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::Deserialize;
 use std::{collections::BTreeMap, f32::consts::PI};
@@ -78,8 +79,34 @@ pub struct Brace {
     pub to: Vec3,
     pub size: f32,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct Hold {
+    pub style: Style,
+    /// The top of the usable floor at its front edge, in vehicle space.
+    pub front: Vec3,
+    /// A pair of braces connects a rear cassette to the real crossmember.
+    pub support: Option<Vec3>,
+}
+impl Hold {
+    pub fn feed(self) -> bool {
+        self.style == Style::Rollers || self.style == Style::Twin
+    }
+    pub fn start(self, side: f32) -> Vec3 {
+        match self.style {
+            Style::Rollers => Vec3::new(cargo_bed::FRONT, self.front.y, 0.),
+            Style::Twin => Vec3::new(
+                self.front.x - 0.234,
+                self.front.y,
+                side * self.style.size().width * 0.25,
+            ),
+            _ => self.front,
+        }
+    }
+}
 pub struct Layout {
     pub walker: bool,
+    pub hold: Hold,
+    pub rear_socket: Vec3,
     pub stations: Vec<Mount>,
     pub bounds: Bounds,
     pub posts: Vec<Brace>,
@@ -104,6 +131,76 @@ impl Catalog {
         }
         b
     }
+    fn cargo(&self, h: Hull, stations: &[Mount], posts: &[Brace]) -> Option<Hold> {
+        let frame = stations.iter().find(|p| p.slot == "frame")?;
+        let base = self.bounds(frame);
+        let clear = |min, max| {
+            let pocket = Bounds { min, max };
+            stations
+                .iter()
+                .all(|p| p.slot == "frame" || !self.bounds(p).overlaps(&pocket))
+                && posts.iter().all(|bar| {
+                    let margin = Vec3::splat(bar.size);
+                    !pocket.overlaps(&Bounds {
+                        min: bar.from.min(bar.to) - margin,
+                        max: bar.from.max(bar.to) + margin,
+                    })
+                })
+        };
+        // Keep a free approach for the wrist. A gun may turn over a
+        // pocket even when it points away from it in the layout file.
+        let armed = stations.iter().any(|p| p.slot == "turret");
+        if !armed && h == Hull::M && clear(Vec3::new(-1.55, 0.52, -0.558), Vec3::new(0.18, 2.4, 0.558)) {
+            return Some(Hold {
+                style: Style::Rollers,
+                front: Vec3::new(0.164, cargo_bed::TOP, 0.),
+                support: None,
+            });
+        }
+        if !armed && h == Hull::L && clear(Vec3::new(-1.48, 1.37, -1.055), Vec3::new(1.38, 2.57, 1.055)) {
+            return Some(Hold {
+                style: Style::Twin,
+                front: Vec3::new(1.34, 1.478, 0.),
+                support: None,
+            });
+        }
+        let (style, inset, anchor, level) = match h {
+            Hull::XS => (Style::Wings, -0.009, 0.069, 0.966),
+            Hull::S => (Style::Drawer, 0.024, 0.154, 0.883),
+            Hull::M => (Style::RearM, 0.042, 0.224, 0.446),
+            Hull::L => (Style::RearL, 0.051, 0.352, 0.595),
+        };
+        let size = style.size();
+        let x = base.min.x + inset;
+        let y = base.min.y + level * base.size().y;
+        let half = size.width * 0.5 + size.gauge * 5.45;
+        let rear = x - size.length - size.gauge;
+        let low = y - size.gauge * 6.6;
+        let reach = x + size.gauge * 2.;
+        let mut top = y;
+        for b in stations
+            .iter()
+            .filter(|p| p.slot != "frame")
+            .map(|p| self.bounds(p))
+            .chain(posts.iter().map(|p| Bounds {
+                min: p.from.min(p.to) - Vec3::splat(p.size),
+                max: p.from.max(p.to) + Vec3::splat(p.size),
+            }))
+        {
+            if b.min.x < reach && b.max.x > rear && b.min.z < half && b.max.z > -half && b.max.y > low {
+                top = top.max(b.max.y + size.gauge * 6.9);
+            }
+        }
+        Some(Hold {
+            style,
+            front: Vec3::new(x, top, 0.),
+            support: Some(Vec3::new(
+                base.min.x + anchor,
+                y - size.gauge * 2.7,
+                size.width * 0.28,
+            )),
+        })
+    }
     pub fn assemble(&self, parts: &[Part]) -> Option<Layout> {
         let h = parts.iter().find_map(|p| p.hull())?;
         let mut keys = parts.iter().map(|p| p.spec().key).collect::<Vec<_>>();
@@ -120,6 +217,13 @@ impl Catalog {
             bounds.add(b.min);
             bounds.add(b.max)
         }
+        let hold = self.cargo(h, &stations, &posts)?;
+        let frame = self.bounds(stations.iter().find(|p| p.slot == "frame")?);
+        let rear_socket = Vec3::new(
+            frame.min.x + frame.size().x * 0.058,
+            frame.min.y + frame.size().y * 0.334,
+            frame.size().z * 0.241,
+        );
         let walker = h == Hull::XS && !parts.contains(&Part::Jet) && parts.contains(&Part::Tool);
         if walker {
             for s in [-1., 1.] {
@@ -134,6 +238,8 @@ impl Catalog {
             bounds,
             posts,
             walker,
+            hold,
+            rear_socket,
         })
     }
 

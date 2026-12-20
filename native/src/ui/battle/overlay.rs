@@ -1,7 +1,6 @@
 use super::*;
 use egui::{Shape, epaint::EllipseShape};
 use std::f32::consts::TAU;
-use w22_protocol::orders::formation;
 
 pub(super) const INK: Color = Color::from_rgba_premultiplied(3, 19, 45, 219);
 use super::labels::{Labels, Priority};
@@ -119,6 +118,13 @@ impl Battle {
                     break;
                 }
             }
+            if let Some(goal) = self.march.goal(u.body.id) {
+                let to = cam.project(goal, 0);
+                if cam.contains(goal, 2000) {
+                    trail(p, last, to, GREEN, s, true);
+                    p.p.circle(to, 5. * s, DARK, Stroke::new(s * 1.6, GREEN));
+                }
+            }
             if let Some(program) = u.program {
                 if program.op == Op::Collect
                     && let Some(pile) = v.site(program.target)
@@ -159,6 +165,17 @@ impl Battle {
         if let Some((point, when, op)) = self.target {
             let dt = when.elapsed().as_secs_f32();
             if dt < 0.82 {
+                if self.arrival.len() > 1 {
+                    for &(_, at) in &self.arrival {
+                        if cam.contains(at, 2000) {
+                            p.p.add(EllipseShape::stroke(
+                                cam.project(at, 0),
+                                vec2(4., 4. * cam.cos) * s,
+                                Stroke::new(1.35 * s, BLUE.gamma_multiply(1. - dt)),
+                            ));
+                        }
+                    }
+                }
                 let target = cam.project(point, 0);
                 let r = (9. + dt * 24.) * s;
                 let c = if op == Op::Attack { RED } else { BLUE };
@@ -178,6 +195,7 @@ impl Battle {
         let selected = |f| self.focus == Some(f) || self.hover == Some(f);
         let labels = ui.input(|i| i.modifiers.alt);
         let mut captions = Labels::new(r.area, s, self.groups.iter().filter(|g| !g.is_empty()).count());
+        self.show_ranges(ui, v, p, frame, r);
         self.routes(v, p, frame, s);
         for mark in &v.aim {
             if !cam.contains(mark.at, mark.radius) {
@@ -245,14 +263,25 @@ impl Battle {
                 );
             }
         }
+        let filter = self
+            .units(v)
+            .find(|u| usable(u, Op::Filter))
+            .map_or(&[][..], |u| u.filter.as_slice());
         for site in &v.piles {
             if site.empty || !cam.contains(site.at, 5500) {
                 continue;
             }
             let recent = v.tick - site.seen < 6;
             let at = cam.project(site.at, 800);
-            let highlight = selected(Focus::Pile(site.id));
-            let ink = if recent { AMBER } else { rgb(0x899fba) };
+            let marked = self.watch.marked(site.id);
+            let highlight = selected(Focus::Pile(site.id)) || marked;
+            let matches = sourcing::known_match(site, filter);
+            let ink = match (recent, matches) {
+                (true, true) => GREEN,
+                (false, true) => rgb(0x73ad9c),
+                (true, false) => AMBER,
+                (false, false) => rgb(0x899fba),
+            };
             if cam.icons || !recent {
                 if highlight {
                     symbol(p, at, "box", 10. * s, ink, true)
@@ -281,7 +310,17 @@ impl Battle {
                     }
                 }
             }
-            if highlight || labels && !cam.icons {
+            if marked {
+                ring(
+                    p,
+                    at,
+                    vec2(1., cam.cos) * (18. * s).max(3250. * cam.scale),
+                    s,
+                    GREEN,
+                    time,
+                );
+            }
+            if highlight || (labels || matches) && !cam.icons {
                 let known = if site.items.is_empty() {
                     site.label.clone()
                 } else {
@@ -294,7 +333,13 @@ impl Battle {
                 };
                 captions.add(
                     at - vec2(0., 16. * s + 2360. * cam.scale),
-                    "box",
+                    if marked {
+                        "pin"
+                    } else if matches {
+                        "filter"
+                    } else {
+                        "box"
+                    },
                     &known,
                     ink,
                     if highlight {
@@ -464,7 +509,7 @@ impl Battle {
                     Focus::Contact(b.id)
                 });
             let ink = TEAM[b.side];
-            let ally = v.unit(b.id);
+            let ally = a.unit();
             let mark = ally.map_or(if b.air { "ship" } else { "attack" }, icon);
             let at = cam.project(b.at, b.lift + b.height / 2);
             let eye = cam.project(b.at, b.lift);
@@ -528,6 +573,11 @@ impl Battle {
                 }
             }
         }
+        if self.mode == Some(Op::Formation) && !replay {
+            captions.draw(p);
+            self.march_preview(ui, v, p, r);
+            return;
+        }
         if self.custom.is_none()
             && let Some(mouse) = ui.input(|i| i.pointer.latest_pos())
         {
@@ -561,30 +611,26 @@ impl Battle {
                     let d = 8000. * cam.scale;
                     ring(p, mouse, vec2(d, d * cam.cos), s, AMBER, time);
                 }
-                if self.mode == Some(Op::Formation)
-                    && let Some(lead) = self.lead(v)
-                {
-                    let toward = cam.pick(mouse);
-                    for (i, u) in self.units(v).enumerate() {
-                        let place = formation(
-                            lead.body.at,
-                            toward,
-                            self.selection.len(),
-                            i,
-                            u.body.radius,
-                            false,
-                        );
-                        let here = cam.project(place, 0);
-                        p.p.circle(here, 11. * s, INK, Stroke::new(1.4 * s, GREEN));
-                        p.text(here, Align2::CENTER_CENTER, i + 1, bold(10.5 * s), GREEN);
-                    }
-                }
-                if (!self.selection.is_empty() && self.hover.is_some() || self.mode.is_some())
+                if (!self.selection.is_empty() && self.hover.is_some()
+                    || self.mode.is_some()
+                    || self.selection.is_empty()
+                        && matches!(self.focus, Some(Focus::Center | Focus::Workshop)))
                     && self.filters.is_none()
                     && self.sheet.is_none()
                 {
                     let op = self.context(v, self.hover);
-                    let count = self.eligible(v, op).len();
+                    let count = self
+                        .units(v)
+                        .filter(|u| {
+                            if op == Op::Attack
+                                && let Some(Focus::Contact(id)) = self.hover
+                            {
+                                Self::targetable(v, u, id)
+                            } else {
+                                usable(u, op)
+                            }
+                        })
+                        .count();
                     let hint = if self.special != Mode::Normal {
                         match self.special {
                             Mode::Relay => "Цепь связи",
