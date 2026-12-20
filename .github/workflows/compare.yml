@@ -49,13 +49,15 @@ jobs:
             native/target/release/.fingerprint
       - name: Compile the client, the engine and the adapter
         working-directory: native
-        run: cargo build --locked --release --workspace --bins --example verify
+        run: cargo build --locked --release --workspace --bins --example verify --example yards
       - name: Verify the native distribution interfaces
         run: |
           native/target/release/w22-pack${{ matrix.ext }} candidate
           echo "Source $GITHUB_SHA"
           test -f "out/candidate/w22-core${{ matrix.ext }}"
           native/target/release/w22ndc${{ matrix.ext }} --check
+      - name: Verify all five exits at each of the four spawns
+        run: native/target/release/examples/yards${{ matrix.ext }} out/workshop
       - name: Compare 108000 ticks with seven restores
         run: |
           native/target/release/examples/verify${{ matrix.ext }} out/candidate/ticks.bin > out/candidate/trace.json

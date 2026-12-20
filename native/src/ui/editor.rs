@@ -476,9 +476,9 @@ impl Client {
             editor.rows(ui, p, right, stock, &first);
             let value = editor.evaluate(stock);
             let q = self.profile.quality;
-            let scene = self
-                .scene
-                .get_or_insert_with(|| Renderer::new(&self.graphics, &self.assets, q));
+            let scene = self.scene.get_or_insert_with(|| {
+                Renderer::acquire(&mut self.preparing, &self.graphics, &self.assets, q)
+            });
             editor.inspect_rig(
                 ui,
                 p,

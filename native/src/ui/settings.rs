@@ -459,9 +459,9 @@ fn graphics(client: &mut Client, p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft
         ui.input(|i| i.time) as f32
     };
     let borders = preview.shrink(2. * s);
-    let scene = client
-        .scene
-        .get_or_insert_with(|| Renderer::new(&client.graphics, &client.assets, *q));
+    let scene = client.scene.get_or_insert_with(|| {
+        Renderer::acquire(&mut client.preparing, &client.graphics, &client.assets, *q)
+    });
     let physical = borders.size() * ui.ctx().pixels_per_point() * (q.scale as f32 / 100.);
     let wh = [
         physical.x.round().max(1.) as u32,

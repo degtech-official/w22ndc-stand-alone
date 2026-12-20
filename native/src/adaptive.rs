@@ -3,6 +3,14 @@
 use crate::profile::Quality;
 use std::time::Duration;
 
+// The swap chain is synchronised to the monitor. Do not classify a 60 Hz
+// screen as an overloaded GPU just because the user set a higher ceiling.
+pub fn display_limit(cap: u16, rate_millihertz: Option<u32>) -> u16 {
+    rate_millihertz
+        .filter(|hz| (23_000..=1_000_000).contains(hz))
+        .map_or(cap, |hz| cap.min(((hz + 500) / 1000) as u16))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Path {
     Balanced,
@@ -252,6 +260,23 @@ impl Adaptive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn slow_display_without_timestamps_preserves_detail() {
+        assert_eq!(display_limit(60, Some(144000)), 60);
+        assert_eq!(display_limit(90, Some(59940)), 60);
+        assert_eq!(display_limit(144, Some(29970)), 30);
+        assert_eq!(display_limit(120, None), 120);
+        assert_eq!(display_limit(60, Some(0)), 60);
+        let mut a = Adaptive::new(Quality::level(1), true, display_limit(120, Some(59940)));
+        for _ in 0..18 {
+            a.rebalance(4., None, 16.7)
+        }
+        assert_eq!(a.step, 8);
+        for _ in 0..15 {
+            a.rebalance(6., None, 28.)
+        }
+        assert!(a.step < 3);
+    }
     fn profile(cpu: f32, gpu: f32) -> Adaptive {
         let mut a = Adaptive::new(Quality::level(1), true, 60);
         for _ in 0..24 {
@@ -306,6 +331,31 @@ mod tests {
         }
         assert_eq!(a.step, 8);
     }
+    #[test]
+    fn resize_discards_incomplete_samples_and_restore_stalls() {
+        let q = Quality::level(2);
+        let mut a = Adaptive::new(q, true, 60);
+        let before = a.plan(q);
+        for _ in 0..15 {
+            for _ in 0..20 {
+                a.observe(
+                    Duration::from_millis(32),
+                    Some(43.),
+                    Duration::from_millis(44),
+                    false,
+                );
+            }
+            a.pause_sampling();
+            assert_eq!(a.samples.cpu.count, 0);
+            assert_eq!(a.samples.gpu.count, 0);
+            a.observe(Duration::from_secs(1), Some(276.), Duration::from_secs(1), false);
+            assert_eq!(a.samples.cpu.count, 0);
+        }
+        let after = a.plan(q);
+        assert_eq!(after.path, before.path);
+        assert_eq!(after.quality, before.quality);
+    }
+
     #[test]
     fn account_for_overlapping_and_serial_frames_without_treating_the_monitor_as_a_load() {
         let mut serial = Adaptive::new(Quality::level(1), true, 60);

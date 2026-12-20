@@ -3,31 +3,8 @@ use egui::{Shape, epaint::EllipseShape};
 use std::f32::consts::TAU;
 use w22_protocol::orders::formation;
 
-const INK: Color = Color::from_rgba_premultiplied(3, 19, 45, 219);
-fn tag(p: &Pen<'_>, at: Pos2, s: f32, icon: &str, label: &str, color: Color) {
-    let text = p.p.layout_no_wrap(label.to_string(), bold(11.25 * s), WHITE);
-    let offset = if icon.is_empty() { 0. } else { 18. * s };
-    let size = vec2(text.size().x + offset + 15. * s, 20. * s);
-    let r = Rect::from_center_size(at, size);
-    if !r.intersects(p.p.clip_rect()) {
-        return;
-    }
-    p.p.rect(
-        r,
-        5. * s,
-        INK,
-        Stroke::new(s * 0.86, color.gamma_multiply(0.55)),
-        StrokeKind::Inside,
-    );
-    if !icon.is_empty() {
-        p.icon(icon, r.left_center() + vec2(13. * s, 0.), 13. * s, color)
-    }
-    p.p.galley(
-        r.left_center() + vec2(7.5 * s + offset, -text.size().y * 0.5),
-        text,
-        WHITE,
-    );
-}
+pub(super) const INK: Color = Color::from_rgba_premultiplied(3, 19, 45, 219);
+use super::labels::{Labels, Priority};
 fn symbol(p: &Pen<'_>, at: Pos2, icon: &str, r: f32, color: Color, selected: bool) {
     if !p.p.clip_rect().expand(r).contains(at) {
         return;
@@ -200,6 +177,7 @@ impl Battle {
         let time = frame.tick / HZ as f32;
         let selected = |f| self.focus == Some(f) || self.hover == Some(f);
         let labels = ui.input(|i| i.modifiers.alt);
+        let mut captions = Labels::new(r.area, s, self.groups.iter().filter(|g| !g.is_empty()).count());
         self.routes(v, p, frame, s);
         for mark in &v.aim {
             if !cam.contains(mark.at, mark.radius) {
@@ -214,13 +192,12 @@ impl Battle {
                 Color::from_rgba_unmultiplied(255, 87, 21, 30),
             ));
             ring(p, center, size, s, AMBER, time * 0.43);
-            tag(
-                p,
+            captions.add(
                 center,
-                s,
                 "warn",
                 &format!("Опасная зона  ·  {} м", mark.radius / 1000),
                 AMBER,
+                Priority::Warning,
             );
         }
         let mut plots = std::collections::BTreeSet::new();
@@ -232,13 +209,16 @@ impl Battle {
             let active = selected(Focus::Contact(r.unit));
             symbol(p, at, "ship", 11. * s, AMBER, active);
             if active || labels || self.selection.contains(&r.defense) {
-                tag(
-                    p,
+                captions.add(
                     at - vec2(0., 24. * s),
-                    s,
                     "scan",
                     &format!("Радар  ·  № {}", r.unit),
                     AMBER,
+                    if active {
+                        Priority::Selected
+                    } else {
+                        Priority::Nearby
+                    },
                 )
             }
         }
@@ -312,17 +292,20 @@ impl Battle {
                         if site.more { "+" } else { "" }
                     )
                 };
-                tag(
-                    p,
+                captions.add(
                     at - vec2(0., 16. * s + 2360. * cam.scale),
-                    s,
                     "box",
                     &known,
                     ink,
+                    if highlight {
+                        Priority::Selected
+                    } else {
+                        Priority::Nearby
+                    },
                 );
             }
         }
-        let center = |body: Body, focus: Focus| {
+        let center = |captions: &mut Labels, body: Body, focus: Focus| {
             if body.hp <= 0 || !cam.contains(body.at, 9000) {
                 return;
             }
@@ -332,10 +315,8 @@ impl Battle {
                 symbol(p, at, "base", 12. * s, ink, selected(focus));
             } else {
                 let pos = at - vec2(0., 7200. * cam.scale + 14. * s);
-                tag(
-                    p,
+                captions.add(
                     pos,
-                    s,
                     "base",
                     if body.side == v.side {
                         "Командный центр"
@@ -343,16 +324,17 @@ impl Battle {
                         "Центр противника"
                     },
                     ink,
+                    Priority::Structure,
                 );
                 health(p, pos + vec2(0., 12. * s), s, 91. * s, body.hp, body.max_hp, ink);
             }
         };
-        center(v.center, Focus::Center);
+        center(&mut captions, v.center, Focus::Center);
         for c in &v.contacts {
             let b = c.body;
             if c.visible {
                 if b.hull.is_none() {
-                    center(b, Focus::Contact(b.id))
+                    center(&mut captions, b, Focus::Contact(b.id))
                 }
             } else if !plots.contains(&b.id) && cam.contains(b.at, 2000) {
                 let at = cam.project(b.at, b.lift);
@@ -366,13 +348,16 @@ impl Battle {
                     false,
                 );
                 if selected(Focus::Contact(b.id)) || labels {
-                    tag(
-                        p,
+                    captions.add(
                         at - vec2(0., 24. * s),
-                        s,
                         "clock",
                         &format!("{} с назад", (v.tick - c.seen) / HZ),
                         ink,
+                        if selected(Focus::Contact(b.id)) {
+                            Priority::Selected
+                        } else {
+                            Priority::Nearby
+                        },
                     )
                 }
             }
@@ -414,13 +399,16 @@ impl Battle {
                     "Цех противника".into()
                 };
                 let rear = cam.project(h.at.offset(0, shop.sy * h.d), if shop.sy < 0 { h.h } else { 0 });
-                tag(
-                    p,
+                captions.add(
                     rear + vec2(0., shop.sy as f32 * 15. * s),
-                    s,
                     "shop",
                     &label,
                     TEAM[side],
+                    if hot {
+                        Priority::Selected
+                    } else {
+                        Priority::Structure
+                    },
                 );
                 if side == v.side {
                     for (n, lane) in shop.lanes.iter().enumerate() {
@@ -451,13 +439,12 @@ impl Battle {
                                 color,
                             );
                             if blocked {
-                                tag(
-                                    p,
+                                captions.add(
                                     point + vec2(0., 18. * y * s),
-                                    s,
                                     "warn",
                                     &format!("Ворота {} заняты", n + 1),
                                     RED,
+                                    Priority::Warning,
                                 )
                             }
                         }
@@ -494,9 +481,6 @@ impl Battle {
             if selected {
                 ring(p, eye, vec2(radius, radius * cam.cos), s, ink, time)
             }
-            let name = ally
-                .map(|u| u.name.clone())
-                .unwrap_or_else(|| format!("Контакт · {}", b.id));
             let top = at - vec2(0., radius * cam.cos + 5.25 * s);
             health(
                 p,
@@ -507,8 +491,22 @@ impl Battle {
                 b.max_hp,
                 if ally.is_some() { GREEN } else { RED },
             );
+            captions.unit(top, radius, eye);
             if selected || labels || ally.is_some() && frame.actors.len() <= 6 {
-                tag(p, top - vec2(0., 14. * s), s, mark, &name, ink)
+                let name = ally
+                    .map(|u| u.name.clone())
+                    .unwrap_or_else(|| format!("Контакт · {}", b.id));
+                captions.add(
+                    top - vec2(0., 14. * s),
+                    mark,
+                    &name,
+                    ink,
+                    if selected {
+                        Priority::Selected
+                    } else {
+                        Priority::Nearby
+                    },
+                )
             }
             if let Some(u) = ally {
                 let off = top + vec2(radius * 0.69 + 5. * s, 0.);
@@ -602,16 +600,16 @@ impl Battle {
                     };
                     let label = (mouse + vec2(52., 27.) * s)
                         .clamp(r.area.min + vec2(86., 18.) * s, r.area.max - vec2(86., 18.) * s);
-                    tag(
-                        p,
+                    captions.add(
                         label,
-                        s,
                         "mouse",
                         &hint,
                         if op == Op::Attack { RED } else { BLUE },
+                        Priority::Pointer,
                     );
                 }
             }
         }
+        captions.draw(p);
     }
 }

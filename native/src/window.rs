@@ -36,6 +36,7 @@ struct Desktop {
     saving: Option<crossbeam_channel::Receiver<bool>>,
     started: Instant,
     previous_frame: Instant,
+    refresh_display: Instant,
     occluded: bool,
     smoke: bool,
 }
@@ -160,6 +161,7 @@ impl Desktop {
             saving: None,
             started: Instant::now(),
             previous_frame: Instant::now(),
+            refresh_display: Instant::now(),
             occluded: false,
             smoke,
         })
@@ -174,6 +176,13 @@ impl Desktop {
             self.client.background();
             self.deadline = now + Duration::from_millis(125);
             return Ok(());
+        }
+        if now >= self.refresh_display {
+            self.client.display_millihertz = self
+                .window
+                .current_monitor()
+                .and_then(|monitor| monitor.refresh_rate_millihertz());
+            self.refresh_display = now + Duration::from_secs(3);
         }
         let input = self.state.take_egui_input(&self.window);
         let mut result = self.ctx.run_ui(input, |ui| {
@@ -304,6 +313,7 @@ impl ApplicationHandler for App {
         match msg {
             WindowEvent::CloseRequested => event.exit(),
             WindowEvent::Resized(size) => {
+                d.client.pause_sampling();
                 if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
                     d.painter.on_window_resized(ViewportId::ROOT, w, h);
                     d.deadline = Instant::now();
@@ -316,10 +326,18 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Occluded(value) => {
+                d.client.pause_sampling();
                 d.occluded = value;
                 d.deadline = Instant::now()
             }
-            WindowEvent::Focused(false) => d.client.blur(),
+            WindowEvent::Focused(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                d.client.pause_sampling();
+                d.refresh_display = Instant::now();
+                d.deadline = Instant::now();
+            }
+            WindowEvent::Moved(_) => {
+                d.refresh_display = Instant::now();
+            }
             _ if ui.repaint => d.deadline = d.deadline.min(Instant::now() + Duration::from_millis(10)),
             _ => {}
         }

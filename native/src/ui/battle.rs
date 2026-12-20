@@ -2,6 +2,7 @@ mod commands;
 mod equipment;
 mod hud;
 mod input;
+mod labels;
 mod orders;
 mod outbox;
 mod overlay;
@@ -212,10 +213,11 @@ impl Client {
         let Some(v) = self.view.as_deref() else { return };
         let replay = self.is_replay();
         let frames = Frames::new(pen);
+        let fps = self.fps();
         let state = self.battle.get_or_insert_with(|| Battle::new(v));
         state.validate(v);
         self.adaptive
-            .reset_if_changed(self.profile.quality, self.profile.auto_quality, self.profile.fps);
+            .reset_if_changed(self.profile.quality, self.profile.auto_quality, fps);
         let plan = self.adaptive.plan(self.profile.quality);
         let q = plan.quality;
         state.cam.resize(frames.area, q.distance);
@@ -243,7 +245,7 @@ impl Client {
         }
         let scene = self
             .scene
-            .get_or_insert_with(|| Renderer::new(&self.graphics, &self.assets, q));
+            .get_or_insert_with(|| Renderer::acquire(&mut self.preparing, &self.graphics, &self.assets, q));
         scene.set_plan(plan.path);
         #[cfg(debug_assertions)]
         if let Ok(path) = std::env::var("W22_TEST_RENDER") {

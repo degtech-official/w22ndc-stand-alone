@@ -32,6 +32,8 @@ pub fn paint(side: usize) -> Vec3 {
         _ => Vec3::new(0.942, 0.416, 0.046),
     }
 }
+pub type Warmup = std::thread::JoinHandle<Renderer>;
+
 pub struct Renderer {
     gpu: gpu::Gpu,
     rigs: Rigs,
@@ -59,7 +61,23 @@ fn lights(at: Vec3, span: f32, q: Quality) -> (Mat4, Mat4) {
 }
 
 impl Renderer {
-    pub fn new(rs: &RenderState, root: &Path, q: Quality) -> Self {
+    // Start shader compilation while players are in the room. Keep one
+    // renderer per application and never touch the window from this worker.
+    pub fn warm(rs: &RenderState, root: &Path, q: Quality) -> Option<Warmup> {
+        let rs = rs.clone();
+        let root = root.to_path_buf();
+        std::thread::Builder::new()
+            .name("scene-prepare".into())
+            .spawn(move || Renderer::new(&rs, &root, q))
+            .ok()
+    }
+    pub fn acquire(ready: &mut Option<Warmup>, rs: &RenderState, root: &Path, q: Quality) -> Self {
+        ready
+            .take()
+            .and_then(|job| job.join().ok())
+            .unwrap_or_else(|| Self::new(rs, root, q))
+    }
+    fn new(rs: &RenderState, root: &Path, q: Quality) -> Self {
         let rigs = Rigs::new();
         let gpu = gpu::Gpu::new(rs, root, rigs.book.clone(), q);
         Self {

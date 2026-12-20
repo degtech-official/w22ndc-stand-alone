@@ -90,6 +90,8 @@ pub struct Client {
     sessions: sessions::Sessions,
     pub quit: bool,
     scene: Option<crate::scene::Renderer>,
+    preparing: Option<crate::scene::Warmup>,
+    pub display_millihertz: Option<u32>,
     battle: Option<battle::Battle>,
     editor: Option<editor::Editor>,
     assets: PathBuf,
@@ -97,6 +99,7 @@ pub struct Client {
     art: Arc<Art>,
     bridge: Option<Bridge>,
     online: bool,
+    core_ready: bool,
     page: Page,
     history: Vec<Page>,
     reel: Option<Reel>,
@@ -151,11 +154,14 @@ impl Client {
             battle: None,
             editor: None,
             scene: None,
+            preparing: None,
+            display_millihertz: None,
             graphics,
             assets,
             art,
             bridge,
             online: false,
+            core_ready: false,
             page: Page::Home,
             history: vec![],
             reel: None,
@@ -228,6 +234,7 @@ impl Client {
     fn incoming(&mut self, m: Response) {
         match m {
             Response::Home { available, .. } => {
+                self.core_ready = true;
                 self.online = available;
                 self.connect.busy = false;
                 if self.room.is_some() || self.view.is_some() {
@@ -238,6 +245,7 @@ impl Client {
                 self.battle = None;
                 self.editor = None;
                 self.scene = None;
+                self.preparing = None;
                 self.view = None;
                 self.previous = None;
                 self.alert = None;
@@ -273,6 +281,10 @@ impl Client {
                     self.waiting.clear();
                     self.alert = None;
                     self.sessions = Default::default();
+                    if self.scene.is_none() && self.preparing.is_none() {
+                        self.preparing =
+                            crate::scene::Renderer::warm(&self.graphics, &self.assets, self.profile.quality);
+                    }
                     self.goto(Page::Lobby);
                 }
                 self.room = Some(room);
@@ -407,7 +419,9 @@ impl Client {
         }
         self.poll_ai();
     }
-    pub fn blur(&mut self) {}
+    pub fn pause_sampling(&mut self) {
+        self.adaptive.pause_sampling();
+    }
     pub fn settled(&self) -> bool {
         let drawn = matches!(
             self.page,
@@ -419,7 +433,8 @@ impl Client {
         {
             delay = v.parse::<u128>().unwrap_or(900).min(50000)
         }
-        self.testing.is_empty()
+        self.core_ready
+            && self.testing.is_empty()
             && self.age.elapsed().as_millis() > delay
             && (!drawn || self.scene.as_ref().is_none_or(|s| !s.busy()))
             && self.reel.as_ref().is_none_or(|r| r.texture.is_some())
@@ -450,7 +465,7 @@ impl Client {
     }
     pub fn fps(&self) -> u16 {
         if self.view.is_some() || self.page == Page::Presets {
-            self.profile.fps
+            crate::adaptive::display_limit(self.profile.fps, self.display_millihertz)
         } else if self.reel.is_some() && !self.profile.reduced {
             48
         } else {
@@ -563,7 +578,7 @@ impl Client {
         }
         #[cfg(debug_assertions)]
         if let Some(name) = self.testing.strip_prefix("bay-") {
-            if self.age.elapsed().as_millis() < 480 {
+            if !self.core_ready {
                 return;
             }
             let path = std::env::var_os("W22_TEST_CAPTURE").expect("output path");

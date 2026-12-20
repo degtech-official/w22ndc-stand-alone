@@ -164,7 +164,7 @@ impl Battle {
             "factory",
             "Линии",
             format!(
-                "{} / {}",
+                "{}/{}",
                 v.lines.iter().filter(|l| l.job.is_some()).count(),
                 v.lines.len()
             ),
