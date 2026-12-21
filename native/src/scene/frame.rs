@@ -120,13 +120,91 @@ pub(crate) fn by_id<'a, T>(rows: &'a [T], key: impl Fn(&T) -> Id + 'a) -> impl F
     let find = positions(rows, key);
     move |id| find(id).map(|i| &rows[i])
 }
+#[path = "pacing.rs"]
+mod pacing;
+
+fn neighboring(a: &View, b: &View) -> bool {
+    a.seed == b.seed && a.side == b.side && (1..=15).contains(&(b.tick - a.tick))
+}
+
+#[derive(Default)]
+pub(crate) struct Timeline {
+    segment: Option<pacing::Segment>,
+    earlier: Vec<Body>,
+}
+
+impl Timeline {
+    pub(crate) fn observe(
+        &mut self,
+        earlier: Option<&View>,
+        previous: Option<&View>,
+        current: &View,
+        arrived: std::time::Instant,
+        rate: u8,
+        fps: u16,
+    ) {
+        self.earlier.clear();
+        let Some(prev) = previous.filter(|a| neighboring(a, current)) else {
+            self.segment = None;
+            return;
+        };
+        let gap = current.tick - prev.tick;
+        let period = std::time::Duration::from_secs_f64(gap as f64 / (HZ * i64::from(rate.max(1))) as f64);
+        let older = earlier.filter(|v| neighboring(v, prev) && prev.tick - v.tick == gap);
+        let last = older.and(self.segment);
+        let step = pacing::Segment::next(last, arrived, period, fps);
+        if step.needs_previous()
+            && let Some(view) = older
+        {
+            // Only poses are needed for the unfinished part of the last turn.
+            // Avoid keeping a third terrain, unit inventory and command queues.
+            self.earlier.extend(view.units.iter().map(|u| u.body));
+            self.earlier
+                .extend(view.contacts.iter().filter(|c| c.visible).map(|c| c.body));
+        }
+        self.segment = Some(step);
+    }
+
+    pub(crate) fn sample<'v>(
+        &self,
+        current: &'v View,
+        previous: Option<&View>,
+        now: std::time::Instant,
+    ) -> Sample<'v> {
+        let f = self.segment.map_or(1., |s| s.fraction(now));
+        let old = previous.filter(|a| neighboring(a, current));
+        Sample::between(current, old, f, if f < 0. { &self.earlier } else { &[] })
+    }
+}
+
+fn displayed(earlier: Option<Body>, previous: Option<Body>, current: Body, f: f32) -> Body {
+    let Some(prior) = previous else {
+        return current;
+    };
+    if f >= 0. {
+        return position(prior, current, f);
+    }
+    let start = earlier
+        .filter(|a| a.side == prior.side && a.hull == prior.hull)
+        .unwrap_or(prior);
+    let at = position(start, prior, 1. + f);
+    // Keep health, latest shot tick, attached cargo and all other non-spatial
+    // values current, including when a tow has just been released.
+    position(at, current, 0.)
+}
+
 impl<'a> Sample<'a> {
+    #[cfg(test)]
     pub fn new(v: &'a View, before: Option<&View>, since: f32, rate: f32) -> Self {
-        let old =
-            before.filter(|a| a.seed == v.seed && a.side == v.side && (1..=15).contains(&(v.tick - a.tick)));
+        let old = before.filter(|a| neighboring(a, v));
         let gap = old.map_or(0, |a| v.tick - a.tick);
         let f = (since * rate * HZ as f32 / gap.max(1) as f32).clamp(0., 1.);
+        Self::between(v, old, f, &[])
+    }
+    fn between(v: &'a View, old: Option<&View>, f: f32, earlier: &[Body]) -> Self {
+        let gap = old.map_or(0, |a| v.tick - a.tick);
         let tick = v.tick as f32 - gap as f32 * (1. - f);
+        let lead = by_id(earlier, |b| b.id);
         let mut actors = Vec::with_capacity(v.units.len() + v.contacts.len());
         let current_contacts = by_id(&v.contacts, |c| c.body.id);
         let mut add = |current: Body, prev: Option<Body>, source: Source<'a>| {
@@ -135,7 +213,7 @@ impl<'a> Sample<'a> {
                 return;
             }
             let prior = prev.unwrap_or(current);
-            let b = position(prior, current, f);
+            let b = displayed(lead(current.id).copied(), prev, current, f);
             let travel = current.travel - prior.travel;
             let peak = u.map_or(520., |u| (u.speed * gap / HZ).max(1) as f32);
             let speed = (travel as f32 / peak).clamp(0., 1.);
@@ -260,6 +338,45 @@ mod tests {
                 assert_eq!(lookup(id), entries.iter().find(|e| e.0 == id));
             }
         }
+    }
+    #[test]
+    fn early_pose_turns_on_the_observed_path_without_restoring_old_visibility_or_cargo() {
+        let start = Body {
+            at: pt(0, 0),
+            heading: 35900,
+            aim: 100,
+            travel: 0,
+            trailer: Some(Trailer {
+                kind: Part::HullS,
+                at: pt(-3200, 0),
+                heading: 35900,
+            }),
+            ..Body::center(0)
+        };
+        let turn = Body {
+            at: pt(120, 0),
+            heading: 100,
+            aim: 35900,
+            travel: 120,
+            ..start
+        };
+        let latest = Body {
+            at: pt(120, 100),
+            hp: 80,
+            shot_tick: 62,
+            trailer: None,
+            travel: 220,
+            ..turn
+        };
+        let pose = displayed(Some(start), Some(turn), latest, -0.5);
+        assert_eq!(
+            (pose.at, pose.heading, pose.aim, pose.travel),
+            (pt(60, 0), 0, 0, 60)
+        );
+        assert_eq!((pose.hp, pose.shot_tick, pose.trailer), (80, 62, None));
+        assert_eq!(displayed(Some(start), Some(turn), latest, 0.5).at, pt(120, 50));
+        assert_eq!(displayed(Some(start), None, latest, -0.5).at, latest.at);
+        assert_eq!(displayed(None, Some(turn), latest, -0.5).at, turn.at);
     }
     #[test]
     fn interpolation_takes_the_short_arc() {

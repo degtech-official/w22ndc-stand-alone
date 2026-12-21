@@ -67,7 +67,17 @@ impl Pose {
     }
 }
 
+// A fresh observation can arrive before the display reaches the previous
+// one. Keep the unwrapped wheel angles for exactly that unfinished turn.
+struct Prior {
+    before: Trailer,
+    then: i64,
+    from: Pose,
+    to: Pose,
+}
+
 struct Motion {
+    prior: Option<Prior>,
     before: Trailer,
     last: Trailer,
     then: i64,
@@ -83,6 +93,7 @@ impl Motion {
         let from = Pose::new(stage);
         let to = Pose::new((stage + (now - start) as f32).min(ATTACH));
         Self {
+            prior: None,
             before: t,
             last: t,
             then: start,
@@ -100,6 +111,12 @@ impl Motion {
         let distance = Vec2::new((t.at.x - old.at.x) as f32, (t.at.y - old.at.y) as f32) * 0.001;
         let chord = Vec2::from_angle(-mid).rotate(distance);
         let swing = 2. * (yaw * 0.5).sin();
+        self.prior = Some(Prior {
+            before: self.before,
+            then: self.then,
+            from: self.from,
+            to: self.to,
+        });
         self.from = self.to.unit();
         let driving = t.at != old.at || t.heading != old.heading;
         self.to = Pose {
@@ -119,19 +136,35 @@ impl Motion {
         self.then = self.now;
         self.now = tick;
     }
-    fn sample(&self, tick: f32) -> Pose {
-        if self.now == self.then {
-            return self.to;
+    fn segment(&self, tick: f32) -> (Trailer, Trailer, Pose, Pose, f32) {
+        let phase = |a: i64, b: i64| {
+            if b <= a {
+                1.
+            } else {
+                ((tick - a as f32) / (b - a) as f32).clamp(0., 1.)
+            }
+        };
+        if tick < self.then as f32
+            && let Some(p) = &self.prior
+        {
+            (p.before, self.before, p.from, p.to, phase(p.then, self.then))
+        } else {
+            (
+                self.before,
+                self.last,
+                self.from,
+                self.to,
+                phase(self.then, self.now),
+            )
         }
-        let f = ((tick - self.then as f32) / (self.now - self.then) as f32).clamp(0., 1.);
-        self.from.interpolate(self.to, f)
+    }
+    fn sample(&self, tick: f32) -> Pose {
+        let (_, _, from, to, phase) = self.segment(tick);
+        from.interpolate(to, phase)
     }
     fn trailer(&self, tick: f32) -> Trailer {
-        if self.now == self.then {
-            return self.last;
-        }
-        let k = ((tick - self.then as f32) / (self.now - self.then) as f32).clamp(0., 1.);
-        super::frame::trailer(Some(self.before), self.last, k)
+        let (before, last, _, _, phase) = self.segment(tick);
+        super::frame::trailer(Some(before), last, phase)
     }
 }
 
@@ -509,6 +542,21 @@ mod tests {
             let p = Vec2::new(f.axle * x, f.track * z);
             let chord = Vec2::from_angle(100. * RAD).rotate(p) - Vec2::from_angle(-100. * RAD).rotate(p);
             assert!((d - chord).length() < 1e-5);
+        }
+    }
+    #[test]
+    fn early_update_keeps_the_dolly_and_wheels_on_the_same_clock() {
+        let mut m = Motion::new(trailer(0, 35900), 120, None);
+        m.advance(trailer(120, 100), 126);
+        let half = m.sample(123.);
+        m.advance(trailer(220, 100), 132);
+        assert_eq!(m.trailer(123.), trailer(60, 0));
+        assert_eq!(m.trailer(126.), trailer(120, 100));
+        assert_eq!(m.trailer(129.), trailer(170, 100));
+        assert_eq!(m.trailer(163.), trailer(220, 100));
+        for (a, b) in m.sample(123.).tires.iter().zip(half.tires) {
+            assert_eq!(a.roll, b.roll);
+            assert_eq!(a.steer, b.steer);
         }
     }
     #[test]

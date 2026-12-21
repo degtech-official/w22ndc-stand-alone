@@ -339,12 +339,7 @@ impl Client {
         let q = plan.quality;
         state.cam.resize(frames.area, q.distance);
         let dt = self.last.elapsed().as_secs_f32().min(0.10);
-        let sample = Sample::new(
-            v,
-            self.previous.as_deref(),
-            self.received.elapsed().as_secs_f32(),
-            self.rate as f32,
-        );
+        let sample = self.timeline.sample(v, self.previous.as_deref(), Instant::now());
         state.track_camera(v, &sample);
         let active = self.page == Page::Battle;
         let mut actions = vec![];

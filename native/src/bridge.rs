@@ -33,7 +33,7 @@ pub fn core_path() -> Result<PathBuf> {
 pub struct Bridge {
     child: Child,
     tx: Sender<Request>,
-    rx: Receiver<Response>,
+    rx: Receiver<(Instant, Response)>,
     failed: bool,
 }
 impl Bridge {
@@ -83,6 +83,7 @@ impl Bridge {
                     if n == 0 {
                         break;
                     }
+                    let arrived = Instant::now();
                     let Ok(mut m) = serde_json::from_slice::<Response>(&line) else {
                         break;
                     };
@@ -95,7 +96,7 @@ impl Bridge {
                         Response::Room { .. } => cache.clear(),
                         _ => {}
                     }
-                    if replies.send(m).is_err() {
+                    if replies.send((arrived, m)).is_err() {
                         break;
                     }
                     line.clear();
@@ -111,12 +112,12 @@ impl Bridge {
     pub fn request(&self, r: Request) -> bool {
         self.tx.try_send(r).is_ok()
     }
-    pub fn next(&mut self) -> Option<Response> {
+    pub fn next(&mut self) -> Option<(Instant, Response)> {
         match self.rx.try_recv() {
             Ok(v) => Some(v),
             Err(TryRecvError::Disconnected) if !self.failed => {
                 self.failed = true;
-                Some(Response::err("CLOSED"))
+                Some((Instant::now(), Response::err("CLOSED")))
             }
             _ => None,
         }

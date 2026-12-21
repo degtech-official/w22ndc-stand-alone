@@ -815,9 +815,9 @@ fn measure_input(s: &mut Session, count: usize) {
             s.idle();
             let c = &s.app;
             // Conservative lower bound for interpolation at this frame.
-            let dt = s.frame_start.saturating_duration_since(c.received).as_secs_f32();
-            let scene =
-                crate::scene::frame::Sample::new(c.view.as_ref().unwrap(), c.previous.as_deref(), dt, 1.);
+            let scene = c
+                .timeline
+                .sample(c.view.as_ref().unwrap(), c.previous.as_deref(), s.frame_start);
             let b = scene.actor(id).unwrap().body;
             let at = c.battle.as_ref().unwrap().cam.project(b.at, b.lift);
             if at.distance(before) >= 1.0 {

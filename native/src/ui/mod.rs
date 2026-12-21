@@ -120,7 +120,7 @@ pub struct Client {
     room: Option<Room>,
     view: Option<Box<View>>,
     previous: Option<Box<View>>,
-    received: Instant,
+    timeline: crate::scene::frame::Timeline,
     paused: bool,
     waiting: Vec<usize>,
     rate: u8,
@@ -184,7 +184,7 @@ impl Client {
             room: None,
             view: None,
             previous: None,
-            received: now,
+            timeline: Default::default(),
             paused: false,
             waiting: vec![],
             rate: 1,
@@ -255,7 +255,12 @@ impl Client {
         self.history.clear();
         self.page = page
     }
+    #[cfg(all(test, debug_assertions))]
     fn incoming(&mut self, m: Response) {
+        self.incoming_at(m, Instant::now());
+    }
+
+    fn incoming_at(&mut self, m: Response, arrived: Instant) {
         match m {
             Response::Home { available, .. } => {
                 self.core_ready = true;
@@ -272,6 +277,7 @@ impl Client {
                 self.preparing = None;
                 self.view = None;
                 self.previous = None;
+                self.timeline = Default::default();
                 self.link = Default::default();
                 self.paused = false;
                 self.waiting.clear();
@@ -301,6 +307,7 @@ impl Client {
                     self.battle = None;
                     self.view = None;
                     self.previous = None;
+                    self.timeline = Default::default();
                     self.paused = false;
                     self.rate = 1;
                     self.waiting.clear();
@@ -335,7 +342,14 @@ impl Client {
                 } else if self.view.is_none() || self.page == Page::Lobby || self.page == Page::Results {
                     self.goto(Page::Battle)
                 }
-                self.received = Instant::now();
+                self.timeline.observe(
+                    self.previous.as_deref(),
+                    self.view.as_deref(),
+                    &view,
+                    arrived,
+                    self.rate,
+                    self.fps(),
+                );
                 self.previous = self.view.replace(view);
             }
             Response::State {
@@ -343,6 +357,10 @@ impl Client {
                 waiting,
                 rate,
             } => {
+                if paused != self.paused || rate != self.rate || self.waiting.is_empty() != waiting.is_empty()
+                {
+                    self.timeline = Default::default();
+                }
                 self.paused = paused;
                 self.rate = rate;
                 self.waiting = waiting;
@@ -464,8 +482,8 @@ impl Client {
                 }
             }
         }
-        while let Some(m) = self.bridge.as_mut().and_then(Bridge::next) {
-            self.incoming(m)
+        while let Some((time, m)) = self.bridge.as_mut().and_then(Bridge::next) {
+            self.incoming_at(m, time)
         }
         self.poll_ai();
     }

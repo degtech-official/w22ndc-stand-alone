@@ -31,7 +31,7 @@ fn run() -> Result<()> {
             let mut runtime = bridge::Bridge::spawn()?;
             let start = std::time::Instant::now();
             let available = loop {
-                if let Some(w22_protocol::wire::Response::Home { available, .. }) = runtime.next() {
+                if let Some((_, w22_protocol::wire::Response::Home { available, .. })) = runtime.next() {
                     break available;
                 }
                 anyhow::ensure!(start.elapsed().as_secs() < 30, "Core timeout");
