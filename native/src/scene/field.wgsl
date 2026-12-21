@@ -14,6 +14,7 @@ struct Scene {
 @group(1) @binding(3) var grain : sampler;
 @group(1) @binding(4) var fog : texture_2d<f32>;
 @group(1) @binding(5) var linear_edge : sampler;
+@group(1) @binding(6) var silt : texture_2d<f32>;
 
 struct In {
     @location(0) position:vec3f,
@@ -79,6 +80,31 @@ fn dim(world:vec3f,normal:vec3f)->f32{
     return mix(sample_shadow(c,0,bias),distant,smoothstep(0.87,0.98,edge));
 }
 fn grain_at(uv:vec2f,lod:f32)->vec4f{return textureSampleLevel(terrain,grain,uv,lod);}
+// Sample a fixed patch at each vertex of a triangular grid. Neighbouring
+// cells share two patches on their edge, so neither UVs nor lighting jump.
+fn soil_offset(tile:vec2f)->vec2f{
+    let t=fract(vec3f(tile.xyx)*vec3f(0.1031,0.1030,0.0973));
+    let p=t+vec3f(dot(t,t.yzx+vec3f(33.33)));
+    return fract((p.xx+p.yz)*p.zy);
+}
+fn soil_at(xz:vec2f, cell_size:f32, scale:f32, lod:f32)->vec4f{
+    let row=xz.y*1.1547005;
+    let grid=vec2f(xz.x-0.5*row,row)*cell_size;
+    let tile=floor(grid);
+    let xy=fract(grid);
+    let flip=xy.x+xy.y>1.;
+    let st=select(xy,1.-xy.yx,flip);
+    let bary=vec3f(max(0.,1.-st.x-st.y),st);
+    let power=bary*bary*bary;
+    let weights=power/dot(power,vec3f(1.));
+    let a=soil_offset(tile+select(vec2f(0.),vec2f(1.),flip));
+    let b=soil_offset(tile+vec2f(1.,0.));
+    let c=soil_offset(tile+vec2f(0.,1.));
+    let uv=xz*scale;
+    return weights.x*textureSampleLevel(silt,grain,uv+a,lod)
+          +weights.y*textureSampleLevel(silt,grain,uv+b,lod)
+          +weights.z*textureSampleLevel(silt,grain,uv+c,lod);
+}
 fn gamma_col(c:vec3f)->vec3f{
     let tone=c*(2.45*c+vec3f(0.04))/(c*(2.18*c+vec3f(0.59))+vec3f(0.17));
     return pow(clamp(tone,vec3f(0.),vec3f(1.)),vec3f(0.45454));
@@ -131,55 +157,39 @@ fn scatter(point:vec3f)->vec3f{
     var rough=clamp(f.surface.g,0.19,0.94);
     let base_lod=max(0.,scene.volume.w);
     if ground{
-        // Ground in metres. The broad bands establish a cool shale bed.
-        // Fine aggregate stays local, with denser gravel at the fissures.
-        let axis=vec2f(0.829,0.559);
-        let rotated=vec2f(dot(f.world.xz,axis),dot(f.world.xz,vec2f(-axis.y,axis.x)));
-        let region=grain_at(rotated*0.00326+vec2f(0.283),0.);
-        let ridge=grain_at(f.world.zx*vec2f(0.0092,0.0071)+0.0014*region.gb,max(0.,base_lod-1.6));
-        let b=grain_at(rotated*0.0482+ridge.gb*0.0015,base_lod);
-        let pale=smoothstep(0.27,0.73,0.54*region.g+0.307*ridge.g+0.153*region.b);
-        let face=1.-smoothstep(0.775,0.998,n.y);
-        let section=ridge.g+0.151*b.g+0.084*region.g;
-        let seam=abs(section-0.554);
-        let shelf=smoothstep(0.436,0.53,section);
-        let fracture=smoothstep(0.367,0.659,b.b);
-        let crack=(1.-smoothstep(0.002,0.019,seam))*fracture;
-        let base=mix(vec3f(0.034,0.056,0.088),vec3f(0.089,0.127,0.164),pale);
-        c=mix(base,vec3f(0.068,0.076,0.097),face);
-        c*=(0.792+0.115*b.b+0.168*b.g+0.106*shelf-0.153*crack)*f.albedo.r;
-        let mica=grain_at(f.world.xz*0.173+0.0024*ridge.gb,base_lod+1.35);
-        let stain=smoothstep(0.46,0.732,ridge.g*0.6+b.g*0.323+region.g*0.077);
-        c=mix(c,vec3f(0.151,0.104,0.073),0.226*stain);
-        let gravel=smoothstep(0.596,0.826,mica.g);
-        let powder=smoothstep(0.36,0.773,b.g*0.41+mica.g*0.59);
-        c*=0.813+0.248*mica.b+0.144*powder+0.081*gravel;
-        if materials>0.5{
-            let grit=grain_at(f.world.zx*0.0923+0.0017*ridge.gb,base_lod+0.78);
-            let grit_height=smoothstep(0.613,0.851,grit.g);
-            let relief=vec2f(mica.r+grit_height*0.27,mica.a-grit_height*0.224)-vec2f(0.5);
-            let band=grain_at(rotated*vec2f(0.028,0.139)+0.003*region.gb,base_lod+0.43);
-            let flank=1.-smoothstep(0.04,0.23,seam);
-            n=normalize(n+vec3f(relief.x,0.,relief.y)*0.328);
-            c*=0.774+0.308*grit.b+0.174*band.g-0.147*crack;
-            if materials>1.5{
-                // Read a short height gradient across the coarse aggregate.
-                // Coarser mip levels replace it as the camera pulls away.
-                let at=f.world.xz*vec2f(0.052,0.064)+0.0018*region.gb;
-                let sand=grain_at(at,base_lod+0.19);
-                let spacing=min(0.0032,max(0.00085,scene.volume.x*0.05));
-                let east=grain_at(at+vec2f(spacing,0.),base_lod+0.19);
-                let south=grain_at(at+vec2f(0.,spacing),base_lod+0.19);
-                let layer=vec2f(sand.b)-vec2f(east.b,south.b);
-                let detail=1.-smoothstep(0.025,0.125,scene.volume.x);
-                let grit_scale=(0.44+0.92*flank+0.85*face)*detail;
-                n=normalize(n+vec3f(layer.x,0.,layer.y)*grit_scale);
-                let dark=(1.-smoothstep(0.06,0.365,sand.b))*grit_scale;
-                let bright=smoothstep(0.56,0.947,sand.b)*grit_scale;
-                let oxide=smoothstep(0.659,0.888,band.g*0.55+grit.g*0.45);
-                c*=(1.-0.339*dark+0.327*bright)*(0.995+0.232*(grit.a-0.5)*detail);
-                c+=oxide*vec3f(0.058,0.023,0.009);
-                n=normalize(n+vec3f(b.g-0.5,0.,band.b-0.5)*(0.105+0.145*flank));
+        // The large scan covers 25 m. At close range the fourth channel
+        // supplies a second bed of small angular stones. Both stay fixed
+        // to the plateau as the camera moves, including across mip levels.
+        let p=f.world.xz;
+        let lod=scene.volume.y;
+        let region=textureSampleLevel(silt,grain,p*0.00431+vec2f(0.76,0.48),max(4.5,lod-0.9));
+        var earth:vec4f;
+        if materials<0.5 {
+            // Use one patch on low-end GPUs. The broad region already
+            // sampled for mineral colour breaks up obvious repetitions.
+            let uv_low=p*0.04+(region.gb-vec2f(0.47,0.537))*0.31;
+            earth=textureSampleLevel(silt,grain,uv_low,max(1.,lod));
+        }else{
+            earth=soil_at(p,0.0691,0.04,max(0.,lod));
+        }
+        let slope=1.-smoothstep(0.75,0.998,n.y);
+        let mineral=smoothstep(0.260,0.687,region.r-0.047*earth.r+0.12*slope);
+        let wear=smoothstep(0.206,0.82,earth.r);
+        let deposit=mix(vec3f(0.044,0.071,0.113),vec3f(0.085,0.107,0.144),mineral);
+        let exposed=mix(vec3f(0.036,0.053,0.081),vec3f(0.091,0.092,0.108),wear);
+        c=mix(deposit,exposed,0.097+0.756*slope);
+        c*=(0.676+0.563*earth.r+0.084*wear)*f.albedo.r;
+        if materials>0.5 && !tactical{
+            let tilt=earth.gb-vec2f(0.47059,0.53725);
+            n=normalize(n+vec3f(tilt.x,0.,tilt.y)*(1.08+0.746*slope));
+            let close=1.-smoothstep(0.018,0.081,scene.volume.x);
+            let amount=select(0.73,0.96,materials>1.5)+0.195*mineral+0.08*slope;
+            if close>0.{
+                let fine_lod=max(select(1.,0.,materials>1.5),lod+3.04);
+                let grit=soil_at(p,0.338,0.341,fine_lod).a;
+                let rust=smoothstep(0.514,0.851,grit)*(0.24+mineral);
+                c*=1.+close*amount*(grit-0.51);
+                c+=vec3f(0.049,0.019,0.003)*(close*rust);
             }
         }
         let border=max(abs(f.world.x),abs(f.world.z));
@@ -197,17 +207,61 @@ fn scatter(point:vec3f)->vec3f{
         rough=0.49;metal=0.31;
     }else{
         if k>7.05 && k<7.5 && n.y>0.792 {
-            let at=(f.local.xz+vec2f(0.5))*vec2f(5.,2.);
-            let along=min(fract(at),vec2f(1.)-fract(at));
-            let fine=min(along.x,along.y);
-            let lod=smoothstep(0.03,1.1,scene.volume.x);
-            let seam=1.-smoothstep(0.004,0.012+lod*0.015,fine);
-            let edge=smoothstep(0.012,0.017,fine)*(1.-smoothstep(0.017,0.026,fine));
-            let pin=1.-smoothstep(0.006,0.019,length(along-vec2f(0.057)));
-            let tile=fract(dot(floor(at),vec2f(0.717,0.631)));
-            c*=(0.74+0.225*tile)*(1.-0.77*seam-0.56*pin+0.248*edge);
-            metal=0.39;
-            rough=0.637;
+            // Five pairs of precast slabs per lane. All edge distances and
+            // paint widths below are in metres, with a pixel-wide falloff.
+            let lane=f.local.xz*vec2f(15.78,6.21);
+            let metre=abs(lane);
+            let square=(f.local.xz+vec2f(0.5))*vec2f(5.,2.);
+            let tile=fract(dot(floor(square),vec2f(0.717,0.631)));
+            let panel=fract(square)-vec2f(0.5);
+            let to_joint=(0.5-abs(panel))*vec2f(3.156,3.105);
+            let px=clamp(scene.volume.x,0.004,0.12);
+            let grain_lod=max(0.,scene.volume.y+1.414);
+            let wash=textureSampleLevel(silt,grain,f.world.xz*0.1047,grain_lod);
+            let cracks=0.005*(wash.r-0.5);
+            let dist=min(to_joint.x,to_joint.y)+cracks;
+            let inset=1.-smoothstep(0.019-px,0.024+px,dist);
+            let lip=(1.-smoothstep(0.046,0.058+px,dist))*(1.-inset);
+            let head=length(to_joint-vec2f(0.166));
+            let pin=1.-smoothstep(0.049-px,0.054+px,head);
+            let screw=1.-smoothstep(0.022-px,0.028+px,head);
+            let stain=1.-smoothstep(0.064,0.21,head);
+            c*=vec3f(1.33,1.091,0.881)*(0.813+0.236*tile);
+            c*=(0.709+0.609*wash.r)*(1.-0.727*inset+0.38*lip-0.191*stain);
+            c=mix(c,vec3f(0.015,0.021,0.032),pin)+vec3f(0.154,0.136,0.101)*screw;
+            // Recessed drain grating at the rear, paint at the apron.
+            let end=1.-smoothstep(2.518-px,2.567+px,metre.y);
+            let slot=1.-smoothstep(0.196-px,0.213+px,abs(metre.x-7.276));
+            let trim=slot*end;
+            let rear=lane.x<0.;
+            let rib=abs(fract(lane.y*6.86)-0.5);
+            let ribs=1.-smoothstep(0.156-2.18*px,0.226+2.18*px,rib);
+            let grate=mix(ribs,0.382,smoothstep(0.032,0.079,px));
+            let stripe=abs(fract((lane.y+lane.x)*1.376)-0.5);
+            let mark=smoothstep(0.219-px,0.249+px,stripe);
+            let track_end=1.-smoothstep(6.74-px,6.98+px,abs(lane.x+0.2));
+            let trench=abs(metre.y-2.309);
+            let contact=(1.-smoothstep(0.041,0.449,trench))*track_end;
+            let soot=(0.269+0.342*wash.r)*contact*contact;
+            let ledge=(1.-smoothstep(0.081,0.116+px,trench))*track_end;
+            c*=1.-soot-0.18*ledge;
+            c+=vec3f(0.024,0.014,0.008)*contact;
+            let paint=mix(vec3f(0.031,0.044,0.053),vec3f(0.751,0.359,0.084),mark);
+            let grille=mix(vec3f(0.018,0.028,0.046),vec3f(0.158,0.202,0.26),grate);
+            c=mix(c,select(paint,grille,rear),trim*(0.684+0.302*wash.r));
+            metal=0.186+0.389*trim;
+            rough=0.707+0.102*wash.r-0.206*trim;
+            if materials>0.5 {
+                let speck=textureSampleLevel(silt,grain,f.world.xz*0.3841,grain_lod+1.92).a;
+                let signal=1.-smoothstep(0.028,0.104,px);
+                c*=1.+signal*0.674*(speck-0.493);
+                let exposed=smoothstep(0.634,0.882,speck)*(0.26+lip);
+                c+=vec3f(0.092,0.066,0.046)*exposed*signal;
+                let nick=smoothstep(0.695,0.905,speck+wash.r*0.23);
+                c=mix(c,f.albedo*0.65,select(mark,grate,rear)*trim*signal*nick*0.56);
+                let tangent=wash.gb-vec2f(0.47,0.537);
+                n=normalize(n+vec3f(tangent.x,0.,tangent.y)*0.328);
+            }
         }
         let q=f.local.xz+f.local.y*vec2f(0.36,1.21);
         if materials>0.5{

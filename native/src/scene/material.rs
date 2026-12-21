@@ -168,7 +168,35 @@ impl Bake {
         tile
     }
 }
+// Channels are aerial albedo, tangent X/Z and close gravel albedo.
+// The 11 precomputed mip levels are shared across all quality settings.
+fn ground(d: &Device, q: &Queue) -> TextureView {
+    const EDGE: u32 = 1024;
+    const LEVELS: u32 = EDGE.ilog2() + 1;
+    const BYTES: usize = ((EDGE as usize * EDGE as usize * 4 - 1) / 3) * 4;
+    static DATA: &[u8; BYTES] = include_bytes!("quarry.bin");
+    let tile = texture(
+        d,
+        "plateau",
+        COLOR,
+        [EDGE; 2],
+        1,
+        LEVELS,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+    );
+    let mut remaining = &DATA[..];
+    for mip in 0..LEVELS {
+        let w = EDGE >> mip;
+        let (level, next) = remaining.split_at((w * w * 4) as usize);
+        upload(q, &tile, mip, w, 4, level);
+        remaining = next;
+    }
+    debug_assert!(remaining.is_empty());
+    tile.create_view(&Default::default())
+}
+
 pub(super) struct Materials {
+    ground: TextureView,
     cache: [Option<TextureView>; 3],
     worker: Option<Receiver<(u8, TextureView)>>,
     program: Option<Bake>,
@@ -183,14 +211,15 @@ impl Materials {
             on_processor(d, q, 512)
         };
         Self {
+            ground: ground(d, q),
             cache: [Some(base), None, None],
             worker: None,
             program,
             current: 0,
         }
     }
-    pub fn view(&self) -> &TextureView {
-        self.cache[self.current as usize].as_ref().unwrap()
+    pub fn views(&self) -> [&TextureView; 2] {
+        [self.cache[self.current as usize].as_ref().unwrap(), &self.ground]
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()

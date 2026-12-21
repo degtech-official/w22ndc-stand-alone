@@ -88,10 +88,16 @@ impl Textures {
                 entry(3, sampler),
                 entry(4, image),
                 entry(5, sampler),
+                entry(6, image),
             ],
         })
     }
-    pub fn new(rs: &RenderState, layout: &BindGroupLayout, config: [u8; 2], soil: &TextureView) -> Self {
+    pub fn new(
+        rs: &RenderState,
+        layout: &BindGroupLayout,
+        config: [u8; 2],
+        [paint, stone]: [&TextureView; 2],
+    ) -> Self {
         let d = &rs.device;
         let width = [1, 1024, 1536][config[1] as usize];
         let map = texture(
@@ -155,7 +161,7 @@ impl Textures {
                 },
                 BindGroupEntry {
                     binding: 2,
-                    resource: BindingResource::TextureView(soil),
+                    resource: BindingResource::TextureView(paint),
                 },
                 BindGroupEntry {
                     binding: 3,
@@ -168,6 +174,10 @@ impl Textures {
                 BindGroupEntry {
                     binding: 5,
                     resource: BindingResource::Sampler(&bilinear),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(stone),
                 },
             ],
         });

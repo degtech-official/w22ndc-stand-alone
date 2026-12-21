@@ -195,7 +195,7 @@ impl Gpu {
     pub fn new(rs: &RenderState, root: &Path, book: Arc<Catalog>, q: Quality) -> Self {
         let programs = Programs::new(rs);
         let materials = Materials::new(&rs.device, &rs.queue);
-        let textures = Textures::new(rs, &programs.layout, [0, q.shadows], materials.view());
+        let textures = Textures::new(rs, &programs.layout, [0, q.shadows], materials.views());
         let mut geometry = BTreeMap::new();
         let mut pressure = false;
         for (k, a) in [(Key::Cube, Asset::cube()), (Key::Plane, Asset::plane())] {
@@ -319,7 +319,7 @@ impl Gpu {
         );
         let config = [level, q.shadows];
         if self.textures.config != config {
-            self.textures = Textures::new(&self.rs, &self.programs.layout, config, self.materials.view());
+            self.textures = Textures::new(&self.rs, &self.programs.layout, config, self.materials.views());
         }
         self.textures.update(&self.rs.queue, visible);
         if let Some(map) = map

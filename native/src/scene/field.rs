@@ -153,7 +153,7 @@ impl Renderer {
             self.prints.sync(v, &mut self.rigs);
         }
         if !cam.icons {
-            super::quarry::scree(g, cam, q.materials);
+            super::quarry::scree(g, cam, q.materials, &v.shop.yard);
             if q.effects > 0 {
                 self.prints.draw(g, cam, frame.tick);
             }
@@ -459,7 +459,9 @@ impl Renderer {
         let scale = q.scale as f32 * 0.01 * pixels;
         let width = (cam.area.width() * scale).round().max(1.) as u32;
         let height = (cam.area.height() * scale).round().max(1.) as u32;
-        let level = (512. * 2f32.powi(q.materials as i32) * 0.047 / (cam.scale * 1000. * scale)).log2();
+        let metres = 1. / (cam.scale * 1000. * scale);
+        let level = (512. * 2f32.powi(q.materials as i32) * 0.047 * metres).log2();
+        let ground_lod = (1024. / 25. * metres).log2();
         let shadows = if cam.icons { 0. } else { q.shadows as f32 };
         let scene = Scene {
             view,
@@ -473,7 +475,7 @@ impl Renderer {
                 if cam.icons { 2. } else { 0. },
             ),
             flash,
-            volume: Vec4::new(1. / (cam.scale * 1000. * scale), 0., 0., level),
+            volume: Vec4::new(metres, ground_lod, 0., level),
         };
         g.render([width, height], scene)
     }

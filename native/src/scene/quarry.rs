@@ -2,7 +2,7 @@
 //! hidden unit is sampled to distribute the fine debris.
 use super::{camera::Camera, gpu::Gpu, mesh::Key, motion};
 use glam::{Mat4, Quat, Vec3};
-use w22_protocol::math::{EDGE, pt};
+use w22_protocol::math::{Block, EDGE, pt};
 
 fn variation(x: i64, z: i64, seed: u64) -> u32 {
     let a = (x as u32).wrapping_mul(0x6643cc5d) ^ (z as u32).wrapping_mul(0xae1c512d);
@@ -12,7 +12,7 @@ fn variation(x: i64, z: i64, seed: u64) -> u32 {
     d ^ (d >> 16)
 }
 
-pub(super) fn scree(g: &mut Gpu, cam: &Camera, quality: u8) {
+pub(super) fn scree(g: &mut Gpu, cam: &Camera, quality: u8, yard: &Block) {
     let ppm = cam.scale * 1000.;
     let density = ((ppm - 9.) * 0.115).clamp(0., 1.);
     if density < 0.01 {
@@ -50,6 +50,11 @@ pub(super) fn scree(g: &mut Gpu, cam: &Camera, quality: u8) {
             if s * ppm < limit {
                 continue;
             }
+            // The outermost fragment can extend a little over 40 cm
+            // from the cluster centre. Only the player's slab is drawn.
+            if yard.contains(p, 450) {
+                continue;
+            }
             let h = cam.world(p, -7.);
             let mut color = match (angles >> 5) & 15 {
                 0 => Vec3::new(0.183, 0.113, 0.069),
@@ -76,7 +81,7 @@ pub(super) fn scree(g: &mut Gpu, cam: &Camera, quality: u8) {
 
 // Clusters at the base of an observed rock face. The largest pieces
 // stay on its inside edge. Loose fragments beyond it are ground detail.
-pub(super) fn foot(g: &mut Gpu, cam: &Camera, b: &w22_protocol::math::Block, quality: u8) {
+pub(super) fn foot(g: &mut Gpu, cam: &Camera, b: &Block, quality: u8) {
     let ppm = cam.scale * 1000.;
     let density = ((ppm - 8.) * 0.095).clamp(0., 1.);
     if density < 0.028 {
