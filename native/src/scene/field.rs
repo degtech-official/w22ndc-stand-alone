@@ -83,7 +83,7 @@ fn base(g: &mut Gpu, cam: &Camera, b: Body, q: Quality, t: f32) {
         );
     }
     g.articulate(&key, matrix, side, Vec4::Y, |node| {
-        if node.name == "Signal tower" {
+        if matches!(node.name.as_str(), "Signal tower" | "Array") {
             node.local * Mat4::from_rotation_y(t * 0.78)
         } else {
             node.local

@@ -134,71 +134,20 @@ fn traction(u: &Unit, field: &Field, end: Pos, speed: i64) -> i64 {
     speed.min(watts * 1000 / resistance)
 }
 
-// During an automatic return, give a crossing tractor room to swing its drawbar.
-// A stopped or abandoned vehicle cannot keep the right of way indefinitely.
-fn yielding(u: &Unit, end: Pos, bodies: &[Body]) -> bool {
-    let b = u.body;
-    if b.trailer.is_none() {
-        return false;
+fn obstruction(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, blocks: &[Block], bodies: &[Body]) {
+    t.wait = Wait::Traffic;
+    u.systems.velocity = 0;
+    if u.blocked != Wait::Traffic {
+        p.event(tick, "HITCH_BLOCKED", u.body.id);
     }
-    let ahead = b.at.towards(end, 4900);
-    bodies.iter().any(|o| {
-        o.id < b.id
-            && o.side == b.side
-            && !o.air
-            && o.hp > 0
-            && o.trailer.is_some()
-            && o.riding == 0
-            && b.at.range2(o.at) < sq(8700)
-            && {
-                let crossing = |at: Pos, r: i64| {
-                    ahead.range2(at) < b.at.range2(at)
-                        && Block::new(o.id, at, r, r, 0).intersects(b.at, ahead, b.radius + 1450)
-                };
-                o.radius > 0 && crossing(o.at, o.radius)
-                    || o.trailer.is_some_and(|t| {
-                        let (ends, width) = t.sections();
-                        ends.into_iter().any(|at| crossing(at, width))
-                    })
-            }
-    })
-}
-
-// A returning truck stops as soon as the crane can reach it. Route around
-// parked allies early, before a long train is pinned to the centre's corner.
-fn approach_yard(u: &Unit, to: Pos, next: Pos, blocks: &[Block], bodies: &[Body]) -> Option<Vec<Pos>> {
-    let b = u.body;
-    let r = crate::towing::clearance(u);
-    let mut scene = None;
-    for o in bodies {
-        if o.id == b.id
-            || o.side != b.side
-            || o.air
-            || o.hp <= 0
-            || o.riding != 0
-            || o.at.range2(to) > sq(21000)
-        {
-            continue;
-        }
-        let mut add = |at, radius| {
-            let bb = Block::new(o.id, at, radius + 690, radius + 690, 0);
-            if !bb.contains(b.at, r) && (bb.intersects(b.at, next, r) || bb.intersects(b.at, to, r)) {
-                scene.get_or_insert_with(|| blocks.to_vec()).push(bb)
-            }
-        };
-        if o.radius > 0 {
-            add(o.at, o.radius);
-        }
-        if let Some(t) = o.trailer {
-            let (ends, width) = t.sections();
-            for point in ends {
-                add(point, width)
-            }
-        }
+    u.blocked = Wait::Traffic;
+    t.stuck += 1;
+    if t.stuck % HZ == 16
+        && let Some(target) = t.to
+        && let Some(route) = crate::traffic::pull_clear(u, target, blocks, bodies)
+    {
+        t.route = route;
     }
-    let scene = scene?;
-    let route = crate::space::route(b.at, to, &scene, r);
-    (route.len() > 1 && route.last() == Some(&to)).then_some(route)
 }
 
 pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field, bodies: &[Body]) -> bool {
@@ -254,14 +203,6 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         t.route = crate::towing::path(u, to, blocks, bodies)
     }
     let returning = t.cycle && !u.body.air && to == dock(p);
-    if returning
-        && (tick + u.body.id) % 18 == 0
-        && u.body.at.range2(to) < sq(23600)
-        && let Some(&next) = t.route.first()
-        && let Some(clear) = approach_yard(u, to, next, blocks, bodies)
-    {
-        t.route = clear;
-    }
     let Some(&end) = t.route.first() else {
         t.retry = tick + HZ;
         if u.blocked != Wait::Path {
@@ -271,7 +212,12 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         t.wait = Wait::Path;
         return false;
     };
-    if returning && t.stuck < 10 * HZ && yielding(u, end, bodies) {
+    if returning && t.stuck < 10 * HZ && crate::traffic::yielding(u, end, bodies) {
+        if t.stuck == HZ
+            && let Some(route) = crate::traffic::pull_clear(u, to, blocks, bodies)
+        {
+            t.route = route;
+        }
         u.systems.velocity = 0;
         u.blocked = Wait::Traffic;
         t.wait = Wait::Traffic;
@@ -311,12 +257,7 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         let next_body = u.body;
         if !crate::towing::follow(u, next_body, blocks, bodies) {
             u.body.heading = before;
-            t.wait = Wait::Traffic;
-            u.systems.velocity = 0;
-            if u.blocked != Wait::Traffic {
-                p.event(tick, "HITCH_BLOCKED", u.body.id)
-            }
-            u.blocked = Wait::Traffic;
+            obstruction(tick, p, u, t, blocks, bodies);
             return false;
         }
     }
@@ -360,11 +301,29 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         return false;
     }
     let mut to_move = u.body.at.towards(end, length);
-    if !can_move(u.body, to_move, blocks, bodies) {
+    let free = can_move(u.body, to_move, blocks, bodies);
+    if !free {
         t.stuck += 1;
         t.wait = Wait::Traffic;
+        // By the time the tractor is nose to nose with another truck a
+        // sideways step can trap the tongue of either trailer. Steer out
+        // under power, checking the whole train before choosing the turn.
+        if returning
+            && t.stuck % 45 == 4
+            && u.body.at.range2(to) > sq(38000)
+            && let Some(route) = crate::traffic::pull_clear(u, to, blocks, bodies)
+        {
+            t.route = route;
+            u.systems.velocity = 0;
+            return false;
+        }
         if t.stuck % 45 == 0 {
-            let alternative = reroute(u.body, to, blocks, bodies);
+            let alternative = if returning {
+                crate::traffic::park(p, u, blocks, bodies, true)
+            } else {
+                None
+            }
+            .unwrap_or_else(|| reroute(u.body, to, blocks, bodies));
             if !alternative.is_empty() {
                 t.route = alternative
             }
@@ -385,8 +344,6 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
             return false;
         };
         to_move = side;
-    } else {
-        t.stuck = 0
     }
     if u.body.trailer.is_some() {
         let next_body = Body {
@@ -394,14 +351,12 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
             ..u.body
         };
         if !crate::towing::follow(u, next_body, blocks, bodies) {
-            t.wait = Wait::Traffic;
-            u.systems.velocity = 0;
-            if u.blocked != Wait::Traffic {
-                p.event(tick, "HITCH_BLOCKED", u.body.id)
-            }
-            u.blocked = Wait::Traffic;
+            obstruction(tick, p, u, t, blocks, bodies);
             return false;
         }
+    }
+    if free {
+        t.stuck = 0;
     }
     let ground = field.map.ground(to_move);
     if u.body.air {

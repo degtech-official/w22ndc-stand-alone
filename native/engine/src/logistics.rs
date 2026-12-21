@@ -11,7 +11,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use w22_protocol::{
     carrying::{haul_margin, load as room},
-    catalog::{Hull, Item, Part},
+    catalog::{Item, Part},
     math::*,
     orders::Op,
     state::*,
@@ -130,10 +130,7 @@ pub fn prepare(tick: i64, p: &mut Player, u: &mut Unit, other: Option<Body>, sce
         u.program.as_mut().unwrap().stage = stage;
         automatic(p, u, task, b.target);
     } else if b.stage == Stage::Back {
-        let impedes = p.shop.lanes.iter().enumerate().any(|(i, _)| {
-            let gate = p.shop.gate_for(i, Hull::L);
-            u.body.at.range2(gate) < sq(u.body.radius + Hull::L.spec().radius + 100)
-        });
+        let impedes = crate::traffic::at_gate(p, u.body.at, u.body.radius);
         if !p.near(u) || impedes {
             travel(p, u, Task::travel(dock(p)).recurring());
             return;

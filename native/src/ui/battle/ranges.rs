@@ -152,7 +152,12 @@ impl Battle {
             } else if !u.online() {
                 "Машина недоступна".to_string()
             } else if u.rounds() == 0 {
-                "Магазин пуст".to_string()
+                if u.has(TaskKind::Reload) {
+                    "Смена магазина"
+                } else {
+                    "Магазин пуст"
+                }
+                .to_string()
             } else {
                 match part {
                     Band::Short(delta) => format!("Отойти на {}", metres(delta)),

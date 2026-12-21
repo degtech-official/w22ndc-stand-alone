@@ -210,7 +210,11 @@ impl Battle {
                 }
                 let target = cam.project(point, 0);
                 let r = (9. + dt * 24.) * s;
-                let c = if op == Op::Attack { RED } else { BLUE };
+                let c = if matches!(op, Op::Attack | Op::Salvo) {
+                    RED
+                } else {
+                    BLUE
+                };
                 p.p.add(EllipseShape::stroke(
                     target,
                     vec2(r, r * cam.cos),
@@ -391,19 +395,8 @@ impl Battle {
             if cam.icons {
                 symbol(p, at, "base", 12. * s, ink, selected(focus));
             } else {
-                let pos = at - vec2(0., 7200. * cam.scale + 14. * s);
-                captions.add(
-                    pos,
-                    "base",
-                    if body.side == v.side {
-                        "Командный центр"
-                    } else {
-                        "Центр противника"
-                    },
-                    ink,
-                    Priority::Structure,
-                );
-                health(p, pos + vec2(0., 12. * s), s, 91. * s, body.hp, body.max_hp, ink);
+                let pos = at - vec2(0., 5700. * cam.scale + 18. * s);
+                captions.center(pos, body, body.side == v.side, selected(focus));
             }
         };
         center(&mut captions, v.center, Focus::Center);
@@ -591,7 +584,7 @@ impl Battle {
                     p.icon("signal", off, 14. * s, RED)
                 } else if u.energy * 5 < u.max_energy {
                     p.icon("bolt", off, 14. * s, AMBER)
-                } else if b.weapon.is_some() && u.reserve() + u.rounds() == 0 {
+                } else if ammunition::empty(u) {
                     p.icon("ammo", off, 14. * s, RED)
                 }
                 if u.scan_until > v.tick {
@@ -638,10 +631,6 @@ impl Battle {
                     }
                     trail(p, last, mouse, BLUE, s, true);
                 }
-                if self.mode == Some(Op::Salvo) {
-                    let d = 8000. * cam.scale;
-                    ring(p, mouse, vec2(d, d * cam.cos), s, AMBER, time);
-                }
                 if (!self.selection.is_empty() && self.hover.is_some()
                     || self.mode.is_some()
                     || self.selection.is_empty()
@@ -662,7 +651,12 @@ impl Battle {
                             }
                         })
                         .count();
-                    let hint = if self.special != Mode::Normal {
+                    let mut ink = if matches!(op, Op::Attack | Op::Salvo) {
+                        RED
+                    } else {
+                        BLUE
+                    };
+                    let mut hint = if self.special != Mode::Normal {
                         match self.special {
                             Mode::Relay => "Цепь связи",
                             Mode::Component => "Выбрать узел",
@@ -675,15 +669,36 @@ impl Battle {
                     } else {
                         order_name(op).into()
                     };
+                    if op == Op::Salvo && self.special == Mode::Normal {
+                        let at = Self::destination(v, self.hover, cam.pick(mouse));
+                        let d = 8000. * cam.scale;
+                        let center = cam.project(at, 0);
+                        let friendly = v.center.at.range2(at) < 8000 * 8000
+                            || v.units
+                                .iter()
+                                .any(|u| !u.body.air && u.body.at.range2(at) < 8000 * 8000);
+                        let airborne = matches!(self.hover,Some(Focus::Contact(id)) if v.contact(id).is_some_and(|c|c.visible&&c.body.air));
+                        let spotter = v.units.iter().any(|u| {
+                            u.linked
+                                && u.online()
+                                && u.component(Part::Locator)
+                                && u.body.at.range2(at) <= u.sight().pow(2)
+                        });
+                        if friendly {
+                            hint = "Свои в зоне залпа".into()
+                        } else if airborne {
+                            hint = "Только по земле".into()
+                        } else if !spotter {
+                            hint = "Нужен локатор".into()
+                        } else {
+                            ink = AMBER
+                        }
+                        ring(p, center, vec2(d, d * cam.cos), s, ink, time);
+                        p.p.circle_stroke(center, 4. * s, Stroke::new(s * 1.6, ink));
+                    }
                     let label = (mouse + vec2(52., 27.) * s)
                         .clamp(r.area.min + vec2(86., 18.) * s, r.area.max - vec2(86., 18.) * s);
-                    captions.add(
-                        label,
-                        "mouse",
-                        &hint,
-                        if op == Op::Attack { RED } else { BLUE },
-                        Priority::Pointer,
-                    );
+                    captions.add(label, "mouse", &hint, ink, Priority::Pointer);
                 }
             }
         }

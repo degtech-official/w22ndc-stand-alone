@@ -157,7 +157,18 @@ pub fn route(from: Pos, to: Pos, blocks: &[Block], r: i64) -> Vec<Pos> {
     if clear(from, end, r, blocks) {
         return vec![end];
     }
-    let mut nodes = vec![from, end];
+    to_any(from, &[end], blocks, r)
+}
+
+// Several points on the crane's reach may be clear. Search once for the
+// nearest reachable point, rather than routing each vehicle to the same spot.
+// All ends are already legal and their order breaks ties deterministically.
+pub(crate) fn to_any(from: Pos, ends: &[Pos], blocks: &[Block], r: i64) -> Vec<Pos> {
+    if ends.is_empty() || !legal(from, r, blocks) {
+        return vec![];
+    }
+    let mut nodes = vec![from];
+    nodes.extend_from_slice(ends);
     for b in blocks {
         for sx in [-1, 1] {
             for sy in [-1, 1] {
@@ -181,9 +192,9 @@ pub fn route(from: Pos, to: Pos, blocks: &[Block], r: i64) -> Vec<Pos> {
         else {
             return vec![];
         };
-        if v == 1 {
+        if v != 0 && v <= ends.len() {
             let mut out = vec![];
-            let mut i = 1;
+            let mut i = v;
             while i != 0 {
                 out.push(nodes[i]);
                 i = prev[i]
@@ -201,7 +212,12 @@ pub fn route(from: Pos, to: Pos, blocks: &[Block], r: i64) -> Vec<Pos> {
                 continue;
             }
             costs[n] = cost;
-            scores[n] = cost + nodes[n].dist(end);
+            scores[n] = cost
+                + if n <= ends.len() {
+                    0
+                } else {
+                    ends.iter().map(|end| nodes[n].dist(*end)).min().unwrap()
+                };
             prev[n] = v;
         }
     }
@@ -265,4 +281,24 @@ pub fn step_aside(body: Body, next: Pos, length: i64, blocks: &[Block], others: 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approach_finishes_at_the_selected_free_place_even_after_a_corner() {
+        let from = pt(0, 0);
+        let wall = [Block::new(1, pt(4000, 0), 1000, 1300, 5000)];
+        let goals = [pt(16500, 0), pt(7400, -400), pt(8800, 500)];
+        let path = to_any(from, &goals, &wall, 500);
+        assert!(path.len() > 1);
+        assert_eq!(path.last(), Some(&goals[1]));
+        let mut start = from;
+        for stop in path {
+            assert!(clear(start, stop, 500, &wall));
+            start = stop;
+        }
+    }
 }

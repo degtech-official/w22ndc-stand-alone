@@ -18,6 +18,8 @@ pub(super) mod cargo_bed;
 pub(super) mod cradle;
 #[path = "machined.rs"]
 mod machined;
+#[path = "station.rs"]
+mod station;
 #[path = "walker.rs"]
 pub mod walker;
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -398,7 +400,14 @@ impl Key {
             Self::Plane => return Ok(Asset::plane()),
             Self::Terrain => anyhow::bail!("Map source"),
         }
-        Asset::name(&bytes, matches!(self, Self::Model(..)))
+        let model = Asset::name(&bytes, matches!(self, Self::Model(..)))?;
+        if let Self::Model(name, level) = self
+            && name == "center"
+            && *level > 0
+        {
+            return Ok(station::equip(model, *level == 2));
+        }
+        Ok(model)
     }
 }
 

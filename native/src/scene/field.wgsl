@@ -54,17 +54,9 @@ fn position(input:In)->vec4f{
     let paint=select(mix(c,input.tint.rgb,input.surface.w),c*input.tint.rgb,input.flags.x>=3.);
     return Out(scene.view*w,w.xyz,input.position,normal,paint,input.surface,input.flags);
 }
-fn dim(world:vec3f,normal:vec3f)->f32{
-    if scene.quality.z<0.5{return 1.;}
-    var c=scene.light_near*vec4f(world,1.);
-    var layer=0;
-    if max(abs(c.x),abs(c.y))>0.972 && scene.quality.z>1.5{
-        c=scene.light_far*vec4f(world,1.);
-        layer=1;
-    }
+fn sample_shadow(c:vec4f, layer:i32, bias:f32)->f32{
     let st=c.xy*vec2f(0.5,-0.5)+vec2f(0.5);
     if max(abs(c.x),abs(c.y))>=1. || c.z>1. || c.z<0.{return 1.;}
-    let bias=0.000072+(1.-abs(normal.y))*0.000128;
     let sample_depth=c.z-bias;
     if scene.quality.z<1.5{return textureSampleCompareLevel(shadow,shadow_filter,st,layer,sample_depth);}
     let d=0.68/vec2f(textureDimensions(shadow));
@@ -73,6 +65,18 @@ fn dim(world:vec3f,normal:vec3f)->f32{
     let e=textureSampleCompareLevel(shadow,shadow_filter,st+vec2f(d.x,-d.y),layer,sample_depth);
     let f=textureSampleCompareLevel(shadow,shadow_filter,st+vec2f(-d.x,d.y),layer,sample_depth);
     return 0.25*(a+b+e+f);
+}
+fn dim(world:vec3f,normal:vec3f)->f32{
+    if scene.quality.z<0.5{return 1.;}
+    let c=scene.light_near*vec4f(world,1.);
+    let edge=max(abs(c.x),abs(c.y));
+    let bias=0.000072+(1.-abs(normal.y))*0.000128;
+    if scene.quality.z<1.5 || edge<0.87 {
+        return sample_shadow(c,0,bias);
+    }
+    let distant=sample_shadow(scene.light_far*vec4f(world,1.),1,bias*1.065);
+    if edge>0.98 {return distant;}
+    return mix(sample_shadow(c,0,bias),distant,smoothstep(0.87,0.98,edge));
 }
 fn grain_at(uv:vec2f,lod:f32)->vec4f{return textureSampleLevel(terrain,grain,uv,lod);}
 fn gamma_col(c:vec3f)->vec3f{
@@ -139,34 +143,42 @@ fn scatter(point:vec3f)->vec3f{
         let section=ridge.g+0.151*b.g+0.084*region.g;
         let seam=abs(section-0.554);
         let shelf=smoothstep(0.436,0.53,section);
-        let crack=1.-smoothstep(0.002,0.023,seam);
-        let base=mix(vec3f(0.037,0.062,0.105),vec3f(0.086,0.122,0.165),pale);
-        c=mix(base,vec3f(0.064,0.076,0.101),face);
-        c*=(0.795+0.092*b.b+0.216*b.g+0.105*shelf-0.165*crack)*f.albedo.r;
+        let fracture=smoothstep(0.367,0.659,b.b);
+        let crack=(1.-smoothstep(0.002,0.019,seam))*fracture;
+        let base=mix(vec3f(0.034,0.056,0.088),vec3f(0.089,0.127,0.164),pale);
+        c=mix(base,vec3f(0.068,0.076,0.097),face);
+        c*=(0.792+0.115*b.b+0.168*b.g+0.106*shelf-0.153*crack)*f.albedo.r;
         let mica=grain_at(f.world.xz*0.173+0.0024*ridge.gb,base_lod+1.35);
-        let stain=smoothstep(0.51,0.706,ridge.g*0.6+b.g*0.323+region.g*0.077);
-        c=mix(c,vec3f(0.151,0.097,0.068),0.17*stain);
+        let stain=smoothstep(0.46,0.732,ridge.g*0.6+b.g*0.323+region.g*0.077);
+        c=mix(c,vec3f(0.151,0.104,0.073),0.226*stain);
         let gravel=smoothstep(0.596,0.826,mica.g);
         let powder=smoothstep(0.36,0.773,b.g*0.41+mica.g*0.59);
-        c*=0.86+0.153*mica.b+0.154*powder+0.075*gravel;
+        c*=0.813+0.248*mica.b+0.144*powder+0.081*gravel;
         if materials>0.5{
             let grit=grain_at(f.world.zx*0.0923+0.0017*ridge.gb,base_lod+0.78);
             let grit_height=smoothstep(0.613,0.851,grit.g);
             let relief=vec2f(mica.r+grit_height*0.27,mica.a-grit_height*0.224)-vec2f(0.5);
             let band=grain_at(rotated*vec2f(0.028,0.139)+0.003*region.gb,base_lod+0.43);
             let flank=1.-smoothstep(0.04,0.23,seam);
-            n=normalize(n+vec3f(relief.x,0.,relief.y)*0.262);
-            c*=0.82+0.188*grit.b+0.194*band.g-0.132*crack;
+            n=normalize(n+vec3f(relief.x,0.,relief.y)*0.328);
+            c*=0.774+0.308*grit.b+0.174*band.g-0.147*crack;
             if materials>1.5{
-                // Eroded steps across the grain catch raking light. Limit
-                // the height contrast at distance to suppress sparkle.
-                let ridgelet=abs(fract(section*3.86+0.116*band.g)-0.5);
-                let dark=(1.-smoothstep(0.006,0.067,ridgelet))*smoothstep(0.398,0.7,grit.g);
-                let bright=(1.-smoothstep(0.01,0.094,abs(ridgelet-0.10)))*flank;
-                let oxide=smoothstep(0.691,0.891,band.g*0.55+grit.g*0.45);
-                let detail_fade=1.-smoothstep(0.025,0.41,scene.volume.x);
-                c*=(1.-0.294*dark+0.165*bright)*(0.995+0.195*(grit.a-0.5)*detail_fade);
-                c+=oxide*vec3f(0.044,0.017,0.003);
+                // Read a short height gradient across the coarse aggregate.
+                // Coarser mip levels replace it as the camera pulls away.
+                let at=f.world.xz*vec2f(0.052,0.064)+0.0018*region.gb;
+                let sand=grain_at(at,base_lod+0.19);
+                let spacing=min(0.0032,max(0.00085,scene.volume.x*0.05));
+                let east=grain_at(at+vec2f(spacing,0.),base_lod+0.19);
+                let south=grain_at(at+vec2f(0.,spacing),base_lod+0.19);
+                let layer=vec2f(sand.b)-vec2f(east.b,south.b);
+                let detail=1.-smoothstep(0.025,0.125,scene.volume.x);
+                let grit_scale=(0.44+0.92*flank+0.85*face)*detail;
+                n=normalize(n+vec3f(layer.x,0.,layer.y)*grit_scale);
+                let dark=(1.-smoothstep(0.06,0.365,sand.b))*grit_scale;
+                let bright=smoothstep(0.56,0.947,sand.b)*grit_scale;
+                let oxide=smoothstep(0.659,0.888,band.g*0.55+grit.g*0.45);
+                c*=(1.-0.339*dark+0.327*bright)*(0.995+0.232*(grit.a-0.5)*detail);
+                c+=oxide*vec3f(0.058,0.023,0.009);
                 n=normalize(n+vec3f(b.g-0.5,0.,band.b-0.5)*(0.105+0.145*flank));
             }
         }

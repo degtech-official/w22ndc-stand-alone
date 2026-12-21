@@ -18,6 +18,7 @@ struct Caption {
     name: String,
     color: Color,
     priority: Priority,
+    health: Option<(i64, i64)>,
 }
 
 pub(super) struct Labels {
@@ -104,6 +105,28 @@ impl Labels {
                 name: name.into(),
                 color,
                 priority,
+                health: None,
+            })
+        }
+    }
+    pub fn center(&mut self, at: Pos2, body: Body, own: bool, hot: bool) {
+        if self.area.expand(10. * self.s).contains(at) {
+            self.items.push(Caption {
+                at,
+                icon: "base",
+                name: if own {
+                    "Командный центр"
+                } else {
+                    "Центр противника"
+                }
+                .into(),
+                color: TEAM[body.side],
+                priority: if hot {
+                    Priority::Selected
+                } else {
+                    Priority::Structure
+                },
+                health: Some((body.hp, body.max_hp)),
             })
         }
     }
@@ -116,19 +139,39 @@ impl Labels {
                 break;
             }
             let text = p.p.layout_no_wrap(item.name, bold(11.25 * s), WHITE);
-            let size = vec2(text.size().x + 33. * s, 20. * s);
+            let size = vec2(
+                text.size().x + 33. * s,
+                if item.health.is_some() { 26. } else { 20. } * s,
+            );
             if let Some(rect) = available(self.area, item.at, size, &self.taken, s) {
                 self.taken.push(rect.expand(2. * s));
-                if item.priority != Priority::Pointer && item.at.distance(rect.center()) > 10. * s {
+                if item.health.is_none()
+                    && item.priority != Priority::Pointer
+                    && item.at.distance(rect.center()) > 10. * s
+                {
                     let anchor = item.at + vec2(0., 10. * s);
                     let end = anchor.clamp(rect.min, rect.max);
                     p.line(anchor, end, super::overlay::INK);
                     p.p.line_segment([anchor, end], (s, item.color.gamma_multiply(0.8)));
                 }
-                visible.push((rect, text, item.icon, item.color));
+                visible.push((rect, text, item.icon, item.color, item.health));
             }
         }
-        for (r, text, icon, color) in visible {
+        for (r, text, icon, color, hp) in visible {
+            let r = if let Some((hp, max)) = hp {
+                super::overlay::health(
+                    p,
+                    r.center_bottom() - vec2(0., 3. * s),
+                    s,
+                    r.width() - 4. * s,
+                    hp,
+                    max,
+                    color,
+                );
+                Rect::from_min_max(r.min, r.max - vec2(0., 6. * s))
+            } else {
+                r
+            };
             p.p.rect(
                 r,
                 5. * s,

@@ -654,7 +654,6 @@ impl Sheet {
                         Handoff => !k.tow,
                         DropCargo => u.can_drop(k.id),
                         Service => k.kind == Drop && k.acceptable(),
-                        Stock => k.kind.ammo() && k.acceptable(),
                         _ => false,
                     })
                     .map(|i| row(i, origin)),
@@ -710,6 +709,31 @@ impl Sheet {
                 }
                 "Подходящие магазины"
             }
+            Stock => {
+                let mut compatible = 0;
+                for k in v.warehouse.iter().filter(|k| k.kind.ammo() && k.acceptable()) {
+                    let usable = ammunition::compatible(u, k.kind);
+                    compatible += usize::from(usable);
+                    list.push(row(
+                        k,
+                        if u.body.weapon.is_none() {
+                            "Склад"
+                        } else if usable {
+                            "К орудию"
+                        } else {
+                            "Для снабжения"
+                        },
+                    ));
+                }
+                list.sort_by_key(|r| (!ammunition::compatible(u, r.kind), r.kind, -r.condition, r.id));
+                if u.body.weapon.is_none() {
+                    "На складе"
+                } else if compatible > 0 {
+                    "Сначала к своему орудию"
+                } else {
+                    "Только для снабжения"
+                }
+            }
             _ => {
                 add(&v.warehouse, "Склад");
                 "На складе"
@@ -747,6 +771,9 @@ impl Sheet {
                 k.kind.spec().name.to_lowercase().contains(&needle) || k.id.to_string().contains(&needle)
             })
         }
+        if o.op == Stock && *choice != 0 && !list.iter().any(|k| k.id == *choice) {
+            *choice = 0;
+        }
         if let Some(id) = self.columns[0].draw(ui, p, r, 0, name, &list, Some(*choice)) {
             *choice = id
         }
@@ -767,8 +794,19 @@ impl Sheet {
             return Err("PICK");
         }
         if o.op == Stock {
-            o.kind = v.warehouse.iter().find(|k| k.id == o.item).map(|k| k.kind);
-            return Ok("Забрать магазины этой серии до заполнения кузова".into());
+            let plan = ammunition::load(u, &v.warehouse, o.item).ok_or("STOCK")?;
+            o.kind = Some(plan.kind);
+            if !plan.fits && plan.batch == 0 {
+                return Err("CARGO_FULL");
+            }
+            let purpose = if u.body.weapon.is_none() {
+                "Снабжение"
+            } else if ammunition::compatible(u, plan.kind) {
+                "Для орудия"
+            } else {
+                "Для другой машины"
+            };
+            return Ok(format!("{purpose}  ·  № {}\n{}", plan.item, plan.kind.name()));
         }
         if o.op == Collect {
             o.repeat = Some(false)
@@ -866,10 +904,18 @@ impl Sheet {
             Err(reason) => (messages::why(reason), c.amber),
         };
         p.line(pos2(left, footer), pos2(content.right(), footer), c.rule);
-        let button = box_at(content.right() - 186. * s, footer + 17. * s, 186. * s, 38. * s);
+        let button = if op == Stock {
+            box_at(content.right() - 163. * s, footer + 17. * s, 163. * s, 38. * s)
+        } else {
+            box_at(content.right() - 186. * s, footer + 17. * s, 186. * s, 38. * s)
+        };
+        let one = box_at(button.left() - 152. * s, button.top(), 143. * s, button.height());
         let foot = Rect::from_min_max(
             pos2(left, footer + (if note.contains('\n') { 17. } else { 27. }) * s),
-            pos2(button.left() - 14. * s, r.bottom() - 4. * s),
+            pos2(
+                (if op == Stock { one.left() } else { button.left() }) - 14. * s,
+                r.bottom() - 4. * s,
+            ),
         );
         p.paragraph(foot, note, font(13.4 * s), ink);
         if self.details {
@@ -877,7 +923,48 @@ impl Sheet {
         }
         let mut order = self.order.clone();
         if order.op == Stock {
-            order.item = 0
+            let plan = ammunition::load(u, &v.warehouse, order.item).filter(|_| status.is_ok());
+            let batch = plan.as_ref().map_or(0, |p| p.batch);
+            let pick = plan.as_ref().filter(|p| p.fits).map(|p| Order {
+                item: p.item,
+                ..Order::new(LoadId).one(u.body.id)
+            });
+            if p.button(
+                ui,
+                "stock-single",
+                one,
+                "box",
+                "Взять один",
+                if pick.is_some() {
+                    Kind::Primary
+                } else {
+                    Kind::Disabled
+                },
+            ) && let Some(pick) = pick
+            {
+                out.push(Action::Send(pick));
+                return false;
+            }
+            let label = if batch == 0 {
+                "По типу".to_string()
+            } else {
+                format!("По типу · {batch} шт.")
+            };
+            let enabled = batch > 0 && order.kind.is_some();
+            if p.button(
+                ui,
+                "confirm-equipment",
+                button,
+                "load",
+                &label,
+                if enabled { Kind::Normal } else { Kind::Disabled },
+            ) && enabled
+            {
+                order.item = 0;
+                out.push(Action::Send(order));
+                return false;
+            }
+            return true;
         }
         let live = status.is_ok() && order.check().is_ok();
         let kind = if !live {

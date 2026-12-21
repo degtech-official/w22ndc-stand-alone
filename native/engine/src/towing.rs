@@ -67,37 +67,59 @@ pub fn hitch(u: &mut Unit, kind: Part, blocks: &[Block], bodies: &[Body]) -> boo
     true
 }
 
-fn pull(body: Body, prev: Option<Trailer>, old: Trailer) -> Trailer {
+// A rolling axle can swivel along a wall or an adjacent dolly. At contact,
+// try the closest free heading around the SAME pin. Bound the extra lateral
+// sweep at the far end of each trailer to 15 cm and keep the fold limit.
+// Neither the drawbar length nor any physical radius changes.
+fn pull(
+    body: Body,
+    prev: Option<Trailer>,
+    old: Trailer,
+    blocks: &[Block],
+    bodies: &[Body],
+    attached: impl Iterator<Item = Trailer> + Clone,
+) -> Option<Trailer> {
     let (hinge, heading) = coupler(body, prev);
     let angle = bearing(hinge.x - old.at.x, hinge.y - old.at.y);
     let fold = delta(heading, angle).clamp(-6850, 6850);
-    trailer(old.kind, hinge, (heading + fold).rem_euclid(36000))
+    let span = 2 * Trailer::shape(old.kind).0 + 1150;
+    let limit = 855000 / span;
+    for offset in [0, 1, -1, 3, -3, 7, -7, 16, -16] {
+        let flex = fold + offset * limit / 16;
+        if flex.abs() > 6850 {
+            continue;
+        }
+        let candidate = trailer(old.kind, hinge, (heading + flex).rem_euclid(36000));
+        if fits(body, candidate, blocks, bodies, attached.clone()) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 // Move every hitch or none. A blocked rear dolly must not stretch the
 // preceding link, nor may it overlap the tractor during a pivot.
 pub fn follow(u: &mut Unit, body: Body, blocks: &[Block], bodies: &[Body]) -> bool {
     let Some(old) = body.trailer else { return true };
-    let first = pull(body, None, old);
-    if !fits(body, first, blocks, bodies, std::iter::empty()) {
+    let Some(first) = pull(body, None, old, blocks, bodies, std::iter::empty()) else {
         return false;
-    }
+    };
     if !u.wagons.is_empty() {
         let mut tail = Vec::with_capacity(u.wagons.len());
         let mut previous = first;
         for &wagon in &u.wagons {
-            let next = pull(body, Some(previous), wagon);
-            if !fits(
+            let Some(next) = pull(
                 body,
-                next,
+                Some(previous),
+                wagon,
                 blocks,
                 bodies,
                 std::iter::once(first).chain(tail.iter().copied()),
-            ) {
+            ) else {
                 return false;
-            }
+            };
             tail.push(next);
-            previous = next
+            previous = next;
         }
         u.wagons = tail;
     }

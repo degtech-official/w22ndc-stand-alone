@@ -35,7 +35,7 @@ impl Tab {
                 return [
                     u.body.hp < u.body.max_hp || u.parts.iter().any(|part| part.condition < 100),
                     u.max_energy > 0 && u.energy <= u.max_energy / 4,
-                    u.body.weapon.is_some() && u.rounds() == 0,
+                    ammunition::empty(u),
                     !u.cargo.is_empty()
                         || u.systems.metal > 0
                         || u.systems.electronics > 0
@@ -115,7 +115,7 @@ impl Battle {
                     "ammo",
                     "Нет снарядов",
                     c.red,
-                    "У орудия нет исправного магазина с боеприпасами",
+                    "Нет снарядов и доступной замены в кузове",
                 ),
                 ("box", "С грузом", c.accent, "Везут детали, сырьё или прицеп"),
             ],

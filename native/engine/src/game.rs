@@ -150,10 +150,27 @@ impl World {
                 let Some(q) = self.units[i].queue.iter().position(|t| t.id == *id) else {
                     continue;
                 };
+                let unit = &self.units[i];
+                let task = &unit.queue[q];
+                if task.kind == TaskKind::Move
+                    && task.cycle
+                    && task.stuck < 60 * HZ
+                    && crate::traffic::loading_lane(&self.units, i, &self.players[unit.body.side])
+                {
+                    let u = &mut self.units[i];
+                    u.systems.velocity = 0;
+                    u.blocked = Wait::Traffic;
+                    u.queue[q].wait = Wait::Traffic;
+                    u.queue[q].stuck += 1;
+                    continue;
+                }
                 let mut t = self.units[i].queue.remove(q);
                 let wagons = self.units[i].wagons.len();
                 let complete = match pass {
                     Phase::Drive => {
+                        if t.cycle {
+                            crate::traffic::inbound(self, i, &mut t, &bodies);
+                        }
                         let u = &mut self.units[i];
                         let p = &mut self.players[u.body.side];
                         let done = movement::step(self.tick, p, u, &mut t, &self.field, &bodies);

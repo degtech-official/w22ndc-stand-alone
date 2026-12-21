@@ -15,11 +15,14 @@ fn paint(size: usize) -> Vec<[u8; 4]> {
     let field: Vec<_> = (0..65536).map(grain).collect();
     let mut data = Vec::with_capacity(size * size);
     let octave = |x: usize, y: usize, k: usize| {
-        let i = (x >> k) & 255;
-        let j = (y >> k) & 255;
+        // Only 32 lattice points span the coarse octave. Its last cell
+        // interpolates to the first, exactly as on the GPU.
+        let mask = (size >> k) - 1;
+        let i = (x >> k) & mask;
+        let j = (y >> k) & mask;
         let u = x & ((1 << k) - 1);
         let v = y & ((1 << k) - 1);
-        let at = |x: usize, y: usize| (field[(x & 255) + ((y & 255) << 8)] & 255) as usize;
+        let at = |x: usize, y: usize| (field[(x & mask) + ((y & mask) << 8)] & 255) as usize;
         let a = (at(i, j) * ((1 << k) - u) + at(i + 1, j) * u) >> k;
         let b = (at(i, j + 1) * ((1 << k) - u) + at(i + 1, j + 1) * u) >> k;
         (a * ((1 << k) - v) + b * v) >> k

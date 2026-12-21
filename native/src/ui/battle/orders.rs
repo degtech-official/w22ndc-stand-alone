@@ -68,7 +68,7 @@ impl Tool {
             Reload => ("ammo", "reload"),
             Deliver => ("unload", "deliver"),
             Return => ("return", "return"),
-            Stock => ("ammo", ""),
+            Stock => ("box", ""),
             Supply => ("box", ""),
             Formation => ("formation", "formation"),
             Repair => ("wrench", ""),
@@ -126,6 +126,33 @@ impl Battle {
                 Do(Refit),
                 Do(Repair),
                 Do(LoadId),
+                Tool::Details,
+                More,
+                Add,
+            ];
+        }
+        let armed_carrier = self.selection.len() == 1
+            && self
+                .units(v)
+                .any(|u| u.body.weapon.is_some() && u.component(Part::Manipulator));
+        if armed_carrier && (self.any(v, Salvo) || gun) {
+            let primary = if gun { Attack } else { Salvo };
+            return [
+                Do(Move),
+                Do(primary),
+                Do(Reload),
+                Do(Stock),
+                Do(Return),
+                Do(Stop),
+                if gun {
+                    Do(Pursue)
+                } else if scan {
+                    Do(Scan)
+                } else {
+                    Do(Patrol)
+                },
+                if gun { Do(Guard) } else { Do(Hold) },
+                Open,
                 Tool::Details,
                 More,
                 Add,
@@ -429,6 +456,11 @@ impl Battle {
                 continue;
             }
             let (ic, label, key) = tool.properties();
+            let key = if tool == Tool::Command(Salvo) && !self.any(v, Attack) {
+                "attack"
+            } else {
+                key
+            };
             let custom = if let Tool::Personal(n) = tool {
                 layout.buttons.get(n)
             } else {
@@ -590,6 +622,10 @@ impl Battle {
                             "Место сбора новых машин · или выберите центр и укажите точку ПКМ".into()
                         }
                         Tool::Command(Repeat) => "Повторять рейсы до исчерпания кучи".into(),
+                        Tool::Command(Stock) => "Забрать в кузов один магазин или запас со склада".into(),
+                        Tool::Command(Salvo) => {
+                            "Один залп по точке под наблюдением локатора · 36–106 м".into()
+                        }
                         Tool::Command(Formation) => {
                             "Выбрать строй и интервал · тяните ПКМ на карте для быстрого приказа".into()
                         }

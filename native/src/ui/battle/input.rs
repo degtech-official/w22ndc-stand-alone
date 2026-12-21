@@ -264,6 +264,7 @@ impl Battle {
                 _ => {
                     let op = match name {
                         "move" => Op::Move,
+                        "attack" if !self.any(v, Op::Attack) && self.any(v, Op::Salvo) => Op::Salvo,
                         "attack" => Op::Attack,
                         "advance" => Op::AttackMove,
                         "formation" => Op::Formation,

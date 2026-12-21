@@ -294,6 +294,14 @@ impl Battle {
         }
         out.push(Action::Send(order));
     }
+    // Preview and order must agree on the surface position, especially
+    // when the pointer is over the upper part of a building or drone.
+    pub(super) fn destination(v: &View, hover: Option<Focus>, point: Pos) -> Pos {
+        match hover {
+            Some(Focus::Contact(id)) => v.contact(id).map_or_else(|| point.bounded(0), |c| c.body.at),
+            _ => point.bounded(0),
+        }
+    }
     pub(super) fn execute(
         &mut self,
         v: &View,
@@ -341,11 +349,7 @@ impl Battle {
         }
         let mut at = point.bounded(0);
         if op.destination() {
-            if let Some(Focus::Contact(id)) = hover
-                && let Some(c) = v.contact(id)
-            {
-                at = c.body.at
-            }
+            at = Self::destination(v, hover, at);
             order = order.at(at);
             order.append = append && op == Op::Move;
         } else if op.object() {

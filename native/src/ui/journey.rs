@@ -10,6 +10,7 @@ use w22_protocol::{
     user,
 };
 
+mod ammunition;
 mod controller;
 mod duel;
 
@@ -308,6 +309,9 @@ fn run(approved: bool) {
     }
     if let Some(bin) = env::var_os("W22_CONTROL_MCP") {
         return controller::exercise(&mut s, std::path::Path::new(&bin));
+    }
+    if env::var_os("W22_CONTROL_MAGAZINES").is_some() {
+        return ammunition::exercise(&mut s);
     }
     if env::var_os("W22_CONTROL_CRANE").is_some() {
         return hauling(&mut s);

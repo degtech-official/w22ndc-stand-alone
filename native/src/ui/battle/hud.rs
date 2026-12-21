@@ -19,8 +19,15 @@ fn siege_estimate(weapon: Weapon, ammo: Part, condition: i64) -> Option<(i64, i6
 }
 
 fn ammunition_hint(ui: &mut Ui, u: &Unit, weapon: Weapon) {
+    let rest = ammunition::available(u);
+    if rest > 0 {
+        ui.strong(format!("В кузове ещё {rest} выстр."));
+        ui.label("Когда магазин опустеет, дрон возьмёт запас из кузова.");
+    } else if u.cargo.iter().any(|k| ammunition::compatible(u, k.kind)) {
+        ui.label("Магазины в кузове сейчас нельзя использовать.");
+    }
     let Some(mag) = u.magazine() else {
-        ui.label("Магазин неисправен. Замените его в цехе или у снабженца.");
+        ui.label("Установленный магазин неисправен.");
         return;
     };
     ui.strong(mag.kind.spec().name);
@@ -41,18 +48,37 @@ fn ammunition_hint(ui: &mut Ui, u: &Unit, weapon: Weapon) {
     if let Some((hit, count)) = siege_estimate(weapon, mag.kind, barrel.condition) {
         ui.label(format!("Прямой урон по центру за выстрел · {hit}"));
         ui.label(format!("Попаданий по целому центру · {count}"));
+        let total = hit * mag.rounds
+            + ammunition::spares(u)
+                .filter_map(|k| {
+                    siege_estimate(weapon, k.kind, barrel.condition).map(|(per_hit, _)| per_hit * k.rounds)
+                })
+                .sum::<i64>();
+        if total > 0 {
+            ui.label(format!("Весь боезапас при прямых попаданиях · {total} урона"));
+            if total < CENTER_HP {
+                ui.label(format!(
+                    "У целого центра останется {} из {CENTER_HP}",
+                    CENTER_HP - total
+                ));
+            } else {
+                ui.label("Боезапаса достаточно для целого центра.");
+            }
+        }
         if weapon == Weapon::Art {
             ui.label("При удалении от точки удара урон падает.");
         }
     } else if weapon == Weapon::Aa {
         ui.label("Только по воздушным целям");
     }
-    if mag.rounds == 0 {
+    if u.has(TaskKind::Reload) {
+        ui.label("Идёт смена магазина");
+    } else if mag.rounds == 0 && rest == 0 {
         ui.label("Нужен новый магазин");
     }
 }
 
-fn ammunition(u: &Unit) -> String {
+fn loaded_label(u: &Unit) -> String {
     let Some(mag) = u.magazine() else {
         return "—".into();
     };
@@ -168,14 +194,23 @@ fn next_action(u: &Unit) -> (&'static str, &'static str) {
         } else {
             ("Нет управления", "Проверьте детали")
         }
-    } else if !u.cargo.is_empty() || u.systems.metal + u.systems.electronics > 0 && usable(u, UnloadRaw) {
-        ("ПКМ по цеху", "Сдать груз на склад")
-    } else if u.body.weapon.is_some() && u.rounds() + u.reserve() == 0 {
-        ("Нет боеприпасов", "Пополните запас")
+    } else if u.has(TaskKind::Reload) {
+        ("Смена магазина", "Движение доступно")
+    } else if ammunition::empty(u) {
+        (
+            "Нет боеприпасов",
+            if usable(u, Stock) {
+                "Пополните запас"
+            } else {
+                "К цеху или снабженцу"
+            },
+        )
     } else if usable(u, Attack) {
         ("ПКМ по врагу — огонь", "По своему — охрана")
     } else if usable(u, Salvo) {
-        ("Артиллерия", "Укажите точку залпа")
+        ("ПКМ по цели — залп", "Дальность 36–106 м")
+    } else if !u.cargo.is_empty() || u.systems.metal + u.systems.electronics > 0 && usable(u, UnloadRaw) {
+        ("ПКМ по цеху", "Сдать груз на склад")
     } else if usable(u, Collect) {
         ("ПКМ по куче деталей", "Рейсы повторяются")
     } else if u.body.air {
@@ -445,13 +480,18 @@ impl Battle {
                 meter(1, "guard", "Корпус", u.body.hp, u.body.max_hp, c.good);
                 meter(2, "cell", "Заряд", u.energy, u.max_energy, c.accent);
                 if let Some(weapon) = u.body.weapon {
+                    let extra = ammunition::available(u);
+                    let mut rounds = loaded_label(u);
+                    if extra > 0 {
+                        rounds.push_str(&format!(" +{extra}"));
+                    }
                     value(
                         p,
                         row(r, s, 3),
                         s,
                         "ammo",
                         "Снаряды",
-                        &ammunition(u),
+                        &rounds,
                         if u.rounds() == 0 { c.amber } else { c.text },
                     );
                     if enabled {
@@ -557,7 +597,7 @@ impl Battle {
                     pp.right(
                         rect,
                         if u.body.weapon.is_some() {
-                            ammunition(u)
+                            loaded_label(u)
                         } else {
                             format!("{} шт.", u.cargo.len())
                         },
@@ -910,7 +950,9 @@ impl Battle {
                 p.clip(row(r, s, 2))
                     .left(row(r, s, 2), &pile.label, font(11.7 * s), c.text);
             }
-            if u.body.weapon.is_some() {
+            if u.body.weapon == Some(Weapon::Art) {
+                value(p, row(r, s, 3), s, "focus", "Огонь", "По приказу", c.accent);
+            } else if u.body.weapon.is_some() {
                 value(
                     p,
                     row(r, s, 3),
@@ -921,7 +963,18 @@ impl Battle {
                     c.accent,
                 );
             }
-            if u.component(Part::Manipulator) {
+            if u.body.weapon.is_some() && u.component(Part::Manipulator) {
+                let count = ammunition::spares(u).count();
+                value(
+                    p,
+                    row(r, s, 4),
+                    s,
+                    "box",
+                    "Магазинов в кузове",
+                    &count.to_string(),
+                    c.text,
+                );
+            } else if u.component(Part::Manipulator) {
                 value(
                     p,
                     row(r, s, 4),
@@ -1312,6 +1365,7 @@ mod tests {
         assert_eq!(siege_estimate(Weapon::Precision, AmmoAp, 100), Some((20, 96)));
         assert_eq!(siege_estimate(Weapon::Heavy, AmmoHeavy, 75), Some((30, 64)));
         assert_eq!(siege_estimate(Weapon::Art, AmmoArt, 100), Some((160, 12)));
+        assert_eq!(siege_estimate(Weapon::Art, AmmoArt, 93), Some((149, 13)));
         assert_eq!(siege_estimate(Weapon::Heavy, AmmoHeavy, 0), None);
         assert_eq!(siege_estimate(Weapon::Light, AmmoAp, 100), None);
         assert_eq!(siege_estimate(Weapon::Aa, AmmoAa, 100), None);
