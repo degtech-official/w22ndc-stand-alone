@@ -30,5 +30,6 @@ mod towing;
 mod traffic;
 pub mod verification;
 pub mod vision;
+mod wake;
 pub mod weapons;
 pub mod world;

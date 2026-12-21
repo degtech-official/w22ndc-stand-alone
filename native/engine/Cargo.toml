@@ -19,3 +19,6 @@ w22-protocol = { path = "../protocol" }
 crossbeam-channel = "0.5"
 snow = { version = "0.10", default-features = false, features = ["default-resolver", "use-chacha20poly1305", "use-curve25519", "use-blake2", "use-getrandom"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["event"] }

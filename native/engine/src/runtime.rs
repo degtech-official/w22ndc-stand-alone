@@ -461,6 +461,7 @@ impl Runtime {
     fn live(&mut self, rx: Receiver<Request>, tx: Sender<Response>) -> Result<()> {
         let time = Instant::now();
         let now = || time.elapsed().as_millis() as u64;
+        let wake = crate::wake::Wake::default();
         self.home();
         loop {
             self.poll(now());
@@ -471,25 +472,25 @@ impl Runtime {
             {
                 break;
             }
-            let delay = match &self.game {
-                Activity::Home => Duration::from_millis(250),
+            let message = match &self.game {
+                Activity::Home => rx.recv_timeout(Duration::from_millis(250)),
                 Activity::Online(n) => {
-                    if !n.wait_for_input(&rx, now()) {
+                    if !n.wait_for_input(&rx, now(), &wake) {
                         continue;
                     }
-                    Duration::ZERO
+                    rx.recv_timeout(Duration::ZERO)
                 }
                 Activity::Local(t)
                     if !t.paused && t.game.as_ref().is_some_and(|g| g.w.finished.is_none()) =>
                 {
-                    t.next.saturating_sub(Duration::from_millis(now()))
+                    wake.receive(&rx, t.next.saturating_sub(Duration::from_millis(now())))
                 }
                 Activity::Review(r) if !r.paused && !r.ended => {
-                    r.next.saturating_sub(Duration::from_millis(now()))
+                    wake.receive(&rx, r.next.saturating_sub(Duration::from_millis(now())))
                 }
-                _ => Duration::from_millis(100),
+                _ => rx.recv_timeout(Duration::from_millis(100)),
             };
-            match rx.recv_timeout(delay) {
+            match message {
                 Ok(r) => {
                     if let Err(code) = self.request(r, now()) {
                         self.out.push(Response::err(code))

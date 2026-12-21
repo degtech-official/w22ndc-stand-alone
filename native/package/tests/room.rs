@@ -154,6 +154,8 @@ fn start_room(path: &Path, count: usize, seed: &str) -> Result<Vec<Client>> {
 
 #[path = "room/delayed.rs"]
 mod delayed;
+#[path = "room/tempo.rs"]
+mod tempo;
 
 fn start_routed(
     path: &Path,
