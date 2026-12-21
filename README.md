@@ -4,6 +4,8 @@
 
 ## Архивы выпуска
 
+**Переход с 0.0.45-alpha-00.** В этом выпуске проверка каталога не работает в стандартной папке профиля с пробелами. Это касается и обновления с диска. Для перехода скачайте [новый выпуск](https://github.com/degtech-official/w22ndc-stand-alone/releases/latest) целиком и распакуйте в отдельную папку. Профиль и пресеты хранятся отдельно. Для игры в одной комнате всем нужна совместимая версия правил.
+
 [Открыть выпуск 0.0.45-alpha-00](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.45-alpha-00) · [Обновление игры](docs/updates.md)
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
