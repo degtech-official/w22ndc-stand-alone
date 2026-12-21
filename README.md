@@ -4,7 +4,7 @@
 
 ## Архивы выпуска
 
-Идёт проверка новых сборок. Ссылки ниже заработают после публикации подписанного выпуска.
+[Открыть выпуск 0.0.45-alpha-00](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.45-alpha-00) · [Обновление игры](docs/updates.md)
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
 
