@@ -12,6 +12,8 @@ mod material;
 mod mesh;
 mod motion;
 mod pipeline;
+mod prints;
+mod quarry;
 #[cfg(test)]
 mod regression;
 
@@ -57,6 +59,7 @@ pub struct Renderer {
     halls: [workshop::Hall; 4],
     payloads: effects::Payloads,
     salvage: salvage::Salvage,
+    prints: prints::Prints,
 }
 fn camera(center: Vec3, direction: Vec3, up: Vec3, span: f32, aspect: f32, depth: f32) -> Mat4 {
     let y = span * 0.5;
@@ -72,10 +75,17 @@ fn lights(at: Vec3, span: f32, q: Quality) -> (Mat4, Mat4) {
         span.min(118.)
     };
     let depth = span.clamp(8., 860.) + 40.;
-    (
-        camera(at, sun, Vec3::Y, near, 1., depth),
-        camera(at, sun, Vec3::Y, span * 1.22, 1., depth),
-    )
+    // Quantise only the light projection. The view and mouse coordinates
+    // retain sub-pixel precision while slow pans stop moving the shadow grid.
+    let radius = [1., 1024., 1536.][q.shadows as usize] * 0.5;
+    let light = |width| {
+        let mut projection = camera(at, sun, Vec3::Y, width, 1., depth);
+        let origin = &mut projection.w_axis;
+        origin.x = (origin.x * radius).round() / radius;
+        origin.y = (origin.y * radius).round() / radius;
+        projection
+    };
+    (light(near), light(span * 1.22))
 }
 
 impl Renderer {
@@ -104,11 +114,13 @@ impl Renderer {
             halls: Default::default(),
             payloads: Default::default(),
             salvage: Default::default(),
+            prints: Default::default(),
         }
     }
     #[cfg(debug_assertions)]
     pub(crate) fn prime_view(&mut self, v: &w22_protocol::state::View) {
         self.salvage.sync(v);
+        self.prints.sync(v, &mut self.rigs);
     }
     pub fn busy(&self) -> bool {
         self.gpu.busy()
@@ -173,13 +185,14 @@ impl Renderer {
         } else {
             0.
         };
+        let tier = self.gpu.model_tier(q, size.x.max(size.z) * ppm);
         motion::unit(
             &mut self.gpu,
             &self.rigs.book,
             &rig,
             Mat4::from_translation(Vec3::Y * lift),
             paint(side),
-            q.models,
+            tier,
             ppm,
             pose,
         );

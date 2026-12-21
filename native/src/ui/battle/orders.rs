@@ -639,9 +639,7 @@ impl Battle {
                     Tool::Blank => {}
                     Tool::Open => out.push(Action::Open(Page::Workshop)),
                     Tool::Focus => {
-                        if let Some(f) = self.focus {
-                            self.jump(v, f, false)
-                        }
+                        self.focus_camera(v, hit.double_clicked() || ui.input(|i| i.modifiers.shift))
                     }
                     Tool::Roof => self.inspect = !self.inspect,
                     Tool::Overview => self.cam.overview(),
@@ -739,6 +737,7 @@ impl Battle {
                 27. * s,
             );
             let color = if i == 3 && self.cam.icons
+                || i == 2 && self.cam.follow.is_some()
                 || i == 4 && self.inspect
                 || i == 5 && self.ranges
                 || i == 6 && self.watch.open
@@ -760,13 +759,7 @@ impl Battle {
                 match i {
                     0 => self.cam.zoom(area.center(), 0.76),
                     1 => self.cam.zoom(area.center(), 1.3158),
-                    2 => {
-                        if let Some(f) = self.focus {
-                            self.jump(v, f, false)
-                        } else {
-                            self.cam.jump(v.center.at)
-                        }
-                    }
+                    2 => self.focus_camera(v, hit.double_clicked() || ui.input(|i| i.modifiers.shift)),
                     3 => self.cam.overview(),
                     4 => self.inspect = !self.inspect,
                     5 => self.ranges = !self.ranges,
@@ -775,16 +768,22 @@ impl Battle {
             }
             if enabled && hit.hovered() {
                 let note = format!("Детали · {}", profile.key("stock"));
+                let focus = if self.cam.follow.is_some() {
+                    "Отпустить камеру".to_owned()
+                } else {
+                    format!("Слежение · Shift+{}", profile.key("focus"))
+                };
                 let name = [
                     "Приблизить",
                     "Отдалить",
-                    "К выделению",
+                    &focus,
                     "Вся карта",
                     "Заглянуть в цех",
                     "Дальность · Alt",
                     &note,
                 ][i];
-                let info = box_at(r.left() - 139. * s, r.top(), 131. * s, r.height());
+                let width = if i == 2 { 196. } else { 131. };
+                let info = box_at(r.left() - (width + 8.) * s, r.top(), width * s, r.height());
                 p.p.rect_filled(info, 5. * s, DARK);
                 p.text(info.center(), Align2::CENTER_CENTER, name, bold(11.7 * s), WHITE);
             }

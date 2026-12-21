@@ -7,6 +7,16 @@ use w22_protocol::{
     terrain::{Map, SIDE},
 };
 
+pub(super) fn suggested_name(profile: &str) -> String {
+    if profile == "Север" {
+        // Fresh installations share the same training name. This visible
+        // suggestion belongs to the guest only, never to the saved profile.
+        format!("Север-{:04}", OsRng.next_u32() % 10000)
+    } else {
+        profile.to_owned()
+    }
+}
+
 pub(super) fn board(ctx: &Context, seed: u64) -> TextureHandle {
     let map = Map::new(seed);
     let at = |x: usize, y: usize| map.heights[y.min(SIDE - 1) * SIDE + x.min(SIDE - 1)] as f32;
@@ -50,6 +60,7 @@ impl Client {
             && let Ok(raw) = clipboard.get_text()
             && let Some(addr) = parse_address(&raw, &self.connect.port)
         {
+            self.connect.issue = None;
             self.connect.ip = addr.ip().to_string();
             self.connect.port = addr.port().to_string();
             return;
@@ -60,7 +71,17 @@ impl Client {
         if self.connect.busy {
             return;
         }
-        let name = self.profile.name.clone();
+        self.connect.issue = None;
+        let name = if open {
+            self.profile.name.clone()
+        } else {
+            let name = self.connect.guest.trim().to_owned();
+            if !clean(&name, 24) {
+                self.connect.issue = Some("Введите имя в матче. Можно использовать до 24 символов.");
+                return;
+            }
+            name
+        };
         let seed = self.connect.seed.trim().to_owned();
         if open && seed_number(&seed).is_err() {
             self.report(messages::why("SEED"), true);
@@ -99,7 +120,7 @@ impl Client {
         let (s, c) = (pen.s, pen.c);
         let bounds = pen.bounds;
         let x = bounds.width() * 0.122;
-        let y = bounds.center().y - (if create { 219. } else { 198. }) * s;
+        let y = bounds.center().y - 245. * s;
         let width = (424. * s).min(bounds.width() * 0.39);
         let anchor = pos2(bounds.width() * 0.685, bounds.center().y + 8. * s);
         let diameter = (bounds.width() * 0.52).min(bounds.height() * 0.95);
@@ -129,7 +150,7 @@ impl Client {
             font(15. * s),
             c.soft,
         );
-        let card = box_at(x, y + 122. * s, width, if create { 277. * s } else { 220. * s });
+        let card = box_at(x, y + 122. * s, width, if create { 277. * s } else { 293. * s });
         pen.card(card);
         let x1 = card.left() + 19. * s;
         let available = width - 38. * s;
@@ -224,7 +245,21 @@ impl Client {
                 mono(15. * s),
                 5,
             );
-            submit = (ip.lost_focus() || port.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
+            prompt(pos2(x1, card.top() + 105. * s), "Имя в матче");
+            let name = pen.edit(
+                ui,
+                "guest",
+                box_at(x1, card.top() + 120. * s, available, 37. * s),
+                &mut self.connect.guest,
+                "Как вас называть",
+                bold(15. * s),
+                24,
+            );
+            submit = (ip.lost_focus() || port.lost_focus() || name.lost_focus())
+                && ui.input(|i| i.key_pressed(Key::Enter));
+            if ip.changed() || port.changed() || name.changed() {
+                self.connect.issue = None
+            }
             if ip.changed()
                 && self.connect.ip.contains(':')
                 && let Ok(full) = self.connect.ip.trim().parse::<std::net::SocketAddr>()
@@ -235,7 +270,7 @@ impl Client {
             if pen.button(
                 ui,
                 "paste",
-                box_at(x1, card.top() + 99. * s, 173. * s, 32. * s),
+                box_at(x1, card.top() + 172. * s, 173. * s, 32. * s),
                 "copy",
                 "Вставить адрес",
                 Kind::Normal,
@@ -243,8 +278,8 @@ impl Client {
                 self.clipboard()
             }
             pen.line(
-                pos2(x1, card.top() + 146. * s),
-                pos2(x1 + available, card.top() + 146. * s),
+                pos2(x1, card.top() + 219. * s),
+                pos2(x1 + available, card.top() + 219. * s),
                 c.rule,
             );
         }
@@ -287,12 +322,11 @@ impl Client {
             "Отмена",
             Kind::Normal,
         ) {
-            if self.connect.busy {
-                self.request(Request::Leave);
-            }
             self.back()
         }
-        let hint = if !allowed {
+        let hint = if !create && let Some(message) = self.connect.issue {
+            message
+        } else if !allowed {
             "Для сетевой игры требуется проверенный официальный выпуск."
         } else if create && self.connect.local {
             "Для тренировки подключение к интернету не требуется."
@@ -301,18 +335,43 @@ impl Client {
         } else {
             "Для игры через интернет IP-адрес и порт должны быть доступны извне."
         };
+        let warning = !allowed || (!create && self.connect.issue.is_some());
         pen.icon(
             "info",
             pos2(x + 10. * s, card.bottom() + 35. * s),
             16. * s,
-            if allowed { c.accent } else { c.amber },
+            if warning { c.amber } else { c.accent },
         );
         pen.paragraph(
-            box_at(x + 28. * s, card.bottom() + 26. * s, width - 30. * s, 65. * s),
+            box_at(x + 28. * s, card.bottom() + 26. * s, width - 30. * s, 43. * s),
             hint,
             font(13. * s),
-            c.soft,
+            if warning { c.amber } else { c.soft },
         );
+        if !create || !self.connect.local {
+            let at = card.bottom() + 71. * s;
+            pen.text(
+                pos2(x, at + 16. * s),
+                Align2::LEFT_CENTER,
+                format!("Ядро  {}", w22_protocol::VERSION),
+                mono(13. * s),
+                c.soft,
+            );
+            if pen.button(
+                ui,
+                "room-updates",
+                box_at(card.right() - 172. * s, at, 172. * s, 32. * s),
+                "redo",
+                "Обновления",
+                if self.connect.busy {
+                    Kind::Disabled
+                } else {
+                    Kind::Normal
+                },
+            ) {
+                self.push(Page::Updates)
+            }
+        }
     }
 
     pub(super) fn lobby(&mut self, ui: &mut Ui, pen: &Pen) {
@@ -482,7 +541,11 @@ impl Client {
         let extra = if room.mode == Mode::Local {
             "Все атаки доступны с начала игры".into()
         } else {
-            format!("Код комнаты  {}", room.code)
+            format!(
+                "Код комнаты  {}    ·    Ядро  {}",
+                room.code,
+                w22_protocol::VERSION
+            )
         };
         pen.text(
             row(330., 18.).left_center() + vec2(33. * s, 0.),
@@ -649,6 +712,7 @@ impl Client {
         );
         if valid && (save || edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
             self.profile.name = self.connect.name.trim().to_owned();
+            self.connect.guest = lobby::suggested_name(&self.profile.name);
             self.save();
             self.back()
         }

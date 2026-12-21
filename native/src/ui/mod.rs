@@ -68,6 +68,8 @@ struct Connect {
     local: bool,
     busy: bool,
     name: String,
+    guest: String,
+    issue: Option<&'static str>,
     map: Option<(String, TextureHandle)>,
 }
 impl Connect {
@@ -80,6 +82,8 @@ impl Connect {
             local: false,
             busy: false,
             name: profile.name.clone(),
+            guest: lobby::suggested_name(&profile.name),
+            issue: None,
             map: None,
         }
     }
@@ -207,6 +211,9 @@ impl Client {
             if page.preferences() && !self.page.preferences() {
                 self.prefs = None
             }
+            if matches!(page, Page::Connect | Page::Create) {
+                self.connect.issue = None
+            }
             if page == Page::Pause {
                 self.pause_game()
             }
@@ -226,6 +233,9 @@ impl Client {
         }
         if self.page == Page::Results && std::mem::take(&mut self.sessions.show_report) {
             return;
+        }
+        if self.connect.busy && matches!(self.page, Page::Connect | Page::Create) {
+            self.request(Request::Leave);
         }
         if matches!(self.page, Page::Lobby | Page::Results) {
             self.sessions.open_library = self.is_replay();
@@ -342,6 +352,15 @@ impl Client {
             }
             Response::Alert { code, side } => {
                 self.connect.busy = false;
+                if self.page == Page::Connect && self.room.is_none() {
+                    self.connect.issue = match code.as_str() {
+                        "NAME" => Some("Такое имя уже занято. Измените имя в матче и подключитесь снова."),
+                        "RULES" | "WIRE" | "START_HASH" => Some(
+                            "Версии не совпадают. Сверьте номер ядра с друзьями и откройте «Обновления».",
+                        ),
+                        _ => self.connect.issue,
+                    };
+                }
                 let online = self
                     .room
                     .as_ref()
@@ -708,8 +727,8 @@ impl Client {
                     .as_ref()
                     .and_then(|b| v.piles.iter().find(|t| t.id == b.target))
                     .map_or(p, |pile| pile.at);
-                let (aim, span) = if let Some(hitch) = unit.body.trailer {
-                    (hitch.at, 12000.)
+                let (aim, span) = if let Some(hitch) = unit.train().last() {
+                    (hitch.at, (p.dist(hitch.at) as f32 * 0.9 + 8000.).max(12000.))
                 } else if p.dist(tip) > 8500 || unit.cargo.len() > 1 {
                     (p, 8500.)
                 } else {

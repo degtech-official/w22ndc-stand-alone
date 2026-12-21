@@ -136,9 +136,12 @@ impl World {
                 .iter()
                 .position(|k| k.id == t.work.item)
                 .ok_or("MISSING")?;
+            if !u.can_drop(t.work.item) {
+                return Err("TAIL_FIRST");
+            }
             let mut k = u.cargo.remove(j);
             let at = if k.tow {
-                u.body.trailer.take().map_or(b.at, |s| s.at)
+                u.unhitch().expect("coupled trailer").at
             } else {
                 b.at
             };
@@ -157,15 +160,23 @@ impl World {
         }
         if t.started < 0 {
             depot(p, u, t, false)?;
-            t.left = 120;
-            t.started = self.tick;
+            if t.kind != TaskKind::UnloadRaw {
+                t.left = 120;
+                t.started = self.tick;
+            }
         }
-        if !p.near(u) || b.lift > 100 || hit(u, t.started) {
+        if !p.near(u) || b.lift > 100 || t.started >= 0 && hit(u, t.started) {
             return Err("INTERRUPTED");
         }
-        t.left -= 1;
-        if t.left > 0 {
-            return Ok(false);
+        if t.kind == TaskKind::UnloadRaw {
+            if !p.crane.pickup(self.tick, t) {
+                return Ok(false);
+            }
+        } else {
+            t.left -= 1;
+            if t.left > 0 {
+                return Ok(false);
+            }
         }
         depot(p, u, t, true)?;
         p.event(

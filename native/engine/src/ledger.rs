@@ -37,6 +37,7 @@ impl Stamp {
                             &p.queue,
                             &p.lines,
                             &p.recycler,
+                            &p.crane,
                             p.metal,
                             p.electronics,
                         )
@@ -55,6 +56,8 @@ impl Stamp {
                             u.body.turning,
                             u.energy,
                             &u.cargo,
+                            u.body.trailer,
+                            &u.wagons,
                             &u.queue,
                         )
                     })

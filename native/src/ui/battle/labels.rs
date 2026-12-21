@@ -86,6 +86,9 @@ impl Labels {
         ));
         board
     }
+    pub fn reserve(&mut self, rect: Rect) {
+        self.taken.push(rect.expand(2. * self.s));
+    }
     pub fn unit(&mut self, top: Pos2, radius: f32, eye: Pos2) {
         let half = radius.max(17. * self.s);
         self.taken.push(Rect::from_min_max(

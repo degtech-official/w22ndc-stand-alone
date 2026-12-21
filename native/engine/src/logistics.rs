@@ -10,6 +10,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use w22_protocol::{
+    carrying::{haul_margin, load as room},
     catalog::{Hull, Item, Part},
     math::*,
     orders::Op,
@@ -34,7 +35,7 @@ fn automatic(p: &mut Player, u: &mut Unit, k: TaskKind, id: Id) {
     let _ = p.assign(u, t);
 }
 
-pub fn prepare(tick: i64, p: &mut Player, u: &mut Unit, other: Option<Body>) {
+pub fn prepare(tick: i64, p: &mut Player, u: &mut Unit, other: Option<Body>, scene: (&[Block], &[Body])) {
     let Some(b) = u.program else { return };
     if b.op == Op::Patrol || u.held || u.queue.iter().any(|t| t.cycle && t.kind != TaskKind::Move) {
         return;
@@ -97,7 +98,20 @@ pub fn prepare(tick: i64, p: &mut Player, u: &mut Unit, other: Option<Body>) {
         if !contact {
             let angle = bearing(at.x - u.body.at.x, at.y - u.body.at.y);
             let before = u.body.heading;
-            u.body.heading = turn(before, angle, 245);
+            let next = turn(before, angle, 245);
+            let rotated = Body {
+                heading: next,
+                ..u.body
+            };
+            if next != before
+                && u.body.trailer.is_some()
+                && !crate::towing::follow(u, rotated, scene.0, scene.1)
+            {
+                u.program.as_mut().unwrap().stage = Stage::Back;
+                p.event(tick, "HITCH_BLOCKED", u.body.id);
+                return;
+            }
+            u.body.heading = next;
             u.body.turning += delta(before, u.body.heading);
             if delta(u.body.heading, angle).abs() > 500 {
                 return;
@@ -145,8 +159,6 @@ pub fn prepare(tick: i64, p: &mut Player, u: &mut Unit, other: Option<Body>) {
     }
 }
 
-use w22_protocol::carrying::load as room;
-
 fn grip(u: &Unit) -> i64 {
     u.parts
         .iter()
@@ -155,6 +167,10 @@ fn grip(u: &Unit) -> i64 {
         .sum()
 }
 fn candidate(u: &Unit, pile: &Pile, b: Program) -> Option<(Item, usize)> {
+    let margin = if b.item == 0 { haul_margin(u) } else { i64::MAX };
+    within_load(u, pile, b, margin)
+}
+fn within_load(u: &Unit, pile: &Pile, b: Program, margin: i64) -> Option<(Item, usize)> {
     let arms = u
         .parts
         .iter()
@@ -171,7 +187,8 @@ fn candidate(u: &Unit, pile: &Pile, b: Program) -> Option<(Item, usize)> {
         } else {
             list[i]
         };
-        if b.item != 0 && k.id != b.item
+        if k.grams > margin
+            || b.item != 0 && k.id != b.item
             || !u.filter.is_empty() && !u.filter.contains(&k.kind)
             || i > 0 && (arms < 2 || k.grams > 25000)
         {
@@ -224,6 +241,8 @@ fn load(
                 u,
                 if pile.items().is_empty() {
                     "EMPTY"
+                } else if within_load(u, pile, b, i64::MAX).is_some() {
+                    "MASS"
                 } else {
                     "FILTER"
                 },
@@ -242,16 +261,13 @@ fn load(
     if t.left > 0 {
         return false;
     }
-    if item.tow {
-        let Some(tow) = crate::towing::hitch(u.body, item.kind, scene.0, scene.1) else {
-            if u.cargo.is_empty() {
-                stop(tick, p, u, "HITCH_BLOCKED")
-            } else {
-                u.program.as_mut().unwrap().stage = Stage::Back
-            }
-            return true;
-        };
-        u.body.trailer = Some(tow);
+    if item.tow && !crate::towing::hitch(u, item.kind, scene.0, scene.1) {
+        if u.cargo.is_empty() {
+            stop(tick, p, u, "HITCH_BLOCKED")
+        } else {
+            u.program.as_mut().unwrap().stage = Stage::Back
+        }
+        return true;
     }
     u.cargo.push(item);
     pile.take(item.id).expect("claimed item");
@@ -267,26 +283,51 @@ fn load(
     }
     false
 }
-fn unload(tick: i64, p: &mut Player, u: &mut Unit, b: Program) {
-    let count = u.cargo.len();
-    u.body.trailer = None;
-    for mut item in u.cargo.drain(..) {
-        item.tow = false;
-        p.warehouse.push(item)
-    }
-    p.warehouse.sort_by_key(|k| k.id);
-    p.install(tick);
-    if count > 0 {
-        u.trips += 1;
-        p.stats.cycles += 1;
-        p.stats.gathered += count as i64;
-        p.note(tick, "DELIVERED", u.body.id, count as i64, "")
+fn unload(tick: i64, p: &mut Player, u: &mut Unit, b: Program, t: &mut Task) -> bool {
+    if !u.cargo.is_empty() {
+        if !p.crane.pickup(tick, t) {
+            return false;
+        }
+        let before = u.cargo.len();
+        if u.cargo.iter().any(|k| !k.tow) {
+            u.cargo.retain(|item| {
+                if item.tow {
+                    return true;
+                }
+                p.warehouse.push(*item);
+                false
+            });
+        } else {
+            // Load order on the drawbar is front to back. Lifting the
+            // rearmost item keeps every remaining coupler in its old pose.
+            let mut last = u.cargo.pop().expect("loaded trailer");
+            let removed = u.unhitch().expect("coupled trailer");
+            debug_assert_eq!(removed.kind, last.kind);
+            last.tow = false;
+            p.warehouse.push(last)
+        }
+        let count = (before - u.cargo.len()) as i64;
+        p.warehouse.sort_by_key(|k| k.id);
+        p.install(tick);
+        if !t.lifted {
+            u.trips += 1;
+            p.stats.cycles += 1;
+            t.lifted = true;
+        }
+        p.stats.gathered += count;
+        p.note(tick, "DELIVERED", u.body.id, count, "");
+        if !u.cargo.is_empty() {
+            t.wait = Wait::Crane;
+            t.running = false;
+            return false;
+        }
     }
     if b.repeat && p.survey.get(&b.target).is_some_and(|s| !s.empty) {
         u.program.as_mut().unwrap().stage = Stage::Out
     } else {
         stop(tick, p, u, "")
     }
+    true
 }
 
 // Contention is resolved before any removal. Opposite exposed faces are
@@ -382,11 +423,11 @@ pub fn handle(
     if t.kind == TaskKind::Load {
         return load(tick, p, u, t, site.unwrap(), b, blocked, scene);
     }
+    if t.kind == TaskKind::Unload {
+        return unload(tick, p, u, b, t);
+    }
     if t.left == 0 {
-        t.left = match t.kind {
-            TaskKind::Unload => 45,
-            _ => 24,
-        };
+        t.left = 24
     }
     t.left -= 1;
     if t.left > 0 {
@@ -403,7 +444,6 @@ pub fn handle(
                 automatic(p, u, TaskKind::Load, pile.id)
             }
         }
-        TaskKind::Unload => unload(tick, p, u, b),
         TaskKind::Stock => {
             while u.cargo.len() < 6 {
                 let Some(i) = p

@@ -21,16 +21,6 @@ use w22_protocol::{
     terrain::{BAY_LIMIT, TRANSFER_TICKS, Workshop},
 };
 
-fn model_tier(q: Quality, size: f32) -> u8 {
-    if q.models == 0 || size < 42. {
-        0
-    } else if q.models == 2 && size > 185. {
-        2
-    } else {
-        1
-    }
-}
-
 fn orientation(shop: &Workshop) -> Mat4 {
     Mat4::from_rotation_y(shop.sy as f32 * (PI * 0.5))
 }
@@ -42,7 +32,8 @@ fn slab(g: &mut Gpu, world: Mat4) {
             * Mat4::from_scale(Vec3::new(w, 0.18, d));
         // The reserved foundation belongs to this player. Only the concrete
         // ignores the visibility texture, never the surrounding terrain.
-        g.draw(&Key::Cube, transform, color, 7., 1.);
+        let kind = if w > 15. && d < 7. { 7.25 } else { 7. };
+        g.draw(&Key::Cube, transform, color, kind, 1.);
     };
     let dark = Vec3::new(0.030, 0.048, 0.079);
     let mid = Vec3::new(0.082, 0.123, 0.186);
@@ -72,7 +63,7 @@ fn base(g: &mut Gpu, cam: &Camera, b: Body, q: Quality, t: f32) {
     }
     let origin = Mat4::from_translation(cam.world(b.at, 0.));
     let matrix = origin * Mat4::from_scale(Vec3::new(1.57, 1.08, 1.57));
-    let key = Key::model("center", model_tier(q, 12540. * cam.scale));
+    let key = Key::model("center", g.model_tier(q, 12540. * cam.scale));
     let side = paint(b.side);
     motion::contact(
         g,
@@ -81,6 +72,16 @@ fn base(g: &mut Gpu, cam: &Camera, b: Body, q: Quality, t: f32) {
         9.2,
         0.78,
     );
+    if q.shadows == 0 {
+        motion::footprint(
+            g,
+            Mat4::from_translation(cam.world(b.at, 69.)),
+            5.95,
+            5.86,
+            4.7,
+            0.519,
+        );
+    }
     g.articulate(&key, matrix, side, Vec4::Y, |node| {
         if node.name == "Signal tower" {
             node.local * Mat4::from_rotation_y(t * 0.78)
@@ -148,12 +149,30 @@ impl Renderer {
         let mut sources = BTreeMap::new();
         self.payloads.sync(v);
         self.salvage.sync(v);
+        if q.effects > 0 {
+            self.prints.sync(v, &mut self.rigs);
+        }
         if !cam.icons {
+            super::quarry::scree(g, cam, q.materials);
+            if q.effects > 0 {
+                self.prints.draw(g, cam, frame.tick);
+            }
             for b in w22_companion::formation::visible_rocks(v, &cam.map) {
                 if !cam.contains(b.at, 19000) {
                     continue;
                 }
                 let at = cam.world(b.at, 0.);
+                super::quarry::foot(g, cam, b, q.materials);
+                if q.shadows == 0 {
+                    motion::footprint(
+                        g,
+                        Mat4::from_translation(at + Vec3::Y * 0.06),
+                        b.w as f32 * 0.00106,
+                        b.d as f32 * 0.00104,
+                        b.h as f32 * 0.00072,
+                        0.45,
+                    );
+                }
                 let scale = Vec3::new(
                     b.w as f32 / 3500.,
                     (b.h as f32 + 350.) / 6000.,
@@ -161,7 +180,7 @@ impl Renderer {
                 );
                 let root = Mat4::from_translation(at - Vec3::Y * 0.35)
                     * Mat4::from_rotation_y((b.id % 2) as f32 * PI);
-                let lod = model_tier(q, b.w as f32 * cam.scale * 1.1).min(1);
+                let lod = g.model_tier(q, b.w as f32 * cam.scale * 1.1).min(1);
                 g.draw(
                     &Key::model("outcrop", lod),
                     root * Mat4::from_scale(scale),
@@ -182,9 +201,20 @@ impl Renderer {
                     continue;
                 }
                 let name = ["pile-1", "pile-2", "pile-3"][p.id.rem_euclid(3) as usize];
-                let key = Key::model(name, model_tier(q, 4750. * cam.scale));
+                let key = Key::model(name, g.model_tier(q, 4750. * cam.scale));
                 let at = cam.world(p.at, 0.);
                 let height = self.salvage.height(p.id, frame.tick);
+                super::quarry::scrap(g, cam, p.at, q.materials, height);
+                if q.shadows == 0 {
+                    motion::footprint(
+                        g,
+                        Mat4::from_translation(at + Vec3::Y * 0.029),
+                        2.13,
+                        2.13,
+                        height * 1.65,
+                        0.464,
+                    );
+                }
                 let world = Mat4::from_translation(at)
                     * Mat4::from_rotation_y(p.id as f32 * 1.196)
                     * Mat4::from_scale(Vec3::new(1., height, 1.));
@@ -241,7 +271,10 @@ impl Renderer {
                     2.4 + shop.hall.w as f32 * 0.00142,
                     0.85,
                 );
-                let tier = model_tier(q, 16000. * cam.scale);
+                if q.shadows == 0 {
+                    motion::footprint(g, root, 8.35, 0.396 + shop.hall.w as f32 * 0.0011, 6.35, 0.574);
+                }
+                let tier = g.model_tier(q, 16000. * cam.scale);
                 let hall = &mut self.halls[side];
                 hall.draw(g, root, paint(side), tier, active, time, dt, own && opened);
                 if own {
@@ -300,15 +333,17 @@ impl Renderer {
                 }
             }
             self.payloads.draw(g, cam, frame.tick, q.models);
-            if !reduced {
-                self.salvage
-                    .depot
-                    .draw(g, cam, v, frame.tick, q.models, &mut self.rigs);
-            }
+            // The hoist transfers a real object even with reduced motion.
+            // Suppress incidental effects without hiding the destination.
+            self.salvage
+                .depot
+                .draw(g, cam, v, frame.tick, q.models, &mut self.rigs);
             let mut parts = Vec::new();
             for actor in &frame.actors {
                 let b = actor.body;
-                if !cam.contains(b.at, if b.air { 23800 } else { 7600 }) {
+                if !cam.contains(b.at, if b.air { 23800 } else { 7600 })
+                    && !(b.trailer.is_some() && self.salvage.trolleys.in_view(b.id, cam))
+                {
                     continue;
                 }
                 let Some(rig) = self.rigs.fit(actor.parts(&mut parts)) else {
@@ -316,12 +351,15 @@ impl Renderer {
                 };
                 let size = rig.bounds.size();
                 let ppm = cam.scale * 1000.;
-                let tier = model_tier(q, size.x * ppm);
+                let tier = g.model_tier(q, size.x * ppm);
                 let world = unit_matrix(actor, cam);
                 let foot =
                     Mat4::from_translation(cam.world(b.at, 46.)) * Mat4::from_rotation_y(-actor.heading);
                 let shade = if b.lift > 480 { 0.25 } else { 0.81 };
                 motion::contact(g, foot, size.x * 0.71, size.z * 0.74, shade);
+                if q.shadows == 0 && b.lift < 480 {
+                    motion::footprint(g, foot, size.x * 0.49, size.z * 0.549, size.y, 0.44);
+                }
                 let mut pose = actor.pose;
                 if reduced {
                     pose.time = 0.;
@@ -430,7 +468,7 @@ impl Renderer {
                 if cam.icons { 2. } else { 0. },
             ),
             flash,
-            volume: Vec4::new(0., 0., 0., level),
+            volume: Vec4::new(1. / (cam.scale * 1000. * scale), 0., 0., level),
         };
         g.render([width, height], scene)
     }

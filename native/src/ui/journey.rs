@@ -10,6 +10,17 @@ use w22_protocol::{
     user,
 };
 
+mod controller;
+mod duel;
+
+// A packaged adapter ignores developer overrides. Give both processes
+// the same OS-specific profile under a temporary home.
+fn isolated(home: &std::path::Path) -> PathBuf {
+    #[cfg(not(windows))]
+    let home = home.join("Library/Application Support");
+    home.join("W22NDC Stand-alone")
+}
+
 #[test]
 #[ignore = "runs a real match with an isolated profile and a graphics device"]
 fn player_controls() {
@@ -32,14 +43,15 @@ fn player_controls() {
                 fs::copy(approval.join(name), root.join(name)).unwrap();
             }
         }
-        let profile = root.join("User");
-        fs::create_dir(&profile).unwrap();
+        let home = root.join("User");
+        let profile = isolated(&home);
+        fs::create_dir_all(&profile).unwrap();
         let _lock = crate::scene::GRAPHICS_TEST.lock().unwrap();
         let status = Command::new(local)
             .env("W22_CONTROL_SESSION", root)
             .env("W22_TEST_PROFILE", &profile)
-            .env("HOME", &profile)
-            .env("LOCALAPPDATA", &profile)
+            .env("HOME", &home)
+            .env("LOCALAPPDATA", &home)
             .env_remove("W22_TEST_PAGE")
             .env_remove("W22_TEST_CAPTURE")
             .args([
@@ -53,10 +65,11 @@ fn player_controls() {
         assert!(status.success(), "{status}");
         return;
     }
-    let destination = dir.join("User");
+    let home = dir.join("User");
+    let destination = isolated(&home);
     assert_eq!(user::data().unwrap(), destination);
     for key in ["LOCALAPPDATA", "HOME"] {
-        assert_eq!(env::var_os(key).as_deref(), Some(destination.as_os_str()));
+        assert_eq!(env::var_os(key).as_deref(), Some(home.as_os_str()));
     }
     assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
     run(dir.join("rules.sig").is_file())
@@ -284,11 +297,20 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_DUEL").is_some() {
+        return duel::exercise(&mut s);
+    }
     if let Ok(hash) = env::var("W22_CHECK_PUBLIC_RELEASE") {
         return channel(&mut s, hash);
     }
     if env::var_os("W22_PRESENT_NOTICES").is_some() {
         return notice_views(&mut s);
+    }
+    if let Some(bin) = env::var_os("W22_CONTROL_MCP") {
+        return controller::exercise(&mut s, std::path::Path::new(&bin));
+    }
+    if env::var_os("W22_CONTROL_CRANE").is_some() {
+        return hauling(&mut s);
     }
     s.wait("movie", |c| c.reel.as_ref().is_some_and(|r| r.texture.is_some()));
     s.click("play-film");
@@ -344,9 +366,6 @@ fn run(approved: bool) {
     s.click("start");
     s.page(Page::Battle);
     s.wait("terrain", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
-    if let Ok(repetitions) = env::var("W22_CONTROL_SAMPLES") {
-        measure_input(&mut s, repetitions.parse::<usize>().unwrap().clamp(1, 100))
-    }
     let initial_machines = s
         .app
         .view
@@ -356,6 +375,10 @@ fn run(approved: bool) {
         .iter()
         .map(|u| u.body)
         .collect::<Vec<_>>();
+    // The latency exercise moves the scout. Keep the original spawn for the rematch.
+    if let Ok(repetitions) = env::var("W22_CONTROL_SAMPLES") {
+        measure_input(&mut s, repetitions.parse::<usize>().unwrap().clamp(1, 100))
+    }
     let (id, unit, pile_id) = {
         let v = s.app.view.as_deref().unwrap();
         let cam = &s.app.battle.as_ref().unwrap().cam;
@@ -815,7 +838,7 @@ fn measure_input(s: &mut Session, count: usize) {
             "{name} microseconds {} observations median={} p95={} all={values:?}",
             count,
             values[count / 2],
-            values[(count - 1) * 95 / 100]
+            values[(count * 95).div_ceil(100) - 1]
         );
     }
 }
@@ -1330,4 +1353,139 @@ fn notice_views(s: &mut Session) {
         available: s.app.online,
     });
     assert!(!s.app.link.warned());
+}
+
+// Select a real industrial pile, follow the return and read the receipts
+// without spawning cargo or injecting a prepared game state.
+fn hauling(s: &mut Session) {
+    use w22_protocol::state::TaskKind;
+    s.area = Rect::from_min_size(Pos2::ZERO, vec2(1600., 900.));
+    s.click(("row", 0usize));
+    s.page(Page::Create);
+    s.click(("match-type", 1usize));
+    s.click(("capacity", 0usize));
+    assert_eq!(s.app.connect.seed, "482731");
+    s.click("connect");
+    s.page(Page::Lobby);
+    s.click("start");
+    s.page(Page::Battle);
+    s.wait("terrain", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
+    let v = s.app.view.as_deref().unwrap();
+    let unit = v
+        .units
+        .iter()
+        .find(|u| u.component(Part::Manipulator))
+        .unwrap()
+        .body;
+    let pile = v
+        .piles
+        .iter()
+        .find(|p| p.label == "Промышленная № 10")
+        .unwrap()
+        .at;
+    let id = unit.id;
+    let center = s
+        .app
+        .battle
+        .as_ref()
+        .unwrap()
+        .cam
+        .project(unit.at, unit.height / 2);
+    s.at(center, PointerButton::Primary);
+    s.key(Key::Space, false);
+    s.capture("50-yard");
+    let mini = s
+        .ctx
+        .read_response(egui::Id::unique("mini"))
+        .unwrap()
+        .interact_rect;
+    let mark = crate::scene::camera::mini(mini, pile);
+    let span = s.app.battle.as_ref().unwrap().cam.span;
+    s.frame(vec![Event::PointerMoved(mark)]);
+    s.frame(vec![Event::Zoom(4.)]);
+    s.capture("50-mini-map");
+    assert_eq!(s.app.battle.as_ref().unwrap().cam.span, span);
+    s.at(mark, PointerButton::Secondary);
+    s.frame(vec![Event::PointerMoved(s.area.center())]);
+    assert_eq!(s.app.battle.as_ref().unwrap().target.unwrap().2, Op::Collect);
+    s.wait("outbound", |c| {
+        c.view
+            .as_ref()
+            .unwrap()
+            .unit(id)
+            .unwrap()
+            .program
+            .is_some_and(|p| p.op == Op::Collect)
+    });
+    s.modified_key(Key::Space, Modifiers::SHIFT);
+    assert_eq!(s.app.battle.as_ref().unwrap().cam.follow, Some(id));
+    let rate = |s: &mut Session, i: usize| {
+        s.key(Key::Escape, false);
+        s.page(Page::Pause);
+        s.wait("paused", |c| c.paused);
+        s.click(("session-speed", i));
+        s.wait("speed", |c| c.rate == 1 << i);
+        s.click("resume");
+        s.page(Page::Battle);
+    };
+    rate(s, 3);
+    s.wait("train", |c| {
+        c.view.as_ref().unwrap().unit(id).unwrap().train().count() >= 3
+    });
+    assert_eq!(s.app.battle.as_ref().unwrap().cam.follow, Some(id));
+    s.capture("51-turn");
+    s.wait("inbound", |c| {
+        let v = c.view.as_ref().unwrap();
+        let body = v.unit(id).unwrap().body;
+        body.at.dist(v.shop.receiving()) < 22300
+    });
+    rate(s, 0);
+    s.capture("52-approach");
+    s.wait("crane", |c| {
+        c.view.as_ref().unwrap().unit(id).unwrap().has(TaskKind::Unload)
+    });
+    let mut previous = 0;
+    for (i, left) in [3, 2, 1, 0].into_iter().enumerate() {
+        s.wait("lift", |c| {
+            c.view
+                .as_ref()
+                .unwrap()
+                .log
+                .iter()
+                .filter(|e| e.code == "DELIVERED" && e.object == id)
+                .count()
+                > i
+        });
+        let v = s.app.view.as_deref().unwrap();
+        let lift = v
+            .log
+            .iter()
+            .filter(|e| e.code == "DELIVERED" && e.object == id)
+            .nth(i)
+            .unwrap();
+        if previous > 0 {
+            assert!((70..=71).contains(&(lift.tick - previous)))
+        }
+        previous = lift.tick;
+        assert_eq!(lift.value, if i == 0 { 31 } else { 1 });
+        let u = v.unit(id).unwrap();
+        assert_eq!(u.trips, 1);
+        assert!(u.cargo.iter().all(|k| k.tow));
+        assert_eq!(u.train().count(), left);
+        assert_eq!(v.warehouse.len(), 34 - left);
+        eprintln!(
+            "delivery {} items +{} on tick {}. Remaining {left}",
+            i + 1,
+            lift.value,
+            lift.tick
+        );
+        s.capture(&format!("53-lift-{i}"));
+    }
+    s.key(Key::Space, false);
+    assert!(s.app.battle.as_ref().unwrap().cam.follow.is_none());
+    s.key(Key::Escape, false);
+    s.page(Page::Pause);
+    s.click("pause-home");
+    s.click("confirm-leave");
+    s.page(Page::Home);
 }

@@ -14,6 +14,7 @@ pub const GRID: usize = 128;
 pub const CELL: i64 = 6000;
 pub const CENTER_HP: i64 = 1920;
 pub const LIMIT: usize = 420;
+pub const HOIST_RETURN: i64 = 48;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Trailer {
@@ -144,15 +145,14 @@ impl TaskKind {
             Self::Fire => 2,
             Self::Reload => 4,
             Self::Scan => 8,
+            Self::Unload | Self::UnloadRaw => 16 | 1,
             Self::Inspect
             | Self::Load
-            | Self::Unload
             | Self::Stock
             | Self::Supply
             | Self::Handoff
             | Self::LoadId
             | Self::LoadRaw
-            | Self::UnloadRaw
             | Self::PassRaw
             | Self::DropCargo => 16,
             Self::Repair | Self::Refit => 16 | 32,
@@ -169,6 +169,7 @@ pub enum Wait {
     #[default]
     None,
     Busy,
+    Crane,
     Power,
     Drive,
     Slope,
@@ -232,6 +233,8 @@ pub struct Task {
     pub pick: Id,
     pub from: Id,
     pub warned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lifted: bool,
 }
 impl Task {
     pub fn new(kind: TaskKind) -> Self {
@@ -259,6 +262,7 @@ impl Task {
             pick: 0,
             from: 0,
             warned: false,
+            lifted: false,
         }
     }
     pub fn travel(to: Pos) -> Self {
@@ -351,6 +355,9 @@ pub struct Unit {
     pub max_energy: i64,
     pub parts: Vec<Item>,
     pub cargo: Vec<Item>,
+    /// The lead wagon is part of the body. Only longer trains allocate here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wagons: Vec<Trailer>,
     pub linked: bool,
     pub relay: Id,
     pub link_floor: i64,
@@ -383,6 +390,21 @@ pub struct Unit {
     pub charging: bool,
 }
 impl Unit {
+    pub fn train(&self) -> impl Iterator<Item = Trailer> + Clone + '_ {
+        self.body.trailer.into_iter().chain(self.wagons.iter().copied())
+    }
+    pub fn unhitch(&mut self) -> Option<Trailer> {
+        self.wagons.pop().or_else(|| self.body.trailer.take())
+    }
+    pub fn can_drop(&self, id: Id) -> bool {
+        self.cargo.iter().any(|k| k.id == id && !k.tow)
+            || self
+                .cargo
+                .iter()
+                .rev()
+                .find(|k| k.tow)
+                .is_some_and(|k| k.id == id)
+    }
     pub fn has(&self, k: TaskKind) -> bool {
         self.queue.iter().any(|t| t.kind == k)
     }
@@ -460,6 +482,8 @@ pub struct Aim {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Contact {
     pub body: Body,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wagons: Vec<Trailer>,
     pub modules: Vec<Part>,
     pub installed: Vec<Installed>,
     pub seen: i64,

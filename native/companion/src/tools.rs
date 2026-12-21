@@ -130,7 +130,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_units",
-            "Detailed own units with parts, cargo, commands and radio state. Paged.",
+            "Detailed own units, parts, cargo, tasks and radio. body.trailer leads the optional wagons list. Towed cargo follows hitch order. The shared crane takes the tray first, then one tail load per lift. Paged.",
             page(),
             true,
         ),
@@ -193,7 +193,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "order_status",
-            "Recent local order numbers, observed results and events. Submission is not completion.",
+            "Recent local order numbers, observed results and events. DELIVERED reports one lift, not the entire trip. Check remaining cargo and the task queue. Wait CRANE needs no new order.",
             none(),
             true,
         ),

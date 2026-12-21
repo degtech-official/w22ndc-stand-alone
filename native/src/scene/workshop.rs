@@ -2,7 +2,7 @@
 //! presentation never reserves an exit or completes an order itself.
 use super::{gpu::Gpu, mesh::Key};
 use glam::{Mat4, Vec3, Vec4};
-pub(super) const CONVEYOR_X: f32 = -4.802678;
+pub(super) const CONVEYOR_X: f32 = -4.798_808_6;
 use w22_protocol::{
     math::HZ,
     orders::Op,
@@ -81,8 +81,8 @@ fn shutter(g: &mut Gpu, world: Mat4, bay: Bay, z: f32, lod: u8, time: f32) {
     piece(
         g,
         world,
-        Vec3::new(7.994, 4.91, z),
-        Vec3::new(0.045, 0.118, 4.02),
+        Vec3::new(7.829, 4.992, z),
+        Vec3::new(0.04, 0.079, 3.14),
         lamp,
     );
     if bay.raised >= 1. {

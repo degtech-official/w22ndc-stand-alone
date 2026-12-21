@@ -11,17 +11,22 @@ use super::{
     mesh::bogie::Frame,
     motion::Rigs,
     paint,
-    salvage::has_load,
     trolley::{self, pin, shaft},
 };
 use glam::{Mat4, Quat, Vec3};
-use std::collections::BTreeMap;
 use w22_protocol::{
     catalog::{Item, Part},
-    math::Id,
-    state::{Body, TaskKind, View, Wait},
+    math::{BATCH, Id},
+    state::{Body, HOIST_RETURN, Task, TaskKind, Trailer, Unit, View, Wait},
 };
 
+#[derive(Clone, Copy)]
+struct Tail {
+    serial: Id,
+    trailer: Trailer,
+    previous: Option<Trailer>,
+    tires: trolley::Pose,
+}
 struct Delivery {
     start: i64,
     due: i64,
@@ -30,16 +35,55 @@ struct Delivery {
     load: Vec<Item>,
     raw: [i64; 2],
     parts: Vec<Part>,
-    tires: trolley::Pose,
+    tail: Option<Tail>,
 }
 impl Delivery {
-    fn has_tray(&self) -> bool {
-        self.raw != [0, 0] || self.load.iter().any(|e| !e.tow)
+    fn plan(u: &Unit, task: &Task, tick: i64, wheels: &trolley::Trolleys) -> Option<Self> {
+        let raw = task.kind == TaskKind::UnloadRaw;
+        let load: Vec<Item> = if raw {
+            vec![]
+        } else {
+            u.cargo.iter().filter(|item| !item.tow).copied().collect()
+        };
+        let tail = if !raw && load.is_empty() {
+            let index = u.wagons.len();
+            Some(Tail {
+                serial: u.cargo.iter().rev().find(|k| k.tow)?.id,
+                trailer: u.train().last()?,
+                previous: index.checked_sub(1).and_then(|i| u.train().nth(i)),
+                tires: wheels.snapshot(u.body.id, index),
+            })
+        } else {
+            None
+        };
+        Some(Self {
+            body: u.body,
+            start: task.started - 1,
+            due: tick + task.left,
+            accepted: None,
+            load,
+            raw: if raw {
+                [u.systems.metal, u.systems.electronics]
+            } else {
+                [0, 0]
+            },
+            parts: u.parts.iter().map(|p| p.kind).collect(),
+            tail,
+        })
+    }
+    fn transferred(&self, u: &Unit) -> bool {
+        if let Some(tail) = self.tail {
+            u.cargo.iter().all(|k| k.id != tail.serial)
+        } else if self.raw != [0, 0] {
+            u.systems.metal == 0 && u.systems.electronics == 0
+        } else {
+            !u.cargo.iter().any(|k| !k.tow)
+        }
     }
 }
-#[derive(Default)]
-pub(super) struct Depot(BTreeMap<Id, Delivery>);
 
+#[derive(Default)]
+pub(super) struct Depot(Vec<Delivery>);
 impl Depot {
     pub fn reset(&mut self) {
         self.0.clear();
@@ -49,122 +93,107 @@ impl Depot {
         v: &'a View,
         previous: i64,
         wheels: &trolley::Trolleys,
-        unit: &impl Fn(Id) -> Option<&'a w22_protocol::state::Unit>,
+        unit: &impl Fn(Id) -> Option<&'a Unit>,
     ) {
         if v.center.hp <= 0 {
             self.reset();
             return;
         }
-        self.0.retain(|id, d| {
-            let Some(u) = unit(*id).filter(|u| u.linked && u.body.hp > 0 && u.body.side == v.side) else {
+        // Keep a committed stroke even when the carrier has left or lost
+        // radio. Nothing about its new position is needed to finish the lift.
+        self.0.retain_mut(|d| {
+            if let Some(done) = d.accepted {
+                return v.tick - done <= HOIST_RETURN + 3 * BATCH;
+            }
+            let Some(u) = unit(d.body.id).filter(|u| u.linked && u.body.hp > 0 && u.body.side == v.side)
+            else {
                 return false;
             };
-            if let Some(done) = d.accepted {
-                return v.tick - done <= 102;
-            }
-            let raw = d.load.is_empty();
             if let Some(event) = v.log.iter().rev().take_while(|e| e.tick > previous).find(|e| {
-                e.object == *id
+                e.object == d.body.id
                     && e.tick <= v.tick
-                    && if raw {
+                    && if d.raw != [0, 0] {
                         e.code == "UNLOADED"
                     } else {
                         e.code == "DELIVERED" && e.value > 0
                     }
-            }) && u.body.trailer.is_none()
-                && !has_load(u)
+            }) && d.transferred(u)
             {
                 d.accepted = Some(event.tick);
                 d.due = event.tick;
                 return true;
             }
-            if let Some(task) = unloading(v, u) {
-                d.body = u.body;
-                d.due = v.tick + task.left;
-                d.tires = wheels.snapshot(*id);
-                true
-            } else {
-                false
-            }
+            let Some(t) = unloading(v, u).filter(|t| t.started - 1 == d.start) else {
+                return false;
+            };
+            d.body = u.body;
+            d.due = v.tick + t.left;
+            true
         });
-        for u in &v.units {
-            let Some(task) = unloading(v, u) else { continue };
-            let id = u.body.id;
-            self.0.entry(id).or_insert_with(|| Delivery {
-                body: u.body,
-                start: previous,
-                due: v.tick + task.left,
-                accepted: None,
-                load: u.cargo.clone(),
-                raw: [u.systems.metal, u.systems.electronics],
-                parts: u.parts.iter().map(|p| p.kind).collect(),
-                tires: wheels.snapshot(id),
-            });
+        if self.0.iter().all(|d| d.accepted.is_some())
+            && let Some(next) = v
+                .units
+                .iter()
+                .find_map(|u| Delivery::plan(u, unloading(v, u)?, v.tick, wheels))
+        {
+            self.0.push(next);
         }
     }
     pub fn draw(&self, g: &mut Gpu, cam: &Camera, v: &View, tick: f32, lod: u8, rigs: &mut Rigs) {
         if cam.scale < 0.008 {
             return;
         }
-        for d in self.0.values() {
-            if !cam.contains(d.body.at, 23600) {
+        for d in &self.0 {
+            let clock = Clock::at(d, tick);
+            if clock.after >= 96. || tick < d.start as f32 {
+                continue;
+            }
+            let origin = d.tail.map_or(d.body.at, |t| t.trailer.at);
+            let Some(lane) = v.shop.lanes.iter().min_by_key(|lane| lane.at.range2(origin)) else {
+                continue;
+            };
+            let mid = origin.offset((lane.at.x - origin.x) / 2, (v.shop.hall.at.y - origin.y) / 2);
+            let radius = 15000 + (lane.at.x - origin.x).abs() / 2 + (v.shop.hall.at.y - origin.y).abs() / 2;
+            if !cam.contains(mid, radius) {
                 continue;
             }
             let Some(rig) = rigs.fit(&d.parts) else {
                 continue;
             };
-            let clock = Clock::at(d, tick);
             let yaw = (d.body.heading as f32 * 0.01).to_radians();
             let world = field::chassis(d.body, yaw, cam, 0., 0.);
-            let detailed = lod > 0 && cam.scale >= 0.028;
-            if d.has_tray() {
-                let Some(lane) = v.shop.lanes.iter().min_by_key(|lane| lane.at.range2(d.body.at)) else {
-                    continue;
-                };
-                let mut receiving = cam.world(v.shop.hall.at, 100.);
-                receiving.x = lane.at.x as f32 * 0.001;
-                let station = Machine::locate(receiving, v.shop.sy as f32, world, rig.hold);
-                station.load(g, clock, d, rig.hold, rigs, cam.scale * 1000., detailed);
+            let mut receiving = cam.world(v.shop.hall.at, 100.);
+            receiving.x = lane.at.x as f32 * 0.001;
+            let mut station = Machine::locate(receiving, v.shop.sy as f32, world, rig.hold);
+            let tow = trolley::Tow {
+                body: d.body,
+                world,
+                anchor: rig.rear_socket,
+                tier: lod,
+                tick,
+                reduced: false,
+            };
+            if let Some(tail) = d.tail {
+                let frame = Frame::new(tail.trailer.kind);
+                station.source = trolley::suspension(cam, tail.trailer, frame, frame.axle).0;
+                station.local = Vec3::ZERO;
             }
-            if let Some(hitch) = d.body.trailer {
-                let trailer = trolley::Tow {
-                    body: d.body,
-                    world,
-                    anchor: rig.rear_socket,
-                    tier: lod,
-                    tick,
-                    reduced: false,
-                };
-                let height = rigs.book.envelopes[hitch.kind.key()][1];
-                let lift = Elevator {
-                    cam,
-                    trailer,
-                    hitch,
-                    level: height,
-                    pose: d.tires,
-                };
-                lift.receive(g, clock);
-            }
+            station.load(g, clock, d, rig.hold, rigs, cam, tow);
         }
     }
 }
-
-fn unloading<'a>(v: &View, u: &'a w22_protocol::state::Unit) -> Option<&'a w22_protocol::state::Task> {
-    if u.body.side != v.side || !u.linked || u.body.hp <= 0 || (!has_load(u) && u.body.trailer.is_none()) {
+fn unloading<'a>(v: &View, u: &'a Unit) -> Option<&'a Task> {
+    if u.body.side != v.side || !u.linked || u.body.hp <= 0 {
         return None;
     }
     u.queue.iter().find(|t| {
-        if t.target != v.shop.storage.id || !t.running || t.wait != Wait::None {
+        if t.target != v.shop.storage.id || !t.running || t.wait != Wait::None || t.left <= 0 || t.started < 0
+        {
             return false;
         }
-        // A partial inventory transfer leaves the pallet on the vehicle.
         match t.kind {
-            TaskKind::Unload => u.systems.metal == 0 && u.systems.electronics == 0 && !u.cargo.is_empty(),
-            TaskKind::UnloadRaw => {
-                u.cargo.is_empty()
-                    && t.work.metal == u.systems.metal
-                    && t.work.electronics == u.systems.electronics
-            }
+            TaskKind::Unload => !u.cargo.is_empty(),
+            TaskKind::UnloadRaw => u.systems.metal > 0 || u.systems.electronics > 0,
             _ => false,
         }
     })
@@ -181,7 +210,7 @@ struct Clock {
 }
 impl Clock {
     fn at(d: &Delivery, tick: f32) -> Self {
-        let after = d.accepted.map_or(0., |t| (tick - t as f32).max(0.));
+        let after = d.accepted.map_or(0., |t| (tick - t as f32).max(0.)) * (96. / HOIST_RETURN as f32);
         let ready = ((tick - d.start as f32) / (d.due - d.start).max(1) as f32).clamp(0., 1.);
         Self {
             ready,
@@ -239,7 +268,7 @@ impl Machine {
     fn locate(hall: Vec3, back: f32, vehicle: Mat4, hold: Hold) -> Self {
         let local = hold.front - Vec3::X * (hold.style.size().length * 0.5);
         let source = vehicle * Mat4::from_translation(local);
-        // The belt runs under the common roof at local X = -4.803.
+        // The belt runs under the common roof.
         // Transfer directly over the nearest line, mirrored with the shed.
         let dock = Mat4::from_translation(hall + Vec3::new(0., 6.768, -back * super::workshop::CONVEYOR_X));
         let base = hall + Vec3::new(0., 6.38, back * 6.779);
@@ -253,11 +282,11 @@ impl Machine {
     fn place(&self, after: f32) -> Mat4 {
         let from = self.source.w_axis.truncate();
         let to = self.dock.w_axis.truncate();
-        let high = (to.y + 0.93).max(from.y + 1.51);
+        let high = (to.y + 1.21).max(from.y + 1.51);
         let travel = phase(after, 20., 52.);
         let mut top = from.lerp(to, travel);
         top.y =
-            from.y + (high - from.y) * phase(after, 0., 21.) - (high - to.y + 1.11) * phase(after, 52., 78.);
+            from.y + (high - from.y) * phase(after, 4., 20.) - (high - to.y - 0.123) * phase(after, 52., 64.);
         let a = Quat::from_mat4(&self.source);
         let b = Quat::from_mat4(&self.dock);
         Mat4::from_rotation_translation(a.slerp(b, travel), top)
@@ -269,26 +298,48 @@ impl Machine {
         delivery: &Delivery,
         hold: Hold,
         rigs: &Rigs,
-        ppm: f32,
-        fine: bool,
+        cam: &Camera,
+        tow: trolley::Tow,
     ) {
         if c.after >= 96. {
             return;
         }
         let d = hold.style.size();
+        let fine = tow.tier > 0 && cam.scale >= 0.028;
+        let ppm = cam.scale * 1000.;
+        let (size, gauge, hook) = if let Some(tail) = delivery.tail {
+            let f = Frame::new(tail.trailer.kind);
+            let e = Vec3::from(rigs.book.envelopes[tail.trailer.kind.key()]);
+            let dimensions = Vec3::new(
+                (f.half * 2.).max(e.x),
+                f.deck() + e.y,
+                ((f.half_width + f.radius * 0.3) * 2.).max(e.z),
+            );
+            (
+                dimensions,
+                0.045,
+                Vec3::new(f.axle, f.deck() - 0.034, dimensions.z * 0.50),
+            )
+        } else {
+            (
+                Vec3::new(d.length, 0.65f32.max(d.wall * 1.72), d.width),
+                d.gauge,
+                Vec3::new(d.length * 0.455, 0., d.width * 0.49 - d.gauge * 0.72),
+            )
+        };
         let color = paint(delivery.body.paint);
-        let height = 0.914f32.max(d.wall * 1.95);
+        let height = size.y + 0.53;
         let pallet = self.place(c.after);
         let p = pallet.w_axis.truncate();
         let arrive = phase(c.ready, 0.09, 0.62);
         let back = phase(c.after, 77., 91.);
         let up = phase(c.ready, 0., 0.22) * (1. - phase(c.after, 84., 96.));
         let base = self.base;
-        let rail_height = (self.dock.w_axis.y + 2.52).max(self.source.w_axis.y + 3.06);
+        let rail_height = (self.dock.w_axis.y + 1.21).max(self.source.w_axis.y + 1.51) + height + 0.93;
         let turret = base + Vec3::Y * ((rail_height - base.y) * up);
         let far = Vec3::new(p.x, turret.y, p.z);
         let head = turret.lerp(far, arrive * (1. - back));
-        let drop = phase(c.ready, 0.52, 0.94) * (1. - phase(c.after, 66., 80.));
+        let drop = phase(c.ready, 0.52, 0.94) * (1. - phase(c.after, 66., 76.));
         let shoe = head.lerp(p + Vec3::Y * height, drop);
         if up > 0. {
             shaft(g, base, turret, 0.331, fine);
@@ -299,49 +350,40 @@ impl Machine {
             shaft(g, head, shoe, 0.057, fine);
             pin(g, shoe, 0.097 * up, fine);
         }
-        let dock_open = phase(c.after, 24., 47.) * (1. - phase(c.after, 76., 93.));
-        if dock_open > 0. {
-            let width = (d.width + 0.192).min(2.093);
-            let length = d.length + 0.207;
-            block(
-                g,
-                self.dock,
-                Vec3::new(0., -0.032, 0.),
-                Vec3::new(length, 0.088, width),
-                DARK,
-            );
-            for s in [-1., 1.] {
-                let flap = (1. - dock_open) * width * 0.5;
-                block(
-                    g,
-                    self.dock,
-                    Vec3::new(0., 0.024, s * (width - flap) * 0.5),
-                    Vec3::new(length, 0.048, flap),
-                    STEEL,
-                );
-                block(
-                    g,
-                    self.dock,
-                    Vec3::new(0., 0.04, s * width * 0.5),
-                    Vec3::new(length, 0.085, 0.037),
-                    AMBER,
-                );
-            }
-        }
-        let spread = phase(c.ready, 0.25, 0.62) * (1. - phase(c.after, 69., 86.));
+        receiver(g, self.dock, c.after, size, fine);
+        let spread = phase(c.ready, 0.25, 0.62) * (1. - phase(c.after, 67., 77.));
         if spread > 0. {
-            let engaged = phase(c.ready, 0.70, 0.97) * (1. - phase(c.after, 65., 78.));
+            let engaged = phase(c.ready, 0.70, 0.97) * (1. - phase(c.after, 64., 69.));
             for x in [-1., 1.] {
                 for z in [-1., 1.] {
-                    let pick = Vec3::new(x * d.length * 0.455, 0., z * (d.width * 0.49 - d.gauge * 0.72));
+                    let pick = hook * Vec3::new(x, 1., z);
                     let edge = pallet.transform_point3(pick);
-                    let top = shoe + (edge - p) * (spread * 0.96);
-                    shaft(g, shoe, top, d.gauge * 1.35, fine);
-                    shaft(g, top, top.lerp(edge, engaged), d.gauge * 0.718, fine);
+                    let top = shoe + (edge - p - Vec3::Y * pick.y) * spread;
+                    let grip = top.lerp(edge, engaged);
+                    shaft(g, shoe, top, gauge * 1.35, fine);
+                    shaft(g, top, grip, gauge * 0.718, fine);
+                    if engaged > 0. && delivery.tail.is_some() {
+                        let socket = pallet.transform_vector3(Vec3::new(0., 0., -z * gauge * 3.94));
+                        shaft(g, grip, grip + socket * engaged, gauge * 0.94, fine);
+                        pin(g, grip, gauge * 1.35 * engaged, fine);
+                    }
                 }
             }
         }
-        if c.taken && c.after < 77. {
+        if c.taken && c.after < 80. {
+            if let Some(t) = delivery.tail {
+                let release = phase(c.after, 0., 4.);
+                trolley::receive(
+                    g,
+                    cam,
+                    tow.behind(cam, t.previous),
+                    t.trailer,
+                    t.tires,
+                    release,
+                    pallet,
+                );
+                return;
+            }
             block(
                 g,
                 pallet,
@@ -375,72 +417,86 @@ impl Machine {
     }
 }
 
-// Oversized cargo cannot fit through the hand-off slot on the roof.
-// Its two wheel sets lower together on the receiving platform.
-struct Elevator<'a> {
-    cam: &'a Camera,
-    trailer: trolley::Tow,
-    hitch: w22_protocol::state::Trailer,
-    level: f32,
-    pose: trolley::Pose,
-}
-impl Elevator<'_> {
-    fn receive(self, g: &mut Gpu, c: Clock) {
-        if c.after >= 74. {
-            return;
-        }
-        let f = Frame::new(self.hitch.kind);
-        let (ground, _) = trolley::suspension(self.cam, self.hitch, f, f.axle);
-        let unfold = phase(c.ready, 0.07, 0.66) * (1. - phase(c.after, 58., 74.));
-        let width = (f.half_width + 0.101) * 2.;
-        let length = (f.half + 0.105) * 2.;
-        let depth = (f.deck() + self.level + 0.28) * phase(c.after, 13., 51.);
-        if unfold > 0. {
-            let surface = ground * Mat4::from_translation(Vec3::Y * (0.091 * unfold - 0.087));
-            block(
-                g,
-                surface,
-                Vec3::new(0., -0.044, 0.),
-                Vec3::new(length, 0.09, width),
-                DARK,
-            );
-            for s in [-1., 1.] {
-                let edge = s * width * 0.49;
+/// The receiver closes around the actual payload. Its skirts and
+/// shutters cover all six faces before the warehouse takes over.
+fn receiver(g: &mut Gpu, dock: Mat4, after: f32, size: Vec3, fine: bool) {
+    let extend = phase(after, 20., 46.);
+    if extend <= 0. {
+        return;
+    }
+    let length = size.x + 0.38;
+    let width = size.z + 0.295;
+    let slide = phase(after, 80., 95.);
+    let height = (size.y + 0.38) * phase(after, 54., 70.) * (1. - slide);
+    let sealed = phase(after, 70., 79.);
+    let span = length * extend;
+    let depth = width * extend;
+    let root = dock * Mat4::from_translation(-Vec3::Y * (0.175 * slide));
+    block(g, root, Vec3::ZERO, Vec3::new(span, 0.12, depth), DARK);
+    for s in [-1., 1.] {
+        let zm = s * (depth * 0.5 - 0.037);
+        let xm = s * (span * 0.5 - 0.035);
+        block(
+            g,
+            root,
+            Vec3::new(0., height * 0.5, zm),
+            Vec3::new(span, height, 0.073),
+            DARK,
+        );
+        block(
+            g,
+            root,
+            Vec3::new(xm, height * 0.5, 0.),
+            Vec3::new(0.073, height, depth),
+            DARK,
+        );
+        block(
+            g,
+            root,
+            Vec3::new(0., height + 0.03, zm),
+            Vec3::new(span, 0.088, 0.087),
+            AMBER,
+        );
+        block(
+            g,
+            root,
+            Vec3::new(xm, height + 0.045, 0.),
+            Vec3::new(0.083, 0.065, depth),
+            STEEL,
+        );
+        if fine && height > 0. {
+            for i in -1..=1 {
                 block(
                     g,
-                    surface,
-                    Vec3::new(0., 0.018, edge),
-                    Vec3::new(length, 0.069, 0.121),
+                    root,
+                    Vec3::new(span * 0.375 * i as f32, height * 0.5, zm),
+                    Vec3::new(0.083, height, 0.104),
                     STEEL,
                 );
-                for i in -3..=3 {
-                    block(
-                        g,
-                        surface,
-                        Vec3::new(i as f32 * length * 0.143, 0.054, edge),
-                        Vec3::new(length * 0.051, 0.02, 0.125),
-                        AMBER,
-                    );
-                }
-                let close = phase(c.after, 49., 63.);
-                let flap = width * 0.5 * close;
                 block(
                     g,
-                    surface,
-                    Vec3::new(0., 0.013, s * (width - flap) * 0.5),
-                    Vec3::new(length, 0.038, flap),
-                    STEEL * 0.575,
+                    root,
+                    Vec3::new(xm, height * 0.5, depth * 0.36 * i as f32),
+                    Vec3::new(0.104, height, 0.093),
+                    STEEL,
                 );
             }
         }
-        if c.taken && c.after < 52. {
-            trolley::receive(
+        let reach = depth * sealed * 0.501;
+        block(
+            g,
+            root,
+            Vec3::new(0., height, s * (depth - reach) * 0.5),
+            Vec3::new(span, 0.104, reach),
+            STEEL,
+        );
+        if reach > 0. {
+            block(
                 g,
-                self.cam,
-                self.trailer,
-                self.pose,
-                phase(c.after, 0., 13.),
-                depth,
+                root,
+                Vec3::new(0., height + 0.057, s * (depth * 0.5 - reach * 0.94)),
+                Vec3::new(span, 0.023, 0.06),
+                AMBER,
             );
         }
     }

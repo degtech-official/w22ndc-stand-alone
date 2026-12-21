@@ -259,6 +259,19 @@ impl Gpu {
     pub fn quality(&self, q: Quality) -> Quality {
         if self.pressure { Quality::level(0) } else { q }
     }
+    /// Keep close silhouettes intact on the economy profile. The memory
+    /// fallback must never request geometry it cannot retain.
+    pub(super) fn model_tier(&self, q: Quality, pixels: f32) -> u8 {
+        if self.pressure || pixels < 42. {
+            0
+        } else if q.models == 0 {
+            u8::from(pixels >= 156.)
+        } else if q.models >= 2 && pixels > 185. {
+            2
+        } else {
+            1
+        }
+    }
     fn recover(&mut self, reason: anyhow::Error) {
         if cfg!(debug_assertions) {
             eprintln!("Reduced GPU memory usage: {reason}")

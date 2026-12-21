@@ -11,6 +11,7 @@ mod orders;
 mod outbox;
 mod overlay;
 mod personal;
+mod radar_map;
 mod ranges;
 mod sourcing;
 mod squad;
@@ -110,6 +111,7 @@ pub(super) struct Battle {
     filters: Option<sourcing::Picker>,
     pub mini: Option<TextureHandle>,
     pub mini_tick: i64,
+    lens: radar_map::Lens,
     squad_tab: squad::Tab,
     pub group_scroll: f32,
     pub industry_scroll: f32,
@@ -176,11 +178,8 @@ impl Battle {
             seed_number(&view.seed).unwrap_or_default(),
             view.participants,
         ));
-        let mut cam = Camera::new(
-            map,
-            view.home.at.offset(view.home.sx * 5700, -view.home.sy * 2200),
-        );
-        cam.span = 65700.;
+        let mut cam = Camera::new(map, view.home.at.offset(view.home.sx * 3100, -view.home.sy * 500));
+        cam.span = 35400.;
         let id = view.units.first().map(|u| u.body.id);
         let mut result = Self {
             pending: outbox::Outbox::default(),
@@ -209,6 +208,7 @@ impl Battle {
             filters: None,
             mini: None,
             mini_tick: -1,
+            lens: Default::default(),
             squad_tab: Default::default(),
             group_scroll: 0.,
             industry_scroll: 0.,
@@ -343,6 +343,7 @@ impl Client {
             self.received.elapsed().as_secs_f32(),
             self.rate as f32,
         );
+        state.track_camera(v, &sample);
         let active = self.page == Page::Battle;
         let mut actions = vec![];
         if let Some(reason) = state.march.notice.take() {

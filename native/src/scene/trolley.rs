@@ -68,6 +68,7 @@ impl Pose {
 }
 
 struct Motion {
+    before: Trailer,
     last: Trailer,
     then: i64,
     now: i64,
@@ -82,6 +83,7 @@ impl Motion {
         let from = Pose::new(stage);
         let to = Pose::new((stage + (now - start) as f32).min(ATTACH));
         Self {
+            before: t,
             last: t,
             then: start,
             now,
@@ -112,6 +114,7 @@ impl Motion {
                 self.from.tires[i].moved(path, f.radius)
             }),
         };
+        self.before = old;
         self.last = t;
         self.then = self.now;
         self.now = tick;
@@ -123,46 +126,67 @@ impl Motion {
         let f = ((tick - self.then as f32) / (self.now - self.then) as f32).clamp(0., 1.);
         self.from.interpolate(self.to, f)
     }
+    fn trailer(&self, tick: f32) -> Trailer {
+        if self.now == self.then {
+            return self.last;
+        }
+        let k = ((tick - self.then as f32) / (self.now - self.then) as f32).clamp(0., 1.);
+        super::frame::trailer(Some(self.before), self.last, k)
+    }
 }
 
 #[derive(Default)]
-pub(super) struct Trolleys(BTreeMap<Id, Motion>);
+pub(super) struct Trolleys(BTreeMap<(Id, usize), Motion>);
 
 impl Trolleys {
     pub fn reset(&mut self) {
         self.0.clear();
     }
-    pub fn observe(&mut self, b: Body, now: i64, began: Option<i64>) {
-        if let Some(t) = b.trailer
-            && b.hp > 0
-        {
-            if let Some(m) = self.0.get_mut(&b.id).filter(|m| m.last.kind == t.kind) {
+    pub fn observe(&mut self, b: Body, wagons: &[Trailer], now: i64, began: Option<i64>) {
+        if b.hp <= 0 || b.trailer.is_none() {
+            return;
+        }
+        // Indices stay stable through an ordinary pickup and a tail-first delivery.
+        for (index, t) in b.trailer.into_iter().chain(wagons.iter().copied()).enumerate() {
+            let key = (b.id, index);
+            if let Some(m) = self.0.get_mut(&key).filter(|m| m.last.kind == t.kind) {
                 m.advance(t, now);
             } else {
-                self.0.insert(b.id, Motion::new(t, now, began));
+                self.0.insert(key, Motion::new(t, now, began));
             }
         }
     }
-    pub fn snapshot(&self, id: Id) -> Pose {
-        self.0.get(&id).map_or_else(|| Pose::new(ATTACH), |m| m.to)
+    pub fn snapshot(&self, id: Id, index: usize) -> Pose {
+        self.0
+            .get(&(id, index))
+            .map_or_else(|| Pose::new(ATTACH), |m| m.to)
     }
     pub fn finish(&mut self, now: i64) {
         self.0.retain(|_, m| m.now == now);
     }
+    fn train(&self, id: Id) -> impl Iterator<Item = &Motion> {
+        self.0.range((id, 0)..=(id, usize::MAX)).map(|(_, m)| m)
+    }
+    pub fn in_view(&self, id: Id, cam: &Camera) -> bool {
+        self.train(id).any(|m| cam.contains(m.last.at, 6800))
+    }
     pub fn draw(&self, g: &mut Gpu, cam: &Camera, t: Tow) {
-        let Some(trailer) = t.body.trailer else {
-            return;
-        };
-        let pose = if t.reduced {
-            Pose::new(ATTACH)
-        } else {
-            self.0
-                .get(&t.body.id)
-                .map_or_else(|| Pose::new(ATTACH), |m| m.sample(t.tick))
-        };
-        draw(g, cam, t, trailer, pose, 0., 0.)
+        let mut previous = None;
+        for m in self.train(t.body.id) {
+            let trailer = m.trailer(t.tick);
+            if cam.contains(trailer.at, 7200) {
+                let pose = if t.reduced {
+                    Pose::new(ATTACH)
+                } else {
+                    m.sample(t.tick)
+                };
+                draw(g, cam, t.behind(cam, previous), trailer, pose, 0., None)
+            }
+            previous = Some(trailer);
+        }
     }
 }
+#[derive(Clone, Copy)]
 pub(super) struct Tow {
     pub body: Body,
     pub world: Mat4,
@@ -170,6 +194,26 @@ pub(super) struct Tow {
     pub tier: u8,
     pub tick: f32,
     pub reduced: bool,
+}
+
+impl Tow {
+    pub fn behind(self, cam: &Camera, previous: Option<Trailer>) -> Self {
+        let Some(t) = previous else {
+            return self;
+        };
+        let f = Frame::new(t.kind);
+        Self {
+            body: Body {
+                at: t.at,
+                heading: t.heading,
+                radius: Trailer::shape(t.kind).0,
+                ..self.body
+            },
+            world: suspension(cam, t, f, f.axle).0,
+            anchor: Vec3::new(-f.axle, f.radius * 2.39, f.track * 0.36),
+            ..self
+        }
+    }
 }
 
 fn smooth(t: f32, a: f32, b: f32) -> f32 {
@@ -240,11 +284,18 @@ pub(super) fn suspension(cam: &Camera, t: Trailer, f: Frame, span: f32) -> (Mat4
     (bed, travel)
 }
 
-pub(super) fn receive(g: &mut Gpu, cam: &Camera, t: Tow, pose: Pose, release: f32, depth: f32) {
-    let Some(trailer) = t.body.trailer else { return };
-    draw(g, cam, t, trailer, pose, release, depth)
+pub(super) fn receive(
+    g: &mut Gpu,
+    cam: &Camera,
+    t: Tow,
+    trailer: Trailer,
+    pose: Pose,
+    release: f32,
+    carry: Mat4,
+) {
+    draw(g, cam, t, trailer, pose, release, Some(carry))
 }
-fn draw(g: &mut Gpu, cam: &Camera, t: Tow, trailer: Trailer, pose: Pose, release: f32, depth: f32) {
+fn draw(g: &mut Gpu, cam: &Camera, t: Tow, trailer: Trailer, pose: Pose, release: f32, carry: Option<Mat4>) {
     let f = Frame::new(trailer.kind);
     let r = f.radius;
     let ppm = cam.scale * 1000.;
@@ -256,16 +307,18 @@ fn draw(g: &mut Gpu, cam: &Camera, t: Tow, trailer: Trailer, pose: Pose, release
     let sockets = super::mesh::bogie::seats(trailer.kind, t.tier);
     let span = f.axle + spec.approach;
     let (ground, travel) = suspension(cam, trailer, f, span);
-    let bed = ground * Mat4::from_translation(-Vec3::Y * depth);
+    let bed = carry.unwrap_or(ground);
     let local = |x, y, z| bed.transform_point3(Vec3::new(x, y, z));
     let frame = bed * Mat4::from_translation(Vec3::Y * spec.height);
-    motion::contact(
-        g,
-        bed * Mat4::from_translation(Vec3::Y * 0.026),
-        f.half * 1.67,
-        f.half_width * 1.84,
-        0.65,
-    );
+    if carry.is_none() {
+        motion::contact(
+            g,
+            bed * Mat4::from_translation(Vec3::Y * 0.026),
+            f.half * 1.67,
+            f.half_width * 1.84,
+            0.65,
+        );
+    }
     g.draw(&Key::model(trailer.kind.key(), t.tier), frame, paint, 0., 1.);
 
     // Independent jacks hold the load clear until the two saddles seat.
@@ -332,7 +385,7 @@ fn draw(g: &mut Gpu, cam: &Camera, t: Tow, trailer: Trailer, pose: Pose, release
                 0.,
                 1.,
             );
-            if fine {
+            if fine && carry.is_none() {
                 motion::contact(
                     g,
                     wheel_space * Mat4::from_translation(Vec3::Y * (0.024 - r)),
@@ -402,6 +455,27 @@ mod tests {
             at: pt(x, 0),
             heading,
         }
+    }
+    #[test]
+    fn only_the_last_coupler_leaves_and_heading_wrap_interpolates_for_every_wagon() {
+        let mut wheels = Trolleys::default();
+        let body = Body {
+            trailer: Some(trailer(0, 35900)),
+            ..Body::center(0)
+        };
+        let row = [trailer(-5200, 35900), trailer(-10400, 35900)];
+        wheels.observe(body, &row, 120, None);
+        let mut next = body;
+        next.trailer = Some(trailer(148, 100));
+        wheels.observe(next, &[trailer(-5052, 100)], 126, None);
+        // The departed dolly is still available for the receiver's snapshot.
+        let tail = wheels.snapshot(body.id, 2);
+        assert_eq!(tail.stage, ATTACH);
+        wheels.finish(126);
+        let mid: Vec<_> = wheels.train(body.id).map(|m| m.trailer(123.)).collect();
+        assert_eq!(mid, vec![trailer(74, 0), trailer(-5126, 0)]);
+        wheels.finish(132);
+        assert_eq!(wheels.train(body.id).count(), 0);
     }
     #[test]
     fn trailer_wheels_stop_reverse_and_rotate_without_a_half_turn_flip() {

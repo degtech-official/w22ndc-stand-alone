@@ -251,6 +251,56 @@ impl Asset {
         out.triangles.extend([0, 2, 1, 0, 3, 2]);
         out.single("Contact")
     }
+    // Three angular fragments in a single instanced cluster. Their underside
+    // penetrates the terrain so the footprint stays closed on small slopes.
+    fn shale() -> Self {
+        let mut out = Self::blank();
+        let ring = [
+            (-0.49, -0.23),
+            (-0.12, -0.479),
+            (0.37, -0.386),
+            (0.537, 0.06),
+            (0.263, 0.347),
+            (-0.294, 0.446),
+            (-0.52, 0.136),
+        ];
+        for (center, scale, tilt) in [
+            (Vec3::ZERO, Vec3::new(1., 0.74, 0.87), 0.41f32),
+            (Vec3::new(0.74, 0., 0.293), Vec3::new(0.41, 0.39, 0.51), -1.11),
+            (Vec3::new(-0.692, 0., -0.58), Vec3::new(0.271, 0.31, 0.362), 1.81),
+        ] {
+            let at = |i: usize, top: bool| {
+                let (x, z) = ring[i % ring.len()];
+                let v = if top {
+                    Vec3::new(x * 0.68 + 0.07, 0.45 + 0.27 * x - 0.106 * z, z * 0.64)
+                } else {
+                    Vec3::new(x, -0.19, z)
+                };
+                center + Mat4::from_rotation_y(tilt).transform_vector3(scale * v)
+            };
+            let mut tri = |a: Vec3, b: Vec3, c: Vec3| {
+                let n = (b - a).cross(c - a).normalize();
+                let start = out.vertices.len() as u32;
+                for p in [a, b, c] {
+                    let coat = if p.y < 0. { 0.33 } else { 1. };
+                    out.vertices
+                        .push(Vertex::new(p, n, Vec3::splat(coat), [12, 213, 0, 0]));
+                }
+                out.triangles.extend([start, start + 1, start + 2]);
+            };
+            for i in 0..ring.len() {
+                let (a, b) = (at(i, false), at(i + 1, false));
+                let (c, d) = (at(i, true), at(i + 1, true));
+                tri(a, c, d);
+                tri(a, d, b);
+                if i > 0 && i + 1 < ring.len() {
+                    tri(at(0, true), d, c);
+                }
+            }
+        }
+        out.single("Basalt chips")
+    }
+
     pub fn terrain(map: &Map) -> Self {
         let mut out = Self::blank();
         let z = |x: usize, y: usize| map.heights[y.min(SIDE - 1) * SIDE + x.min(SIDE - 1)] as f32 * 0.001;
@@ -265,8 +315,18 @@ impl Asset {
                     z(i, j.saturating_sub(1)) - z(i, j + 1),
                 )
                 .normalize();
+                // A fixed two-cell neighbourhood supplies soft cavity
+                // shading without a depth readback or a second full-screen pass.
+                let rim = |r: usize| {
+                    let rise = |y: f32| ((y - h) / (3. * r as f32)).clamp(0., 0.92);
+                    rise(z(i.saturating_sub(r), j))
+                        + rise(z(i + r, j))
+                        + rise(z(i, j.saturating_sub(r)))
+                        + rise(z(i, j + r))
+                };
+                let sky = (1. - 0.18 * rim(1) - 0.125 * rim(2)).max(0.47);
                 out.vertices
-                    .push(Vertex::new(xyz, normal, Vec3::ONE, [4, 229, 0, 0]));
+                    .push(Vertex::new(xyz, normal, Vec3::splat(sky), [4, 229, 0, 0]));
             }
         }
         super::terrain::indices(&mut out.triangles);
@@ -288,6 +348,7 @@ pub enum Key {
     Model(String, u8),
     Support(usize, bool),
     Terrain,
+    Shale,
     Cube,
     Plane,
 }
@@ -332,6 +393,7 @@ impl Key {
                     bytes = std::fs::read(file)?
                 }
             }
+            Self::Shale => return Ok(Asset::shale()),
             Self::Cube => return Ok(Asset::cube()),
             Self::Plane => return Ok(Asset::plane()),
             Self::Terrain => anyhow::bail!("Map source"),
@@ -377,6 +439,7 @@ mod tests {
             check(Key::Shaft(quality));
             check(Key::Pin(quality));
         }
+        check(Key::Shale);
         check(Key::Case(true));
         check(Key::Case(false));
         use cradle::Style::*;

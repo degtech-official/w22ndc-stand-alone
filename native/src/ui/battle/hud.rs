@@ -1,13 +1,9 @@
 use super::overlay::icon;
 use super::*;
 use crate::ui::messages::{clock, event};
-use egui::{ColorImage, CursorIcon, Sense, TextureOptions};
+use egui::Sense;
 use w22_protocol::orders::Op::*;
-use w22_protocol::{
-    catalog::Weapon,
-    math::div,
-    state::{CENTER_HP, GRID},
-};
+use w22_protocol::{catalog::Weapon, math::div, state::CENTER_HP};
 
 /// This estimate uses only the selected machine and a hypothetical intact centre.
 fn siege_estimate(weapon: Weapon, ammo: Part, condition: i64) -> Option<(i64, i64)> {
@@ -118,6 +114,52 @@ pub(super) fn mass(g: i64) -> String {
     }
 }
 
+fn load_hint(ui: &mut Ui, u: &Unit) {
+    use w22_protocol::carrying;
+    let n = u.cargo.iter().filter(|k| !k.tow).count();
+    let wagons = u.train().count();
+    let capacity = carrying::capacity(u);
+    let used = carrying::used(u, 0).1;
+    if capacity > 0 {
+        ui.label(format!("Деталей в кузове  {n}"));
+        ui.label(format!(
+            "Кузов занят на {} %",
+            (100 * used + capacity - 1) / capacity
+        ));
+    }
+    if u.systems.metal + u.systems.electronics > 0 {
+        ui.label(format!(
+            "Сырьё  {} кг",
+            mass(10 * (u.systems.metal + u.systems.electronics))
+        ));
+    }
+    if !u.body.air && capacity > 0 {
+        let margin = carrying::haul_margin(u);
+        if margin >= 0 {
+            ui.label(format!("Запас по тяге  {} кг", mass(margin)));
+            ui.small("На ровной площадке. На подъёме запас меньше.");
+        } else {
+            ui.label(format!("Перегрузка на {} кг", mass(-margin)));
+            ui.small("Оставьте часть груза или отсоедините последний прицеп.");
+        }
+    }
+    if wagons > 0 {
+        ui.separator();
+        ui.label(format!("Прицепов  {wagons}"));
+        for (i, t) in u.train().take(12).enumerate() {
+            ui.label(format!("{}    {}", i + 1, t.kind.name()));
+        }
+        if wagons > 12 {
+            ui.label(format!(
+                "Ещё {} · Последний — {}",
+                wagons - 12,
+                u.train().last().unwrap().kind.name()
+            ));
+        }
+        ui.small("Кран заберёт груз с последнего прицепа после разгрузки кузова.");
+    }
+}
+
 // Keep hints in the vacant order rows. A replay has no command targets.
 fn next_action(u: &Unit) -> (&'static str, &'static str) {
     if !u.online() {
@@ -126,7 +168,7 @@ fn next_action(u: &Unit) -> (&'static str, &'static str) {
         } else {
             ("Нет управления", "Проверьте детали")
         }
-    } else if !u.cargo.is_empty() && usable(u, Deliver) {
+    } else if !u.cargo.is_empty() || u.systems.metal + u.systems.electronics > 0 && usable(u, UnloadRaw) {
         ("ПКМ по цеху", "Сдать груз на склад")
     } else if u.body.weapon.is_some() && u.rounds() + u.reserve() == 0 {
         ("Нет боеприпасов", "Пополните запас")
@@ -163,12 +205,13 @@ impl Battle {
         v.units
             .iter()
             .filter(|u| u.linked && u.body.hp > 0)
-            .map(|u| &u.body)
-            .filter(|b| {
+            .filter(|u| {
+                let b = u.body;
                 (b.air == flying || b.lift < 3000)
                     && b.at.range2(at) < w22_protocol::math::sq(b.radius + clearance)
-                    || b.trailer.is_some_and(|t| t.touches(at, clearance))
+                    || u.train().any(|t| t.touches(at, clearance))
             })
+            .map(|u| &u.body)
             .min_by_key(|b| (b.at.range2(at), b.id))
             .map(|b| b.id)
     }
@@ -375,115 +418,6 @@ impl Battle {
         }
     }
 
-    fn minimap(
-        &mut self,
-        ui: &Ui,
-        p: &Pen<'_>,
-        r: Rect,
-        s: f32,
-        v: &View,
-        enabled: bool,
-        replay: bool,
-        out: &mut Vec<Action>,
-    ) {
-        let area = r.shrink(5. * s);
-        if self.mini.is_none() || self.mini_tick != v.tick / 12 {
-            let mut image = ColorImage::filled([GRID, GRID], rgb(0x05182f));
-            for (i, pixel) in image.pixels_mut().iter_mut().enumerate() {
-                let x = i % GRID;
-                let y = i / GRID;
-                let k = self.cam.map.heights[257 * (2 * y + 1) + 2 * x + 1].max(0) as u16;
-                let add = (k / 430) as u8;
-                *pixel = match v.grid.get(i) {
-                    Some(2) => Color::from_rgb(27 + add, 71 + add, 109 + add),
-                    Some(1) => Color::from_rgb(17 + add, 43 + add, 73 + add),
-                    _ => Color::from_rgb(5 + add / 3, 23 + add / 3, 45 + add / 3),
-                };
-            }
-            if let Some(tex) = &mut self.mini {
-                tex.set(image, TextureOptions::LINEAR)
-            } else {
-                self.mini = Some(ui.ctx().load_texture("survey", image, TextureOptions::LINEAR))
-            }
-            self.mini_tick = v.tick / 12;
-        }
-        p.p.image(
-            self.mini.as_ref().unwrap().id(),
-            area,
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            Color::WHITE,
-        );
-        let ink = p.p.with_clip_rect(area);
-        for b in w22_companion::formation::visible_rocks(v, &self.cam.map) {
-            ink.rect_filled(
-                Rect::from_center_size(
-                    mini(area, b.at),
-                    vec2(b.w as f32, b.d as f32) * (area.width() / EDGE as f32),
-                ),
-                1.,
-                rgb(0x2d405b),
-            );
-        }
-        for item in v.piles.iter().filter(|x| !x.empty) {
-            ink.circle_filled(mini(area, item.at), 1.08 * s, AMBER.gamma_multiply(0.73));
-        }
-        for u in &v.units {
-            ink.circle_filled(mini(area, u.body.at), 2.1 * s, BLUE);
-        }
-        for c in &v.contacts {
-            ink.circle_filled(
-                mini(area, c.body.at),
-                if c.body.hull.is_none() { 3.4 * s } else { 2. * s },
-                TEAM[c.body.side].gamma_multiply(if c.visible { 1. } else { 0.42 }),
-            );
-        }
-        for r in &v.radar {
-            ink.circle_stroke(mini(area, r.at), 3.2 * s, (s, AMBER));
-        }
-        for m in &v.aim {
-            ink.circle_stroke(
-                mini(area, m.at),
-                (m.radius as f32 * area.width() / (EDGE as f32 * 2.)).max(3. * s),
-                (s, RED),
-            );
-        }
-        ink.rect_filled(
-            Rect::from_center_size(mini(area, v.center.at), vec2(5., 5.) * s),
-            s,
-            GREEN,
-        );
-        if let Some(point) = v.rally {
-            let at = mini(area, point);
-            ink.circle(at, 3.8 * s, DARK, Stroke::new(s * 1.25, GREEN));
-            ink.line_segment([at, at - vec2(0., 8. * s)], Stroke::new(s * 1.5, GREEN));
-            ink.line_segment(
-                [at - vec2(0., 8. * s), at + vec2(5., -7.) * s],
-                Stroke::new(s * 2.7, GREEN),
-            );
-        }
-        self.alarm_on_map(&ink, area, v, s);
-        let view = self.cam.frame().map(|a| mini(area, a));
-        for n in 0..4 {
-            ink.line_segment([view[n], view[(n + 1) % 4]], (s, WHITE));
-        }
-        if enabled {
-            let res = ui
-                .interact(area, egui::Id::unique("mini"), Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::Crosshair);
-            if let Some(at) = res.interact_pointer_pos() {
-                let point = unmini(area, at);
-                if res.secondary_clicked() && self.mode == Some(Op::Formation) {
-                    self.mode = None;
-                    self.dragging = None;
-                } else if (res.secondary_clicked() || res.clicked() && self.mode.is_some()) && !replay {
-                    self.execute(v, None, point, ui.input(|i| i.modifiers.shift), out)
-                } else if res.dragged_by(egui::PointerButton::Primary) || res.clicked() {
-                    self.cam.jump(point);
-                }
-            }
-        }
-    }
-
     fn selection_panel(&mut self, ui: &Ui, p: &Pen<'_>, r: Rect, s: f32, v: &View, enabled: bool) {
         let c = p.c;
         let h = row(r, s, 0);
@@ -537,6 +471,10 @@ impl Battle {
                         format!("{} кг", mass(g))
                     };
                     value(p, row(r, s, 3), s, "box", "Груз", &cargo, c.text);
+                    if enabled && (g > 0 || u.component(Part::Manipulator) || u.component(Part::Tool)) {
+                        ui.interact(row(r, s, 3), egui::Id::unique(("cargo-info", id)), Sense::hover())
+                            .on_hover_ui(|ui| load_hint(ui, u));
+                    }
                 }
                 let state = if !u.linked {
                     "Нет связи"
@@ -1019,9 +957,27 @@ impl Battle {
             };
             p.p.circle_filled(d.left_center() + vec2(3.2 * s, 0.), 2.81 * s, ink);
             let name = cut(d, 12. * s, 99. * s);
-            p.clip(name).left(name, step_name(t), font(11.8 * s), c.text);
+            let label = if t.kind == w22_protocol::state::TaskKind::Unload {
+                if u.cargo.iter().any(|k| !k.tow) {
+                    "Кузов".to_owned()
+                } else {
+                    format!("Прицеп № {}", u.train().count())
+                }
+            } else {
+                step_name(t).to_owned()
+            };
+            p.clip(name).left(name, label, font(11.8 * s), c.text);
             let detail = if t.wait != Wait::None {
                 wait_name(t.wait).to_owned()
+            } else if t.left > 0
+                && t.left <= HZ
+                && matches!(
+                    t.kind,
+                    w22_protocol::state::TaskKind::Unload | w22_protocol::state::TaskKind::UnloadRaw
+                )
+            {
+                let tenths = (t.left * 10 + HZ - 1) / HZ;
+                format!("{},{} с", tenths / 10, tenths % 10)
             } else if t.left > 0 {
                 format!("{} с", (t.left + HZ - 1) / HZ)
             } else if t.target != 0 {
@@ -1305,7 +1261,7 @@ impl Battle {
         let area = f.bottom.shrink2(vec2(7., 6.) * s);
         let (map, area) = personal::arrangement(area, layout, s);
         p.p.rect(map, 6. * s, c.field, (s, c.border), StrokeKind::Inside);
-        self.minimap(ui, p, map, s, v, enabled, replay, out);
+        self.minimap(ui, p, map, s, v, profile, enabled, replay, out);
         let pad = 6. * s;
         let right = area.right() - 451. * s;
         let hidden = layout.monitor == w22_companion::controls::Monitor::None;

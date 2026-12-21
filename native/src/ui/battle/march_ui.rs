@@ -129,13 +129,21 @@ impl Battle {
             self.dragging = None;
         }
     }
-    pub(super) fn march_preview(&self, ui: &Ui, v: &View, p: &Pen, frames: Frames) {
+    pub(super) fn march_preview(
+        &self,
+        ui: &Ui,
+        v: &View,
+        p: &Pen,
+        frames: Frames,
+        mut captions: labels::Labels,
+    ) {
         let s = frames.s;
         let dark = rgb(0x08203e);
         let cursor = ui
             .input(|i| i.pointer.latest_pos())
             .filter(|pos| frames.area.contains(*pos));
         let mut ink = BLUE;
+        let mut slots = Vec::new();
         let mut text = "ЛКМ — точка сбора · протяните мышь для направления · Esc".to_string();
         if let Some(mouse) = cursor {
             let mut gesture = self.gesture(v, mouse);
@@ -163,10 +171,8 @@ impl Battle {
                         } else {
                             4.
                         };
-                        p.p.circle(spot, size * s, dark, Stroke::new(s * 1.6, ink));
-                        if size > 5. {
-                            p.text(spot, Align2::CENTER_CENTER, n + 1, bold(11.5 * s), ink);
-                        }
+                        captions.reserve(Rect::from_center_size(spot, Vec2::splat((size + 1.) * 2. * s)));
+                        slots.push((spot, size, n + 1));
                     }
                     if plan.skipped > 0 {
                         text = format!(
@@ -183,6 +189,7 @@ impl Battle {
                 Err(reason) => {
                     ink = RED;
                     text = reason.into();
+                    captions.reserve(Rect::from_center_size(anchor, Vec2::splat(21. * s)));
                     for k in [-1., 1.] {
                         let d = vec2(1., k) * 8. * s;
                         p.p.line_segment([anchor - d, anchor + d], Stroke::new(s * 2.6, ink));
@@ -201,6 +208,14 @@ impl Battle {
         };
         let body = p.p.layout_no_wrap(text, bold(13. * s), WHITE);
         let bar = Rect::from_center_size(center, body.size() + vec2(57., 17.) * s);
+        captions.reserve(bar);
+        captions.draw(p);
+        for (spot, radius, number) in slots {
+            p.p.circle(spot, radius * s, dark, Stroke::new(s * 1.6, ink));
+            if radius > 5. {
+                p.text(spot, Align2::CENTER_CENTER, number, bold(11.5 * s), ink);
+            }
+        }
         p.p.rect(bar, 9. * s, dark, (1.2 * s, ink), StrokeKind::Inside);
         p.icon("formation", bar.left_center() + vec2(20. * s, 0.), 20. * s, ink);
         p.p.galley(bar.center() - body.size() * 0.5 + vec2(11. * s, 0.), body, WHITE);

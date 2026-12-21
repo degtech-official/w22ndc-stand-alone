@@ -223,3 +223,128 @@ fn local_algorithm_obeys_radio_known_geometry_and_cancellation() {
     assert_eq!(b.plan(&v, &w.field.map, &ids, g).unwrap_err(), "RADIO");
     assert!(known(&v, pt(EDGE + 1, 0)) == 0);
 }
+
+// The script receives no map state from the opposing client. It may ask to
+// fire only while it actually sees the mark. On loss it may travel to the
+// last reported position once. A second observation must not steer the route.
+#[test]
+fn the_same_mcp_pursuit_cannot_follow_two_different_hidden_paths() {
+    use w22_protocol::{
+        catalog::defaults,
+        math::{Block, Id, Pos},
+        state::Wait,
+    };
+    fn decide(side: &Value, id: Id, enemy: Id, first_loss: bool) -> Vec<Order> {
+        let c = side["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == enemy)
+            .unwrap();
+        if c["visible"] == true {
+            return vec![Order::new(Op::Attack).one(id).target(enemy)];
+        }
+        let last: Pos = serde_json::from_value(c["at"].clone()).unwrap();
+        if first_loss {
+            vec![Order::new(Op::Move).one(id).at(last)]
+        } else {
+            vec![]
+        }
+    }
+    fn issue(s: &mut Session, c: &Context<'_>, orders: &[Order]) -> Vec<Order> {
+        let args = json!({"tick":c.view.unwrap().tick,"orders":orders});
+        let Effect::Submit(issued) = s.call(&call("send_orders", args), c).unwrap() else {
+            panic!("no submission")
+        };
+        assert_eq!(issued, orders);
+        issued
+    }
+    // A friendly centre observes the vehicle from the flank, but a ridge
+    // separates the muzzle from the target. Leave the gunner stationary.
+    let mut w = World::new(91, 2).unwrap();
+    let start = pt(5000, 0);
+    let at = pt(-7000, 0);
+    let preset = &defaults()[2];
+    let parts = w.players[0].allocate(&preset.parts);
+    let actor = w.players[0].create_unit(parts, start, 0, &preset.name).unwrap();
+    let id = actor.body.id;
+    w.units.insert(2, actor);
+    let enemy = w.units[3].body.id;
+    w.units[3].body.at = at;
+    w.players[0].center.at = pt(5000, 24000);
+    w.players[1].center.at = pt(-33500, 0);
+    w.field.refresh(&w.players);
+    let wall = |span| Block::new(9991, pt(-1000, 0), 1200, span, 94000);
+    w.field.cover.push(wall(3200));
+    w.observe();
+    let mut s = Session::default();
+    s.role = Role::Pilot;
+    let v = w.view(0);
+    let c = ctx(&v, &w.field.map);
+    let row = data(&mut s, &c, "observe_side", json!({}));
+    let shot = decide(&row["side"], id, enemy, false);
+    assert_eq!(shot[0].op, Op::Attack);
+    assert!(
+        !w.field
+            .visible(v.unit(id).unwrap().body, w.unit(enemy).unwrap().body)
+    );
+    let mut off = Order::new(Op::Pursue).one(id);
+    off.on = Some(false);
+    let orders = issue(&mut s, &c, &[off, shot[0].clone()]);
+    assert_eq!(w.advance(&[orders])[0], ["OK", "OK"]);
+    for _ in 0..15 {
+        w.advance(&[]);
+    }
+    let gun = w.unit(id).unwrap();
+    assert!(gun.queue.iter().any(|q| q.wait == Wait::Cover));
+    assert_eq!(gun.shot, 0);
+    assert_eq!(gun.rounds(), v.unit(id).unwrap().rounds());
+
+    // Occlude the flank as well, then fork at one identical last sighting.
+    *w.field.cover.last_mut().unwrap() = wall(34000);
+    w.observe();
+    w.advance(&[]);
+    let mut other = w.clone();
+    let mut peer = Session::default();
+    peer.role = Role::Pilot;
+    for step in 0..20 {
+        let (a, b) = (w.view(0), other.view(0));
+        let (ca, cb) = (ctx(&a, &w.field.map), ctx(&b, &other.field.map));
+        assert!(!a.contact(enemy).unwrap().visible);
+        assert_eq!(a.contact(enemy).unwrap().body.at, at);
+        let side = data(&mut s, &ca, "observe_side", json!({}));
+        let copy = data(&mut peer, &cb, "observe_side", json!({}));
+        assert_eq!(side, copy);
+        for name in ["observe_contacts", "observe_units", "order_status"] {
+            assert_eq!(
+                data(&mut s, &ca, name, json!({})),
+                data(&mut peer, &cb, name, json!({}))
+            );
+        }
+        let moves = decide(&side["side"], id, enemy, step == 0);
+        assert_eq!(moves, decide(&copy["side"], id, enemy, step == 0));
+        if step == 0 {
+            let args = json!({"tick":a.tick,"orders":shot});
+            assert_eq!(denied(&mut s, &ca, "send_orders", args), "TARGET");
+            let args = json!({"tick":a.tick,"orders":[Order::new(Op::Move).one(enemy).at(start)]});
+            assert_eq!(denied(&mut s, &ca, "send_orders", args), "OWNERSHIP");
+            let left = issue(&mut s, &ca, &moves);
+            let right = issue(&mut peer, &cb, &moves);
+            let escape = |dy| vec![Order::new(Op::Move).one(enemy).at(at.offset(0, dy))];
+            for result in [
+                w.advance(&[left, escape(-12000)]),
+                other.advance(&[right, escape(12000)]),
+            ] {
+                assert!(result.iter().all(|receipts| receipts == &["OK"]));
+            }
+        } else {
+            assert!(moves.is_empty());
+            w.advance(&[]);
+            other.advance(&[]);
+        }
+    }
+    assert_ne!(w.unit(enemy).unwrap().body.at, other.unit(enemy).unwrap().body.at);
+    assert_eq!(w.unit(id).unwrap().body.at, other.unit(id).unwrap().body.at);
+    assert_ne!(w.unit(id).unwrap().body.at, start);
+    assert_eq!(w.unit(id).unwrap().shot, 0);
+}

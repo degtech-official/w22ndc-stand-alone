@@ -5,7 +5,7 @@ fn cargo_cue(old: &w22_protocol::state::Unit, u: &w22_protocol::state::Unit) -> 
     if !old.linked || !u.linked || u.body.hp <= 0 || u.body.side != old.body.side {
         return None;
     }
-    if old.body.trailer.is_none() && u.body.trailer.is_some() {
+    if old.train().count() < u.train().count() {
         return Some(Cue::Latch);
     }
     use crate::scene::has_load;

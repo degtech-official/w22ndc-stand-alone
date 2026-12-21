@@ -4,7 +4,8 @@ pub(super) fn usable(u: &Unit, op: Op) -> bool {
     use Op::*;
     match op {
         Collect | Inspect | Stock | Supply | Filter | PassRaw | Handoff => u.component(Part::Manipulator),
-        Deliver | LoadId | LoadRaw | UnloadRaw => u.component(Part::Manipulator) || u.component(Part::Tool),
+        Deliver => !u.cargo.is_empty() || u.component(Part::Manipulator) || u.component(Part::Tool),
+        LoadId | LoadRaw | UnloadRaw => u.component(Part::Manipulator) || u.component(Part::Tool),
         DropCargo => !u.cargo.is_empty(),
         Repair | Refit => u.component(Part::Tool),
         Attack | AttackMove | AutoFire | Pursue => u
@@ -120,6 +121,7 @@ pub(super) fn wait_name(wait: Wait) -> &'static str {
     match wait {
         Wait::None => "",
         Wait::Busy => "Занято",
+        Wait::Crane => "Ждёт кран",
         Wait::Power => "Нет заряда",
         Wait::Drive => "Привод",
         Wait::Slope => "Склон",
@@ -178,6 +180,13 @@ impl Battle {
         match hover {
             Some(Focus::Pile(_)) if self.any(v, Op::Collect) => Op::Collect,
             Some(Focus::Workshop) if self.units(v).any(|u| !u.cargo.is_empty()) => Op::Deliver,
+            Some(Focus::Workshop)
+                if self
+                    .units(v)
+                    .any(|u| u.systems.metal + u.systems.electronics > 0 && usable(u, Op::UnloadRaw)) =>
+            {
+                Op::UnloadRaw
+            }
             Some(Focus::Workshop | Focus::Center) => Op::Return,
             Some(Focus::Unit(id)) if !self.selection.contains(&id) && self.any(v, Op::Attack) => Op::Guard,
             Some(Focus::Contact(id)) if self.any(v, Op::Attack) && self.observed(v, id) => Op::Attack,

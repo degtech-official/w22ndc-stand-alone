@@ -64,7 +64,7 @@ fn dim(world:vec3f,normal:vec3f)->f32{
     }
     let st=c.xy*vec2f(0.5,-0.5)+vec2f(0.5);
     if max(abs(c.x),abs(c.y))>=1. || c.z>1. || c.z<0.{return 1.;}
-    let bias=0.000061+(1.-abs(normal.y))*0.000099;
+    let bias=0.000072+(1.-abs(normal.y))*0.000128;
     let sample_depth=c.z-bias;
     if scene.quality.z<1.5{return textureSampleCompareLevel(shadow,shadow_filter,st,layer,sample_depth);}
     let d=0.68/vec2f(textureDimensions(shadow));
@@ -95,8 +95,22 @@ fn scatter(point:vec3f)->vec3f{
     let light=scene.quality.y;
     let materials=scene.quality.x;
     let uv=f.world.xz/768.+vec2f(0.5);
-    let seen=select(textureSampleLevel(fog,linear_edge,uv,0.).x,1.,studio || k>6.5);
+    let seen=select(textureSampleLevel(fog,linear_edge,uv,0.).x,1.,studio || (k>6.5 && k<7.5));
     if k>2.5 && k<4.5{
+        if k>3.01 && k<3.10 {
+            let footprint=abs(f.local.xz);
+            let falloff=length(footprint*footprint);
+            if falloff>1. { discard; }
+            let opacity=1.-smoothstep(0.41,1.,falloff);
+            return vec4f(0.009,0.015,0.037,f.flags.y*opacity*smoothstep(0.24,0.84,seen));
+        }
+        if k>3.1 && k<3.41 {
+            let across=abs(f.local.z);
+            let edge=1.-smoothstep(0.73,1.,across);
+            let ink=1.-smoothstep(0.24,0.48,abs(fract(f.local.x*2.7+0.17*across)-0.5));
+            let band=0.53+0.47*ink*clamp(0.27/scene.volume.x,0.,1.);
+            return vec4f(0.011,0.018,0.031,f.flags.y*edge*band*smoothstep(0.46,0.93,seen));
+        }
         let d2=dot(f.local.xz,f.local.xz);
         if d2>=1.{discard;}
         if k<3.5{return vec4f(0.012,0.024,0.043,(1.-smoothstep(0.03,1.,d2))*f.flags.y);}
@@ -113,24 +127,47 @@ fn scatter(point:vec3f)->vec3f{
     var rough=clamp(f.surface.g,0.19,0.94);
     let base_lod=max(0.,scene.volume.w);
     if ground{
-        // Use three non-parallel scales so the ground has no visible tile grid.
+        // Ground in metres. The broad bands establish a cool shale bed.
+        // Fine aggregate stays local, with denser gravel at the fissures.
         let axis=vec2f(0.829,0.559);
         let rotated=vec2f(dot(f.world.xz,axis),dot(f.world.xz,vec2f(-axis.y,axis.x)));
         let region=grain_at(rotated*0.00326+vec2f(0.283),0.);
         let ridge=grain_at(f.world.zx*vec2f(0.0092,0.0071)+0.0014*region.gb,max(0.,base_lod-1.6));
         let b=grain_at(rotated*0.0482+ridge.gb*0.0015,base_lod);
-        let pale=smoothstep(0.24,0.82,ridge.g*0.25+region.g*0.57+region.b*0.18);
-        let angle=1.-smoothstep(0.76,0.998,n.y);
-        let base=mix(vec3f(0.038,0.068,0.104),vec3f(0.074,0.104,0.139),pale);
-        c=mix(base,vec3f(0.057,0.063,0.075),angle);
-        c*=0.86+0.12*b.r+0.11*b.g+0.14*(region.a-0.5);
+        let pale=smoothstep(0.27,0.73,0.54*region.g+0.307*ridge.g+0.153*region.b);
+        let face=1.-smoothstep(0.775,0.998,n.y);
+        let section=ridge.g+0.151*b.g+0.084*region.g;
+        let seam=abs(section-0.554);
+        let shelf=smoothstep(0.436,0.53,section);
+        let crack=1.-smoothstep(0.002,0.023,seam);
+        let base=mix(vec3f(0.037,0.062,0.105),vec3f(0.086,0.122,0.165),pale);
+        c=mix(base,vec3f(0.064,0.076,0.101),face);
+        c*=(0.795+0.092*b.b+0.216*b.g+0.105*shelf-0.165*crack)*f.albedo.r;
+        let mica=grain_at(f.world.xz*0.173+0.0024*ridge.gb,base_lod+1.35);
+        let stain=smoothstep(0.51,0.706,ridge.g*0.6+b.g*0.323+region.g*0.077);
+        c=mix(c,vec3f(0.151,0.097,0.068),0.17*stain);
+        let gravel=smoothstep(0.596,0.826,mica.g);
+        let powder=smoothstep(0.36,0.773,b.g*0.41+mica.g*0.59);
+        c*=0.86+0.153*mica.b+0.154*powder+0.075*gravel;
         if materials>0.5{
-            let grit=grain_at(f.world.xz*0.193,base_lod+0.36);
-            c*=0.87+0.23*grit.b+0.065*b.g;
-            n=normalize(n+vec3f(grit.r-0.5,0.,grit.a-0.5)*0.103);
+            let grit=grain_at(f.world.zx*0.0923+0.0017*ridge.gb,base_lod+0.78);
+            let grit_height=smoothstep(0.613,0.851,grit.g);
+            let relief=vec2f(mica.r+grit_height*0.27,mica.a-grit_height*0.224)-vec2f(0.5);
+            let band=grain_at(rotated*vec2f(0.028,0.139)+0.003*region.gb,base_lod+0.43);
+            let flank=1.-smoothstep(0.04,0.23,seam);
+            n=normalize(n+vec3f(relief.x,0.,relief.y)*0.262);
+            c*=0.82+0.188*grit.b+0.194*band.g-0.132*crack;
             if materials>1.5{
-                let vein=1.-smoothstep(0.004,0.019,abs(region.g+0.16*ridge.g-0.44));
-                c*=1.-vein*0.15;
+                // Eroded steps across the grain catch raking light. Limit
+                // the height contrast at distance to suppress sparkle.
+                let ridgelet=abs(fract(section*3.86+0.116*band.g)-0.5);
+                let dark=(1.-smoothstep(0.006,0.067,ridgelet))*smoothstep(0.398,0.7,grit.g);
+                let bright=(1.-smoothstep(0.01,0.094,abs(ridgelet-0.10)))*flank;
+                let oxide=smoothstep(0.691,0.891,band.g*0.55+grit.g*0.45);
+                let detail_fade=1.-smoothstep(0.025,0.41,scene.volume.x);
+                c*=(1.-0.294*dark+0.165*bright)*(0.995+0.195*(grit.a-0.5)*detail_fade);
+                c+=oxide*vec3f(0.044,0.017,0.003);
+                n=normalize(n+vec3f(b.g-0.5,0.,band.b-0.5)*(0.105+0.145*flank));
             }
         }
         let border=max(abs(f.world.x),abs(f.world.z));
@@ -147,10 +184,23 @@ fn scatter(point:vec3f)->vec3f{
         c=mix(vec3f(0.046,0.087,0.136),vec3f(0.006,0.021,0.057),radial)+pattern*vec3f(0.06,0.21,0.294);
         rough=0.49;metal=0.31;
     }else{
+        if k>7.05 && k<7.5 && n.y>0.792 {
+            let at=(f.local.xz+vec2f(0.5))*vec2f(5.,2.);
+            let along=min(fract(at),vec2f(1.)-fract(at));
+            let fine=min(along.x,along.y);
+            let lod=smoothstep(0.03,1.1,scene.volume.x);
+            let seam=1.-smoothstep(0.004,0.012+lod*0.015,fine);
+            let edge=smoothstep(0.012,0.017,fine)*(1.-smoothstep(0.017,0.026,fine));
+            let pin=1.-smoothstep(0.006,0.019,length(along-vec2f(0.057)));
+            let tile=fract(dot(floor(at),vec2f(0.717,0.631)));
+            c*=(0.74+0.225*tile)*(1.-0.77*seam-0.56*pin+0.248*edge);
+            metal=0.39;
+            rough=0.637;
+        }
         let q=f.local.xz+f.local.y*vec2f(0.36,1.21);
         if materials>0.5{
-            let scratch=grain_at(q*vec2f(0.087,1.82),0.);
-            let wear=grain_at(q*0.164,1.);
+            let scratch=grain_at(q*vec2f(0.087,1.82),select(base_lod+1.6,0.2,studio));
+            let wear=grain_at(q*0.164,select(base_lod+0.38,1.,studio));
             c*=0.988+0.18*(wear.g-0.5)+0.13*(scratch.r-0.5);
             rough=clamp(rough+0.24*(scratch.a-0.5)+0.17*(wear.g-0.5),0.16,0.93);
             if materials>1.5 && f.surface.w<0.5{
@@ -160,27 +210,51 @@ fn scatter(point:vec3f)->vec3f{
     }
     let shadowing=dim(f.world,n);
     let cos_l=max(0.,dot(n,sun));
-    let env=0.52+0.48*n.y;
-    let extra=select(0.68,1.0,studio);
-    let sky=mix(vec3f(0.077,0.092,0.131),vec3f(0.425,0.525,0.717),env);
-    var radiance=c*(sky*0.85+cos_l*shadowing*vec3f(1.06,0.941,0.795));
+    let env=0.46+0.54*n.y;
+    let sky=mix(vec3f(0.069,0.079,0.117),vec3f(0.339,0.46,0.673),max(0.,env));
+    let key=vec3f(1.054,0.913,0.761)*shadowing;
+    var radiance=c*(sky*0.8+cos_l*key);
     if !ground{
+        // Keep the enamel and the underlying alloys distinct at a distance.
         let half_vector=normalize(view+sun);
         let half_dot=max(0.,dot(n,half_vector));
-        let exponent=mix(172.,5.,rough*rough);
-        let basis=mix(vec3f(0.044),c,metal);
-        let specular=basis*pow(half_dot,exponent)*(1.08+exponent*0.059)*shadowing;
-        let edge=pow(1.-clamp(dot(view,n),0.,1.),3.);
-        let rim=pow(max(0.,dot(n,normalize(vec3f(0.64,0.64,-0.77)))),4.);
-        radiance+=specular+vec3f(0.18,0.29,0.43)*(edge*0.43+rim*0.48)*extra;
+        let facing=clamp(dot(view,n),0.,1.);
+        let edge=1.-facing;
+        let edge3=edge*edge*edge;
+        let basis=mix(vec3f(0.043),c,metal);
+        let fresnel=mix(basis,vec3f(1.),edge3*edge*edge);
+        let gloss=1.-rough;
+        let exponent=mix(218.,5.,rough*rough);
+        let specular=basis*pow(half_dot,exponent)*(0.94+exponent*0.056)*shadowing;
+        let edge_light=max(0.,dot(n,normalize(vec3f(0.62,0.42,-0.83))));
+        let rim=edge_light*edge_light*edge_light*edge_light;
+        let chrome=clamp(0.78*metal+0.23*gloss,0.,1.);
+        // Ambient light comes from above, with little bounce from the
+        // underside of the machine. Preserve cool fill in cast shadows.
+        let diffuse=c*(sky*(0.62+0.105*shadowing)+cos_l*key);
+        radiance=diffuse*(1.-0.638*chrome)+specular*vec3f(1.22,1.043,0.902);
+        radiance+=vec3f(0.139,0.249,0.437)*(edge3*0.255+rim*0.326);
         if light>0.5 || studio{
-            let reflection=reflect(-view,n);
-            let sheet=smoothstep(0.46,0.6,reflection.y)*(1.-smoothstep(0.71,0.88,reflection.y));
-            let rimlight=pow(max(0.,dot(reflection,normalize(vec3f(0.05,0.77,-0.54)))),9.);
-            radiance+=basis*(1.-rough)*(sheet*0.55+rimlight*1.63)*extra;
-            radiance+=vec3f(0.16,0.084,0.036)*max(0.,dot(n,vec3f(0.94,0.26,0.14)))*extra;
+            let refl=reflect(-view,n);
+            let ribbon=smoothstep(0.055,0.447,refl.y)*(1.-smoothstep(0.543,0.771,refl.y));
+            let cold=max(0.,dot(refl,normalize(vec3f(-0.19,0.535,-0.805))));
+            let flank=max(0.,dot(refl,normalize(vec3f(0.833,0.354,0.301))));
+            let hot=mix(vec3f(0.104,0.095,0.104),vec3f(0.495,0.616,0.827),smoothstep(-0.4,0.93,refl.y));
+            let studio_fill=select(0.71,1.,studio);
+            let softbox=hot*0.447+vec3f(0.473,0.593,0.783)*ribbon*0.475
+                       +vec3f(0.417,0.656,1.)*pow(cold,11.)*1.48
+                       +vec3f(1.,0.616,0.305)*pow(flank,7.)*1.095;
+            radiance+=fresnel*softbox*(0.126+0.964*gloss*gloss)*(0.514+0.486*shadowing)*studio_fill;
+            if light>1.5{
+                let coat=mix(0.07,0.31,f.surface.w)*gloss;
+                radiance+=coat*vec3f(0.433,0.597,0.83)*(ribbon*edge3+pow(cold,66.)*0.453);
+            }
+        }else{
+            let skybox=mix(vec3f(0.12,0.107,0.11),vec3f(0.52,0.65,0.849),clamp(n.y*0.88+0.23,0.,1.));
+            radiance+=basis*gloss*0.387*skybox;
         }
-        radiance+=c*f.surface.b*(0.9+0.12*sin(3.*scene.eye.w));
+        let emission=select(0.98,1.29,f.surface.b>0.65);
+        radiance+=c*f.surface.b*emission*(0.93+0.072*sin(3.*scene.eye.w));
     }
     if light>1.5{radiance+=(c+vec3f(0.08))*scatter(f.world);}
     let color=gamma_col(max(vec3f(0.),radiance)*select(0.95,1.18,studio));

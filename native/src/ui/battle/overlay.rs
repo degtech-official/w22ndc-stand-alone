@@ -36,8 +36,34 @@ fn flag(p: &Pen<'_>, at: Pos2, s: f32, color: Color) {
     p.p.circle_filled(at, 3. * s, color);
     p.icon("flag", at + vec2(8., -13.) * s, 22. * s, color);
 }
+// Limit the number of segments to what can actually reach the screen.
+// Preserve the dash phase when the camera moves across a long route.
+fn visible_segment(area: Rect, a: Pos2, delta: Vec2) -> Option<(f32, f32)> {
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for dim in 0..2 {
+        if delta[dim].abs() < f32::EPSILON {
+            if a[dim] < area.min[dim] || a[dim] > area.max[dim] {
+                return None;
+            }
+            continue;
+        }
+        let enter = (area.min[dim] - a[dim]) / delta[dim];
+        let exit = (area.max[dim] - a[dim]) / delta[dim];
+        lo = lo.max(enter.min(exit));
+        hi = hi.min(enter.max(exit));
+        if lo > hi {
+            return None;
+        }
+    }
+    Some((lo, hi))
+}
 pub(super) fn trail(p: &Pen<'_>, a: Pos2, b: Pos2, color: Color, s: f32, dashed: bool) {
-    let length = a.distance(b);
+    let delta = b - a;
+    let visible = p.p.clip_rect().expand(13. * s);
+    let Some((lo, hi)) = visible_segment(visible, a, delta) else {
+        return;
+    };
+    let length = delta.length();
     if length < 2. {
         return;
     }
@@ -46,16 +72,16 @@ pub(super) fn trail(p: &Pen<'_>, a: Pos2, b: Pos2, color: Color, s: f32, dashed:
         p.p.line_segment([start, end], Stroke::new(s * 1.73, color));
     };
     if dashed {
-        let steps = ((length / (13. * s)) as usize).clamp(1, 340);
-        for i in 0..steps {
-            let d = (b - a) / steps as f32;
+        let steps = (length / (13. * s)).floor().max(1.);
+        let d = delta / steps;
+        for i in (steps * lo).floor() as usize..(steps * hi).ceil() as usize {
             line(a + d * i as f32, a + d * (i as f32 + 0.65))
         }
     } else {
-        line(a, b)
+        line(a + lo * delta, a + hi * delta)
     }
-    if length > 20. * s {
-        let dir = (b - a).normalized();
+    if length > 20. * s && visible.contains(b) {
+        let dir = delta / length;
         let side = dir.rot90();
         let tip = b - dir * s * 4.;
         for sign in [-1., 1.] {
@@ -129,12 +155,18 @@ impl Battle {
                 if program.op == Op::Collect
                     && let Some(pile) = v.site(program.target)
                 {
+                    use w22_protocol::state::Stage;
                     let site = cam.project(pile.at, 0);
-                    if count == 0 {
-                        trail(p, last, site, BLUE, s, false)
-                    }
-                    if program.repeat {
-                        trail(p, site, cam.project(v.shop.receiving(), 0), GREEN, s, true)
+                    let store = cam.project(v.shop.receiving(), 0);
+                    match program.stage {
+                        Stage::Out if count == 0 => trail(p, last, site, BLUE, s, false),
+                        Stage::Back if count == 0 => trail(p, last, store, BLUE, s, false),
+                        Stage::Inspect | Stage::Load if program.repeat && !pile.empty => {
+                            trail(p, site, store, GREEN, s, true);
+                        }
+                        // A returning collector has an actual route already.
+                        // Leave the crane and its load unobstructed at the dock.
+                        _ => {}
                     }
                 }
                 if program.op == Op::Patrol {
@@ -574,8 +606,7 @@ impl Battle {
             }
         }
         if self.mode == Some(Op::Formation) && !replay {
-            captions.draw(p);
-            self.march_preview(ui, v, p, r);
+            self.march_preview(ui, v, p, r, captions);
             return;
         }
         if self.custom.is_none()

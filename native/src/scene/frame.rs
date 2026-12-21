@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use w22_protocol::{
     catalog::{Part, Weapon},
     math::{HZ, Id, delta, pt},
-    state::{Body, TaskKind, Unit, View, Wait},
+    state::{Body, TaskKind, Trailer, Unit, View, Wait},
 };
 
 #[derive(Clone, Copy)]
@@ -74,14 +74,15 @@ fn blend(a: i64, b: i64, f: f32) -> i64 {
 fn angle(a: i64, b: i64, f: f32) -> i64 {
     (a + (delta(a, b) as f32 * f).round() as i64).rem_euclid(36000)
 }
+pub(super) fn trailer(before: Option<Trailer>, mut next: Trailer, f: f32) -> Trailer {
+    if let Some(old) = before.filter(|t| t.kind == next.kind) {
+        next.at = pt(blend(old.at.x, next.at.x, f), blend(old.at.y, next.at.y, f));
+        next.heading = angle(old.heading, next.heading, f);
+    }
+    next
+}
 fn position(a: Body, b: Body, f: f32) -> Body {
-    let trailer = b.trailer.map(|mut next| {
-        if let Some(old) = a.trailer.filter(|t| t.kind == next.kind) {
-            next.at = pt(blend(old.at.x, next.at.x, f), blend(old.at.y, next.at.y, f));
-            next.heading = angle(old.heading, next.heading, f);
-        }
-        next
-    });
+    let trailer = b.trailer.map(|next| trailer(a.trailer, next, f));
     Body {
         trailer,
         at: pt(blend(a.at.x, b.at.x, f), blend(a.at.y, b.at.y, f)),

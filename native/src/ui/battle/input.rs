@@ -54,6 +54,41 @@ impl Battle {
             }
         }
     }
+    pub(super) fn focus_camera(&mut self, v: &View, track: bool) {
+        let Some(f) = self.focus else {
+            self.cam.jump(v.center.at);
+            return;
+        };
+        let old = self.cam.follow;
+        self.jump(v, f, false);
+        if track
+            && let Focus::Unit(id) = f
+            && old != Some(id)
+            && v.unit(id).is_some_and(|u| u.linked && u.body.hp > 0)
+        {
+            self.cam.follow = Some(id);
+        }
+    }
+
+    pub(super) fn track_camera(&mut self, v: &View, frame: &Sample) {
+        let Some(id) = self.cam.follow else { return };
+        if self.focus != Some(Focus::Unit(id)) || v.eliminated {
+            self.cam.follow = None;
+            return;
+        }
+        let Some(actor) = frame.actors.iter().find(|a| {
+            a.body.side == v.side && a.body.id == id && a.body.hp > 0 && a.unit().is_some_and(|u| u.linked)
+        }) else {
+            self.cam.follow = None;
+            return;
+        };
+        let body = actor.body;
+        // Project the centre of a flying vehicle back onto the ground. Keep
+        // using the interpolated pose even when the core publishes in batches.
+        let z = body.lift + body.height / 2;
+        let y = -(z as f32 * self.cam.sin / self.cam.cos).round() as i64;
+        self.cam.set(body.at.offset(0, y), self.cam.span);
+    }
     pub(super) fn group(&mut self, v: &View, n: usize, save: bool, center: bool) {
         if n > 9 {
             return;
@@ -222,11 +257,7 @@ impl Battle {
                 "overview" => self.cam.overview(),
                 "idle" => self.idle_units(v, m.shift, out),
                 "alarm" => self.go_to_alarm(out),
-                "focus" => {
-                    if let Some(f) = self.focus {
-                        self.jump(v, f, false)
-                    }
-                }
+                "focus" => self.focus_camera(v, m.shift),
                 "stock" if !replay && !v.eliminated => self.toggle_watch(),
                 "workshop" if !replay => out.push(Action::Open(Page::Workshop)),
                 _ if replay => {}

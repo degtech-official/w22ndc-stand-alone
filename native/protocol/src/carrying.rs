@@ -9,6 +9,34 @@ use crate::{
     state::Unit,
 };
 
+pub fn gross_mass(u: &Unit) -> i64 {
+    u.parts.iter().chain(&u.cargo).map(|p| p.grams).sum::<i64>()
+        + u.systems.rider_mass
+        + 10 * (u.systems.metal + u.systems.electronics)
+}
+pub fn motor(hull: Hull) -> (i64, i64) {
+    match hull {
+        Hull::XS => (140, 480),
+        Hull::S => (275, 960),
+        Hull::M => (2000, 5120),
+        Hull::L => (12000, 20480),
+    }
+}
+const RESISTANCE: i64 = 1962;
+const SCALE: i64 = 10_000_000;
+pub fn rolling(grams: i64) -> i64 {
+    grams * RESISTANCE / SCALE
+}
+
+/// Automatic loading must leave enough drawbar pull to start on flat ground.
+pub fn haul_margin(u: &Unit) -> i64 {
+    if u.body.air {
+        return i64::MAX;
+    }
+    let limit = motor(u.hull).0;
+    ((limit + 1) * SCALE - 1) / RESISTANCE - gross_mass(u)
+}
+
 pub fn replaceable(k: Part) -> bool {
     use Part::*;
     !k.spec().tow
@@ -69,7 +97,7 @@ pub fn load(u: &Unit, k: Item) -> Option<bool> {
     if fits(u, k, 0) {
         return Some(false);
     }
-    (k.kind.spec().tow && arms(u) > 0 && !u.body.air && !u.cargo.iter().any(|e| e.tow)).then_some(true)
+    (k.kind.spec().tow && arms(u) > 0 && !u.body.air).then_some(true)
 }
 
 pub fn magazine(gunner: &Unit, incoming: Item, field: bool) -> Check<(usize, Item)> {

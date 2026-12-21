@@ -652,7 +652,7 @@ impl Sheet {
                         Collect => true,
                         LoadId => carrying::fits(u, **k, 0) || u.walker() && k.kind == Cpu && k.acceptable(),
                         Handoff => !k.tow,
-                        DropCargo => true,
+                        DropCargo => u.can_drop(k.id),
                         Service => k.kind == Drop && k.acceptable(),
                         Stock => k.kind.ammo() && k.acceptable(),
                         _ => false,
@@ -689,7 +689,11 @@ impl Sheet {
             }
             Handoff | DropCargo => {
                 add(&u.cargo, "");
-                "Груз машины"
+                if o.op == DropCargo && !u.wagons.is_empty() {
+                    "Кузов и последний прицеп"
+                } else {
+                    "Груз машины"
+                }
             }
             Supply => {
                 let b = v.unit(o.target).ok_or("FRIEND")?;

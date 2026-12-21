@@ -196,7 +196,17 @@ impl World {
                 p.contacts.insert(
                     b.id,
                     Contact {
-                        body: b,
+                        body: Body {
+                            trailer: b
+                                .trailer
+                                .filter(|t| detected(&self.field, &nodes, object(0, t.at, 1100))),
+                            ..b
+                        },
+                        wagons: u
+                            .train()
+                            .take_while(|t| detected(&self.field, &nodes, object(0, t.at, 1100)))
+                            .skip(1)
+                            .collect(),
                         modules,
                         installed: u
                             .parts
@@ -222,6 +232,7 @@ impl World {
                         b.id,
                         Contact {
                             body: b,
+                            wagons: Vec::new(),
                             modules: vec![],
                             installed: vec![],
                             seen: now,

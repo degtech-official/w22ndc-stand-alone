@@ -202,12 +202,12 @@ impl Salvage {
         // A newly visible hostile unit appears as observed. Do not invent
         // a loading sequence for an operation hidden by fog of war.
         for contact in view.contacts.iter().filter(|c| c.visible) {
-            self.trolleys.observe(contact.body, tick, None);
+            self.trolleys.observe(contact.body, &contact.wagons, tick, None);
         }
         for u in &view.units {
             let since = u
-                .body
-                .trailer
+                .train()
+                .last()
                 .filter(|_| u.linked && self.decks.contains_key(&u.body.id))
                 .map(|t| {
                     self.jobs
@@ -220,7 +220,7 @@ impl Salvage {
                         .filter(|at| *at >= prev)
                         .unwrap_or(tick)
                 });
-            self.trolleys.observe(u.body, tick, since);
+            self.trolleys.observe(u.body, &u.wagons, tick, since);
         }
         self.depot.sync(view, prev, &self.trolleys, &units);
         self.trolleys.finish(tick);
@@ -244,8 +244,24 @@ impl Salvage {
                     .flatten()
                     .flatten()
                     .find(|t| !t.kind.spec().tow && t.received.is_some_and(|step| step >= prev));
-                let at = grab.and_then(|t| t.received).unwrap_or(tick);
-                let tempo = grab.map_or(1., |t| t.tempo());
+                let off = (!active)
+                    .then(|| {
+                        view.log
+                            .iter()
+                            .rev()
+                            .take_while(|e| e.tick > prev)
+                            .find(|e| {
+                                e.object == u.body.id && matches!(e.code.as_str(), "DELIVERED" | "UNLOADED")
+                            })
+                            .map(|e| e.tick)
+                    })
+                    .flatten();
+                let at = off.or_else(|| grab.and_then(|t| t.received)).unwrap_or(tick);
+                let tempo = if off.is_some() {
+                    2.
+                } else {
+                    grab.map_or(1., |t| t.tempo())
+                };
                 deck.set(active, at, 27. / tempo);
             }
             if u.energy == 0 {

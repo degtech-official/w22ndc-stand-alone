@@ -251,9 +251,7 @@ impl Player {
                     u.body.hp > 0
                         && ((u.body.air == air || u.body.lift < 3000)
                             && u.body.at.range2(exit) < sq(h.spec().radius + u.body.radius + 100)
-                            || u.body
-                                .trailer
-                                .is_some_and(|t| t.touches(exit, h.spec().radius + 100)))
+                            || u.train().any(|t| t.touches(exit, h.spec().radius + 100)))
                 });
                 if occupied {
                     let warn = !job.blocked;

@@ -1,7 +1,7 @@
 //! Offline renderer regression test using recorded, fully unpacked player
 //! views. Only compiled in the Rust test target. No in-game camera mode.
 use super::{Display, Quality, Renderer, camera::Camera, frame::Sample};
-use egui_wgpu::{RenderState, RendererOptions, WgpuConfiguration};
+use egui_wgpu::{RenderState, RendererOptions, WgpuSetup};
 use serde::Deserialize;
 use std::{fs, path::Path, sync::Arc, time::Instant};
 use w22_protocol::{
@@ -33,9 +33,10 @@ fn recorded_scene() {
     let root = Path::new(&path).parent().unwrap();
     let report: Report = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let _lock = crate::scene::GRAPHICS_TEST.lock().unwrap();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let config = crate::window::graphics_config(WgpuSetup::without_display_handle());
+    let instance = pollster::block_on(config.wgpu_setup.new_instance());
     let rs = pollster::block_on(RenderState::create(
-        &WgpuConfiguration::default(),
+        &config,
         &instance,
         None,
         RendererOptions::default(),
@@ -67,6 +68,7 @@ fn recorded_scene() {
         assert!(s.tick >= last && s.span >= 780.);
         while (current.tick as f32) < s.tick {
             renderer.salvage.sync(&current);
+            renderer.prints.sync(&current, &mut renderer.rigs);
             renderer.payloads.sync(&current);
             let next = views.next().expect("view trace ended before the last sample");
             assert!(next.tick > current.tick && next.side == current.side && next.seed == current.seed);

@@ -80,6 +80,14 @@ pub fn contact(g: &mut Gpu, world: Mat4, x: f32, z: f32, alpha: f32) {
     );
 }
 
+// Lower-cost projected footprint for profiles with no shadow maps.
+// Offsets correspond to the same sun as in the main shader.
+pub(super) fn footprint(g: &mut Gpu, world: Mat4, x: f32, z: f32, h: f32, alpha: f32) {
+    let shift = Mat4::from_translation(Vec3::new(0.47 * h, 0.008, -0.309 * h));
+    let m = shift * world * Mat4::from_scale(Vec3::new(x, 1., z));
+    g.draw(&Key::Plane, m, Vec3::ONE, 3.05, alpha);
+}
+
 fn travel(pose: &Pose, mount: &Mount) -> f32 {
     (pose.travel - pose.turning * mount.at[2]) / mount.scale
 }

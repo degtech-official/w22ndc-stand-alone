@@ -4,7 +4,7 @@ use egui::{Pos2, Rect, Vec2};
 use glam::Vec3;
 use std::sync::Arc;
 use w22_protocol::{
-    math::{EDGE, Pos, pt},
+    math::{EDGE, Id, Pos, pt},
     terrain::Map,
 };
 
@@ -20,6 +20,7 @@ pub struct Camera {
     level: u8,
     z: f32,
     bookmark: Option<(Pos, f32)>,
+    pub follow: Option<Id>,
 }
 impl Camera {
     pub fn new(map: Arc<Map>, home: Pos) -> Self {
@@ -35,6 +36,7 @@ impl Camera {
             level: 1,
             z: 0.,
             bookmark: None,
+            follow: None,
         }
     }
     pub fn width(&self) -> f32 {
@@ -64,10 +66,12 @@ impl Camera {
         self.update();
     }
     pub fn jump(&mut self, at: Pos) {
+        self.follow = None;
         self.bookmark = None;
-        self.set(at, if self.icons { 65000. } else { self.span })
+        self.set(at, if self.icons { 35400. } else { self.span })
     }
     pub fn overview(&mut self) {
+        self.follow = None;
         if let Some((at, span)) = self.bookmark.take() {
             self.set(at, span)
         } else {
@@ -76,6 +80,7 @@ impl Camera {
         }
     }
     pub fn pan(&mut self, d: Vec2) {
+        self.follow = None;
         let units = |x: f32| (x / self.scale).round() as i64;
         self.set(self.at.offset(units(d.x), units(d.y / self.cos)), self.span)
     }
@@ -109,6 +114,10 @@ impl Camera {
     }
     pub fn zoom(&mut self, at: Pos2, factor: f32) {
         self.bookmark = None;
+        if self.follow.is_some() {
+            self.set(self.at, self.span * factor);
+            return;
+        }
         let center = self.pick(at);
         self.set(self.at, self.span * factor);
         // Keep the ground under the pointer fixed as the view approaches vertical.

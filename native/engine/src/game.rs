@@ -30,7 +30,7 @@ impl World {
         }
         receipts
     }
-    fn prepare(&mut self) {
+    fn prepare(&mut self, bodies: &mut Vec<Body>) {
         for i in 0..self.units.len() {
             let guard = self.live(self.units[i].guard);
             let actor = &self.units[i];
@@ -50,7 +50,14 @@ impl World {
             if !u.online() || p.eliminated {
                 continue;
             }
-            logistics::prepare(self.tick, p, u, peer);
+            logistics::prepare(self.tick, p, u, peer, (&self.field.blocks, bodies));
+            if u.body.trailer != bodies[i].trailer {
+                bodies[i] = u.body;
+                if !u.wagons.is_empty() {
+                    crate::towing::append_colliders(bodies, &self.units);
+                }
+            }
+            let u = &mut self.units[i];
             weapons::prepare(self.tick, p, u, guard, &self.field);
         }
     }
@@ -117,9 +124,10 @@ impl World {
                 crate::radio::refresh(self.tick, &self.field.map, p, &mut self.units)
             }
         }
-        self.prepare();
-        schedule(&mut self.units);
         let mut bodies: Vec<_> = self.units.iter().map(|u| u.body).collect();
+        crate::towing::append_colliders(&mut bodies, &self.units);
+        self.prepare(&mut bodies);
+        schedule(&mut self.units);
         let mut orders = Vec::new();
         for (i, u) in self.units.iter().enumerate() {
             for t in u.queue.iter().filter(|t| t.running) {
@@ -143,6 +151,7 @@ impl World {
                     continue;
                 };
                 let mut t = self.units[i].queue.remove(q);
+                let wagons = self.units[i].wagons.len();
                 let complete = match pass {
                     Phase::Drive => {
                         let u = &mut self.units[i];
@@ -159,6 +168,9 @@ impl World {
                     Phase::Aim if t.kind == TaskKind::Salvo => self.work(i, &mut t, false, &bodies),
                     Phase::Aim => self.fire(i, &mut t),
                 };
+                if (wagons != self.units[i].wagons.len()) || (wagons > 0 && pass == Phase::Drive) {
+                    crate::towing::append_colliders(&mut bodies, &self.units);
+                }
                 if !complete && self.units[i].body.hp > 0 {
                     let queue = &mut self.units[i].queue;
                     queue.insert(q.min(queue.len()), t)

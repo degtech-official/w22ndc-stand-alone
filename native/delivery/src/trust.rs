@@ -1,5 +1,5 @@
-//! No transport is installed here except tough's filesystem reader. A single
-//! user-requested envelope carries the exact signed TUF metadata bytes.
+//! A single user-requested envelope carries the exact signed TUF metadata.
+//! Keep the role bytes in memory, even when the profile path contains spaces.
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use std::{
     fs,
     path::Path,
 };
-use tough::{FilesystemTransport, RepositoryLoader};
+use tough::{RepositoryLoader, Transport, TransportError, TransportErrorKind, TransportStream};
 use url::Url;
 use w22_protocol::{
     VERSION,
@@ -165,7 +165,7 @@ impl Approval {
         Ok(pack)
     }
 }
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     metadata: BTreeMap<String, String>,
@@ -175,6 +175,27 @@ fn recognized(name: &str) -> bool {
         || name.strip_suffix(".root.json").is_some_and(|s| {
             s.len() <= 6 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u32>().is_ok_and(|v| v > 1)
         })
+}
+
+// The URI is only a namespace for tough. No filesystem path, URL decoding
+// or network access is involved when a role is fetched.
+const CATALOG: &str = "w22-catalog://bundle/";
+
+#[tough::async_trait]
+impl Transport for Envelope {
+    async fn fetch(&self, url: Url) -> Result<TransportStream, TransportError> {
+        let role = url
+            .as_str()
+            .strip_prefix(CATALOG)
+            .filter(|s| recognized(s))
+            .ok_or_else(|| TransportError::new(TransportErrorKind::Other, &url))?;
+        let data = self
+            .metadata
+            .get(role)
+            .ok_or_else(|| TransportError::new(TransportErrorKind::FileNotFound, &url))?;
+        let bytes = tough::Bytes::copy_from_slice(data.as_bytes());
+        Ok(Box::pin(futures_util::stream::iter([Ok(bytes)])))
+    }
 }
 
 pub struct Verified {
@@ -191,14 +212,10 @@ pub fn verify(bytes: &[u8], state: &Path) -> Result<Verified> {
     let trusted = state.join("Trusted");
     fs::create_dir_all(&trusted)?;
     ensure!(fs::symlink_metadata(&trusted)?.file_type().is_dir(), "LINK");
-    let dir = tempfile::Builder::new().prefix("catalog-").tempdir_in(state)?;
-    for (name, data) in envelope.metadata {
-        ensure!(recognized(&name), "METADATA");
-        fs::write(dir.path().join(name), data)?;
-    }
-    let base = Url::from_directory_path(dir.path()).ok().context("FILE_URL")?;
+    ensure!(envelope.metadata.keys().all(|role| recognized(role)), "METADATA");
+    let base = Url::parse(CATALOG)?;
     let task = RepositoryLoader::new(&ROOT, base.clone(), base)
-        .transport(FilesystemTransport)
+        .transport(envelope)
         .datastore(trusted)
         .limits(tough::Limits {
             max_root_updates: 32,
@@ -249,6 +266,34 @@ pub fn verify(bytes: &[u8], state: &Path) -> Result<Verified> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn catalog_exposes_only_exact_role_bytes() {
+        let data = "first line\nвторая строка  \n";
+        let envelope = Envelope {
+            metadata: BTreeMap::from([("targets.json".into(), data.to_owned())]),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(async {
+            use tough::IntoVec;
+            let good = Url::parse(CATALOG).unwrap().join("targets.json").unwrap();
+            let bytes = envelope.fetch(good).await.unwrap().into_vec().await.unwrap();
+            assert_eq!(bytes, data.as_bytes());
+            for raw in [
+                "file:///targets.json",
+                "https://bundle/targets.json",
+                "w22-catalog://other/targets.json",
+                "w22-catalog://bundle/%2Ftargets.json",
+                "w22-catalog://bundle/targets.json?key",
+                "w22-catalog://bundle/targets.json#ignored",
+            ] {
+                assert!(envelope.fetch(Url::parse(raw).unwrap()).await.is_err());
+            }
+            let missing = Url::parse(CATALOG).unwrap().join("2.root.json").unwrap();
+            let err = envelope.fetch(missing).await.err().unwrap();
+            assert_eq!(err.kind(), TransportErrorKind::FileNotFound);
+        });
+    }
+
     #[test]
     fn archive_entries_and_roles_are_strict() {
         for n in [

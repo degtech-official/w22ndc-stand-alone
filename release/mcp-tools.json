@@ -21,7 +21,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Detailed own units with parts, cargo, commands and radio state. Paged.",
+      "description": "Detailed own units, parts, cargo, tasks and radio. body.trailer leads the optional wagons list. Towed cargo follows hitch order. The shared crane takes the tray first, then one tail load per lift. Paged.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -559,7 +559,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Recent local order numbers, observed results and events. Submission is not completion.",
+      "description": "Recent local order numbers, observed results and events. DELIVERED reports one lift, not the entire trip. Check remaining cargo and the task queue. Wait CRANE needs no new order.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -1515,5 +1515,5 @@
       "name": "undo_client"
     }
   ],
-  "version": "0.0.45-alpha-00"
+  "version": "0.0.46-alpha-00"
 }

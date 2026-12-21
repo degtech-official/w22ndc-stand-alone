@@ -73,10 +73,12 @@ fn main() -> Result<()> {
         return probe(&source, &PathBuf::from(dir));
     }
     let dir = tempfile::tempdir()?;
+    let home = dir.path().join("Тест 100% #1");
+    fs::create_dir(&home)?;
     let status = Command::new(env::current_exe()?)
-        .env("HOME", dir.path())
-        .env("LOCALAPPDATA", dir.path())
-        .env("W22_TEST_PROFILE", dir.path().join("Test"))
+        .env("HOME", &home)
+        .env("LOCALAPPDATA", &home)
+        .env_remove("W22_TEST_PROFILE")
         .arg(&source)
         .arg(dir.path())
         .status()?;
