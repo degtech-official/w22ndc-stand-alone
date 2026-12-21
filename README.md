@@ -1,10 +1,8 @@
 # W22NDC Stand-alone
 
-**Кандидат 0.0.47-alpha-00** · Нативная RTS для Windows и macOS. В «Полном уничтожении» от двух до четырёх сторон борются за последний уцелевший командный центр. Можно играть с компьютером или с друзьями. Каждый участник рассчитывает матч у себя.
+**Версия 0.0.47-alpha-00** · Нативная RTS для Windows и macOS. В «Полном уничтожении» от двух до четырёх сторон борются за последний уцелевший командный центр. Можно играть с компьютером или с друзьями. Каждый участник рассчитывает матч у себя.
 
 ## Архивы выпуска
-
-[Доступная для игры версия 0.0.46-alpha-00](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.46-alpha-00). Имена файлов ниже относятся к следующей сборке, которая проходит проверку.
 
 Для сетевой партии нужна общая версия ядра. Проверка обновлений и загрузка запускаются только по кнопкам.
 
@@ -12,11 +10,11 @@
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
 
-| Платформа | Файл кандидата v0.0.47-alpha-00 | Что открыть после распаковки |
+| Платформа | Архив выпуска v0.0.47-alpha-00 | Что открыть после распаковки |
 | --- | --- | --- |
-| Windows x64 | `w22ndc-stand-alone-0.0.47-alpha-00-win32-x64.zip` | `W22NDC Stand-alone.exe` внутри одноимённой папки |
-| Mac на Apple Silicon | `w22ndc-stand-alone-0.0.47-alpha-00-darwin-arm64.zip` | `W22NDC Stand-alone.app` |
-| Mac на Intel | `w22ndc-stand-alone-0.0.47-alpha-00-darwin-x64.zip` | `W22NDC Stand-alone.app` |
+| Windows x64 | [Скачать ZIP](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.47-alpha-00/w22ndc-stand-alone-0.0.47-alpha-00-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
+| Mac на Apple Silicon | [Скачать ZIP](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.47-alpha-00/w22ndc-stand-alone-0.0.47-alpha-00-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
+| Mac на Intel | [Скачать ZIP](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.47-alpha-00/w22ndc-stand-alone-0.0.47-alpha-00-darwin-x64.zip) | `W22NDC Stand-alone.app` |
 
 Для запуска не нужны Rust, Node.js или отдельный сервер. Сохраните все файлы распакованного приложения вместе. Ядро проверяет подпись издателя автономно. На Mac используется локальная подпись ad hoc без нотарификации Apple. У Windows-сборки нет Authenticode. Система может показать предупреждение. Используйте официальный архив и сверяйте контрольную сумму перед запуском.
 
