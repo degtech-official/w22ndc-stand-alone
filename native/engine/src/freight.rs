@@ -105,15 +105,6 @@ fn depot(p: &mut Player, u: &mut Unit, t: &Task, commit: bool) -> Check {
                 u.systems.electronics += w.electronics;
             }
         }
-        TaskKind::UnloadRaw => {
-            if u.systems.metal + u.systems.electronics == 0 {
-                return Err("RAW_MISSING");
-            }
-            if commit {
-                p.metal += std::mem::take(&mut u.systems.metal);
-                p.electronics += std::mem::take(&mut u.systems.electronics);
-            }
-        }
         _ => return Err("INTENT"),
     }
     Ok(())
@@ -139,55 +130,38 @@ impl World {
             if !u.can_drop(t.work.item) {
                 return Err("TAIL_FIRST");
             }
-            let mut k = u.cargo.remove(j);
-            let at = if k.tow {
-                u.unhitch().expect("coupled trailer").at
+            let k = u.cargo.remove(j);
+            if k.tow {
+                let cart = u.unhitch().expect("coupled trailer");
+                crate::receiving::put_cart(&mut self.piles, cart, k, self.field.map.ground(cart.at));
             } else {
-                b.at
-            };
-            k.tow = false;
-            self.piles.push(Pile::new(
-                2000 + self.piles.len() as Id,
-                at,
-                "Оставленный груз",
-                Zone::Salvage,
-                pt(0, 0),
-                self.field.map.ground(at),
-                vec![k],
-            ));
+                self.piles.push(Pile::new(
+                    2000 + self.piles.len() as Id,
+                    b.at,
+                    "Оставленный груз",
+                    Zone::Salvage,
+                    pt(0, 0),
+                    self.field.map.ground(b.at),
+                    vec![k],
+                ));
+            }
             p.event(self.tick, "DROPPED", b.id);
             return Ok(true);
         }
         if t.started < 0 {
             depot(p, u, t, false)?;
-            if t.kind != TaskKind::UnloadRaw {
-                t.left = 120;
-                t.started = self.tick;
-            }
+            t.left = 120;
+            t.started = self.tick;
         }
         if !p.near(u) || b.lift > 100 || t.started >= 0 && hit(u, t.started) {
             return Err("INTERRUPTED");
         }
-        if t.kind == TaskKind::UnloadRaw {
-            if !p.crane.pickup(self.tick, t) {
-                return Ok(false);
-            }
-        } else {
-            t.left -= 1;
-            if t.left > 0 {
-                return Ok(false);
-            }
+        t.left -= 1;
+        if t.left > 0 {
+            return Ok(false);
         }
         depot(p, u, t, true)?;
-        p.event(
-            self.tick,
-            if t.kind == TaskKind::UnloadRaw {
-                "UNLOADED"
-            } else {
-                "LOADED"
-            },
-            b.id,
-        );
+        p.event(self.tick, "LOADED", b.id);
         Ok(true)
     }
 }

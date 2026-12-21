@@ -22,7 +22,10 @@ fn one_click_salvage_to_assembly() {
     w.submit(0, &Order::new(Op::Collect).one(id).target(at)).unwrap();
     for _ in 0..6000 {
         w.step();
-        if w.unit(id).unwrap().idle() {
+        if w.unit(id).unwrap().idle()
+            && w.players[0].reception.flights.is_empty()
+            && w.players[0].reception.parked.is_empty()
+        {
             break;
         }
     }

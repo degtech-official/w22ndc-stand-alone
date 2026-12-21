@@ -344,7 +344,6 @@ pub enum Key {
     Wheel(bool),
     Fork(bool),
     Crossmember(w22_protocol::catalog::Part, bool),
-    Boom(bool),
     Shaft(bool),
     Pin(bool),
     Model(String, u8),
@@ -365,7 +364,6 @@ impl Key {
             Self::Wheel(detail) => return Ok(bogie::caster(*detail)),
             Self::Fork(detail) => return Ok(bogie::fork(*detail)),
             Self::Crossmember(kind, detail) => return Ok(bogie::truck(*kind, *detail)),
-            Self::Boom(detail) => return Ok(bogie::boom(*detail)),
             Self::Shaft(detail) => return Ok(bogie::shaft(*detail)),
             Self::Pin(detail) => return Ok(bogie::pin(*detail)),
             Self::Case(detail) => return Ok(cradle::case(*detail)),
@@ -443,7 +441,6 @@ mod tests {
         for quality in [false, true] {
             check(Key::Wheel(quality));
             check(Key::Fork(quality));
-            check(Key::Boom(quality));
             check(Key::Crossmember(w22_protocol::catalog::Part::HullM, quality));
             check(Key::Shaft(quality));
             check(Key::Pin(quality));

@@ -116,7 +116,7 @@ fn main() {
                     if t.kind == TaskKind::Unload && t.running {
                         active += 1
                     }
-                    if t.wait == Wait::Crane {
+                    if matches!(t.wait, Wait::Carrier | Wait::Berth) {
                         queued = true
                     }
                 }
@@ -128,11 +128,15 @@ fn main() {
                     assert!(w22_core::protocol::carrying::haul_margin(u) >= 0);
                 }
             }
-            assert!(active <= 1);
+            let yard = &w.players[0].reception;
+            assert!(active <= w.players[0].shop.lanes.len() * 2);
             if queued {
                 waited += BATCH;
             }
-            if ends.iter().all(|n| *n > 0) || since >= 190 * HZ || w.finished.is_some() {
+            if (ends.iter().all(|n| *n > 0) && yard.parked.is_empty() && yard.flights.is_empty())
+                || since >= 190 * HZ
+                || w.finished.is_some()
+            {
                 break;
             }
             advance(&mut w)

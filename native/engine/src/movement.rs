@@ -203,6 +203,19 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         t.route = crate::towing::path(u, to, blocks, bodies)
     }
     let returning = t.cycle && !u.body.air && to == dock(p);
+    if returning
+        && (!u.cargo.is_empty() || u.systems.metal > 0 || u.systems.electronics > 0)
+        && !p.near(u)
+        && p.shop.lanes.iter().any(|l| l.at.range2(u.body.at) < sq(18_000))
+        && p.reception.free(&p.shop) == 0
+    {
+        u.systems.velocity = 0;
+        u.blocked = Wait::Berth;
+        t.wait = Wait::Berth;
+        t.route.clear();
+        t.retry = tick + 12;
+        return false;
+    }
     let Some(&end) = t.route.first() else {
         t.retry = tick + HZ;
         if u.blocked != Wait::Path {

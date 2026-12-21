@@ -217,7 +217,7 @@ impl Player {
         units.push(unit);
     }
 
-    fn work(&mut self, tick: i64, units: &mut Vec<Unit>) -> bool {
+    fn work(&mut self, tick: i64, units: &mut Vec<Unit>, parked: &[Trailer]) -> bool {
         let n = self.lines.len();
         let recycler = self.recycler.is_some();
         let mut expanded = false;
@@ -252,7 +252,7 @@ impl Player {
                         && ((u.body.air == air || u.body.lift < 3000)
                             && u.body.at.range2(exit) < sq(h.spec().radius + u.body.radius + 100)
                             || u.train().any(|t| t.touches(exit, h.spec().radius + 100)))
-                });
+                }) || parked.iter().any(|t| t.touches(exit, h.spec().radius + 100));
                 if occupied {
                     let warn = !job.blocked;
                     job.blocked = true;
@@ -311,9 +311,14 @@ impl World {
     pub fn produce(&mut self) {
         let mut changed = false;
         let old = self.units.len();
+        let parked: Vec<_> = self
+            .players
+            .iter()
+            .flat_map(|p| p.reception.parked.iter().map(|w| w.cart))
+            .collect();
         for p in &mut self.players {
             if !p.eliminated {
-                changed |= p.work(self.tick, &mut self.units);
+                changed |= p.work(self.tick, &mut self.units, &parked);
             }
         }
         if changed {

@@ -59,7 +59,11 @@ fn main() {
             }
             if u.program.is_none() {
                 let finish = ended.get_or_insert(w.tick);
-                if record.is_none() || w.tick >= *finish + 2 * HZ {
+                let yard = &w.players[0].reception;
+                if yard.flights.is_empty()
+                    && yard.parked.is_empty()
+                    && (record.is_none() || w.tick >= *finish + 2 * HZ)
+                {
                     break;
                 }
             }

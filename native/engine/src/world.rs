@@ -23,7 +23,7 @@ pub struct Player {
     pub center: Body,
     pub shop: Workshop,
     pub tier: i64,
-    pub(crate) crane: crate::crane::Crane,
+    pub reception: Reception,
     pub lines: Vec<Line>,
     pub recycler: Option<Line>,
     pub queue: Vec<Job>,
@@ -64,7 +64,7 @@ impl Player {
             center: Body::center(side),
             shop: Workshop::new(side, 1),
             tier: 0,
-            crane: Default::default(),
+            reception: Default::default(),
             lines: vec![Line::default()],
             recycler: None,
             queue: vec![],
@@ -113,7 +113,7 @@ impl Player {
         self.shop
             .lanes
             .iter()
-            .any(|l| l.at.range2(u.body.at) <= sq(15000))
+            .any(|l| l.at.range2(u.body.at) <= sq(RECEIVING_MM))
     }
     pub fn current(&self, id: Id) -> Option<Body> {
         self.contacts
@@ -328,6 +328,7 @@ impl World {
             }
         }
         for side in newly {
+            self.vacate_yard(side);
             for p in &mut self.players {
                 p.event(self.tick, "ELIMINATED", side as Id);
             }

@@ -3,7 +3,11 @@ use super::*;
 use crate::ui::messages::{clock, event};
 use egui::Sense;
 use w22_protocol::orders::Op::*;
-use w22_protocol::{catalog::Weapon, math::div, state::CENTER_HP};
+use w22_protocol::{
+    catalog::Weapon,
+    math::div,
+    state::{CARRIER_MM, CENTER_HP, Freight, PER_LINE, RECEIVING_MM},
+};
 
 /// This estimate uses only the selected machine and a hypothetical intact centre.
 fn siege_estimate(weapon: Weapon, ammo: Part, condition: i64) -> Option<(i64, i64)> {
@@ -140,6 +144,64 @@ pub(super) fn mass(g: i64) -> String {
     }
 }
 
+fn receiving_hint(ui: &mut Ui, v: &View) {
+    let yard = &v.reception;
+    let total = v.shop.lanes.len() * PER_LINE;
+    ui.strong("Приёмка на склад");
+    ui.label(format!(
+        "Свободно мест  {}/{}     Дронов в рейсе  {}/{}",
+        yard.free(&v.shop),
+        total,
+        yard.flights.len(),
+        total
+    ));
+    ui.label(format!(
+        "Машин у цеха  {}     Тележек на земле  {}",
+        yard.visitors.len(),
+        yard.parked.len()
+    ));
+    ui.small(format!(
+        "Приём с {} м · забор тележек до {} м",
+        RECEIVING_MM / 1000,
+        CARRIER_MM / 1000
+    ));
+    if yard.flights.is_empty() {
+        return;
+    }
+    ui.separator();
+    for flight in &yard.flights {
+        let load = match flight.kind {
+            Freight::Tray => "Поддон",
+            Freight::Raw => "Сырьё",
+            Freight::Cart => flight
+                .items
+                .first()
+                .map(|k| k.kind)
+                .or_else(|| {
+                    yard.parked
+                        .iter()
+                        .find(|w| w.item.id == flight.cart_id)
+                        .map(|w| w.item.kind)
+                })
+                .map_or("Тележка", |k| k.name()),
+        };
+        let (stage, due) = if flight.carrying() {
+            ("до склада", flight.arrival)
+        } else {
+            ("до подъёма", flight.pickup)
+        };
+        let tenths = ((due - v.tick).max(0) * 10 + HZ - 1) / HZ;
+        ui.label(format!(
+            "{}   {} · {} {},{} с",
+            flight.carrier + 1,
+            load,
+            stage,
+            tenths / 10,
+            tenths % 10
+        ));
+    }
+}
+
 fn load_hint(ui: &mut Ui, u: &Unit) {
     use w22_protocol::carrying;
     let n = u.cargo.iter().filter(|k| !k.tow).count();
@@ -182,7 +244,11 @@ fn load_hint(ui: &mut Ui, u: &Unit) {
                 u.train().last().unwrap().kind.name()
             ));
         }
-        ui.small("Кран заберёт груз с последнего прицепа после разгрузки кузова.");
+        ui.small("У цеха сцепка отойдёт сама. В поле её можно оставить приказом «Отцепить сцепку».");
+        ui.small(format!(
+            "За пределами {} м от линии тележки останутся в поле.",
+            CARRIER_MM / 1000
+        ));
     }
 }
 
@@ -382,9 +448,11 @@ impl Battle {
             ),
             c.accent,
         );
-        if enabled && !replay && p.hit(ui, "open-factory", store.union(works), true).clicked() {
+        let factory = p.hit(ui, "open-factory", store.union(works), enabled && !replay);
+        if enabled && !replay && factory.clicked() {
             out.push(Action::Open(Page::Workshop))
         }
+        factory.on_hover_ui(|ui| receiving_hint(ui, v));
         let active = item(992., 111., "wave", "В строю", v.units.len().to_string(), c.good);
         if enabled && p.hit(ui, "select-fleet", active, true).clicked() {
             if let Some(first) = v.units.first() {
@@ -1144,7 +1212,11 @@ impl Battle {
         p.icon("shop", h.left_center() + vec2(8. * s, 0.), 16. * s, c.accent);
         p.left(
             cut(h, 21. * s, 72. * s),
-            "Цех",
+            if v.reception.flights.is_empty() {
+                "Цех".into()
+            } else {
+                format!("Цех · ↑{}", v.reception.flights.len())
+            },
             bold(14.2 * s),
             if hit.hovered() { c.accent } else { c.text },
         );
@@ -1161,6 +1233,7 @@ impl Battle {
         if enabled && !replay && hit.clicked() {
             out.push(Action::Open(Page::Workshop))
         }
+        hit.on_hover_ui(|ui| receiving_hint(ui, v));
         let count = v.jobs().count();
         let list = Rect::from_min_max(row(r, s, 1).min, r.max);
         if count == 0 {
@@ -1174,6 +1247,16 @@ impl Battle {
                 "Склад",
                 &v.warehouse.len().to_string(),
                 c.text,
+            );
+            let free = v.reception.free(&v.shop);
+            value(
+                p,
+                row(r, s, 3),
+                s,
+                "unload",
+                "Приёмка",
+                &format!("{}/{}", free, v.shop.lanes.len() * PER_LINE),
+                if free == 0 { c.amber } else { c.good },
             );
             let d =
                 Rect::from_center_size(row(r, s, 4).center() - vec2(0., 3. * s), vec2(r.width(), 24. * s));
@@ -1330,7 +1413,10 @@ impl Battle {
             if react.hovered() {
                 label.p.rect_filled(row, 2. * s, c.focused);
             }
-            let ink = if matches!(e.code.as_str(), "LOST" | "UNDER_ATTACK" | "REJECTED" | "GATE") {
+            let ink = if matches!(
+                e.code.as_str(),
+                "LOST" | "UNDER_ATTACK" | "REJECTED" | "GATE" | "OUTSIDE_YARD"
+            ) {
                 c.red
             } else if matches!(e.code.as_str(), "DELIVERED" | "BUILT" | "KILL") {
                 c.good

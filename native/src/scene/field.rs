@@ -200,6 +200,14 @@ impl Renderer {
                 if p.empty || v.tick - p.seen >= BATCH || !cam.contains(p.at, 3800) {
                     continue;
                 }
+                if let Some(cart) = p.cart {
+                    let tier = g.model_tier(
+                        q,
+                        2. * w22_protocol::state::Trailer::shape(cart.kind).0 as f32 * cam.scale,
+                    );
+                    super::trolley::loose(g, cam, v, cart, tier);
+                    continue;
+                }
                 let name = ["pile-1", "pile-2", "pile-3"][p.id.rem_euclid(3) as usize];
                 let key = Key::model(name, g.model_tier(q, 4750. * cam.scale));
                 let at = cam.world(p.at, 0.);
@@ -333,11 +341,10 @@ impl Renderer {
                 }
             }
             self.payloads.draw(g, cam, frame.tick, q.models);
-            // The hoist transfers a real object even with reduced motion.
-            // Suppress incidental effects without hiding the destination.
+            let fleet_lod = g.model_tier(q, 3940. * cam.scale);
             self.salvage
                 .depot
-                .draw(g, cam, v, frame.tick, q.models, &mut self.rigs);
+                .draw(g, cam, v, frame.tick, fleet_lod, &mut self.rigs, reduced);
             let mut parts = Vec::new();
             // The projected width, including render scale, determines whether
             // the field can resolve individual links and fasteners. Workshop

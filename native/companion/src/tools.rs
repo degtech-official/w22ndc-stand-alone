@@ -130,7 +130,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_units",
-            "Detailed own units, parts, cargo, tasks and radio. body.trailer leads the optional wagons list. Towed cargo follows hitch order. The shared crane takes the tray first, then one tail load per lift. Paged.",
+            "Own units, parts, cargo, tasks and radio. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
             page(),
             true,
         ),
@@ -157,7 +157,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_workshop",
-            "Owned warehouse, construction queue, resources, lines, doors and rally point.",
+            "Owned warehouse, construction, resources, lines, doors and rally point. Reception lists ground carts, occupied berths, flights, pickup and arrival ticks. Two carriers per line, vehicle beds first. Items become available on arrival.",
             page(),
             true,
         ),
@@ -193,7 +193,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "order_status",
-            "Recent local order numbers, observed results and events. DELIVERED reports one lift, not the entire trip. Check remaining cargo and the task queue. Wait CRANE needs no new order.",
+            "Recent local orders, observed results and events. PARKED leaves carts, LIFTED frees the vehicle, DELIVERED or UNLOADED means stock received. BERTH and CARRIER resume automatically.",
             none(),
             true,
         ),

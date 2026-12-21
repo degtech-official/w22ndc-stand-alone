@@ -317,16 +317,47 @@ pub(super) fn suspension(cam: &Camera, t: Trailer, f: Frame, span: f32) -> (Mat4
     (bed, travel)
 }
 
-pub(super) fn receive(
+// The same suspension geometry is used under a parked and an airborne load.
+// An unhitched trolley has no drawbar projecting toward its departed tractor.
+pub(super) fn standing() -> Pose {
+    Pose::new(ATTACH)
+}
+
+pub(super) fn parked(
     g: &mut Gpu,
     cam: &Camera,
-    t: Tow,
+    mut tow: Tow,
     trailer: Trailer,
+    previous: Option<Trailer>,
     pose: Pose,
-    release: f32,
-    carry: Mat4,
+    carry: Option<Mat4>,
 ) {
-    draw(g, cam, t, trailer, pose, release, Some(carry))
+    tow = tow.behind(cam, previous);
+    draw(
+        g,
+        cam,
+        tow,
+        trailer,
+        pose,
+        if previous.is_none() || carry.is_some() {
+            1.
+        } else {
+            0.
+        },
+        carry,
+    );
+}
+
+pub(super) fn loose(g: &mut Gpu, cam: &Camera, v: &w22_protocol::state::View, trailer: Trailer, tier: u8) {
+    let tow = Tow {
+        body: v.center,
+        world: Mat4::IDENTITY,
+        anchor: Vec3::ZERO,
+        tier,
+        tick: v.tick as f32,
+        reduced: true,
+    };
+    parked(g, cam, tow, trailer, None, standing(), None);
 }
 fn draw(g: &mut Gpu, cam: &Camera, t: Tow, trailer: Trailer, pose: Pose, release: f32, carry: Option<Mat4>) {
     let f = Frame::new(trailer.kind);

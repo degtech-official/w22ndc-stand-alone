@@ -37,7 +37,7 @@ impl Stamp {
                             &p.queue,
                             &p.lines,
                             &p.recycler,
-                            &p.crane,
+                            &p.reception,
                             p.metal,
                             p.electronics,
                         )

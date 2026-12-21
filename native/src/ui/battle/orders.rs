@@ -79,6 +79,7 @@ impl Tool {
             Handoff => ("arrow", ""),
             PassRaw => ("metal", ""),
             DropCargo => ("unload", ""),
+            DetachTrain => ("unload", ""),
             Refit => ("gear", ""),
             SwapCpu => ("cpu", ""),
             BoardSwap => ("join", ""),
@@ -227,7 +228,11 @@ impl Battle {
                 } else {
                     Do(Patrol)
                 },
-                Do(Return),
+                if self.any(v, DetachTrain) {
+                    Do(DetachTrain)
+                } else {
+                    Do(Return)
+                },
                 Open,
                 More,
                 Add,
@@ -320,9 +325,40 @@ impl Battle {
             add(Magazine)
         }
         for op in [
-            Flare, Service, Salvo, Release, Touch, BoardSwap, SwapCpu, Pulse, Attack, AttackMove, AutoFire,
-            Scan, Refit, Repair, LoadId, Supply, Handoff, LoadRaw, PassRaw, UnloadRaw, DropCargo, Stock,
-            Collect, Inspect, Deliver, Filter, Repeat, Reload, Guard, Hold, Patrol, Formation, Pursue,
+            Flare,
+            Service,
+            Salvo,
+            Release,
+            Touch,
+            BoardSwap,
+            SwapCpu,
+            Pulse,
+            Attack,
+            AttackMove,
+            AutoFire,
+            Scan,
+            Refit,
+            Repair,
+            LoadId,
+            Supply,
+            Handoff,
+            LoadRaw,
+            PassRaw,
+            UnloadRaw,
+            DetachTrain,
+            DropCargo,
+            Stock,
+            Collect,
+            Inspect,
+            Deliver,
+            Filter,
+            Repeat,
+            Reload,
+            Guard,
+            Hold,
+            Patrol,
+            Formation,
+            Pursue,
         ] {
             if (op != Formation || self.selection.len() > 1) && self.any(v, op) {
                 add(Command(op))

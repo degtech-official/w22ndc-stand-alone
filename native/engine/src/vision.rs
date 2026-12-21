@@ -143,6 +143,7 @@ impl Coverage {
 
 pub fn look(p: &mut Player, pile: &Pile, tick: i64, from: Option<Pos>) {
     let snap = p.survey.entry(pile.id).or_insert_with(|| Survey {
+        cart: pile.cart,
         id: pile.id,
         at: pile.at,
         label: pile.label.into(),
@@ -159,6 +160,7 @@ pub fn look(p: &mut Player, pile: &Pile, tick: i64, from: Option<Pos>) {
     });
     snap.seen = tick;
     snap.empty = pile.items().is_empty();
+    snap.cart = pile.cart.filter(|_| !snap.empty);
     snap.top = pile.items().first().copied();
     if let Some(at) = from {
         let reverse = pile.reverse(at);
@@ -356,6 +358,7 @@ impl World {
             center: p.center,
             home: Home::new(side),
             shop: p.shop.clone(),
+            reception: p.reception.clone(),
             lines: p.lines.clone(),
             recycler: p.recycler.clone(),
             queue: p.queue.clone(),

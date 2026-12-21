@@ -21,7 +21,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Detailed own units, parts, cargo, tasks and radio. body.trailer leads the optional wagons list. Towed cargo follows hitch order. The shared crane takes the tray first, then one tail load per lift. Paged.",
+      "description": "Own units, parts, cargo, tasks and radio. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -143,7 +143,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Owned warehouse, construction queue, resources, lines, doors and rally point.",
+      "description": "Owned warehouse, construction, resources, lines, doors and rally point. Reception lists ground carts, occupied berths, flights, pickup and arrival ticks. Two carriers per line, vehicle beds first. Items become available on arrival.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -485,6 +485,7 @@
                     "handoff",
                     "passRaw",
                     "dropCargo",
+                    "detachTrain",
                     "refit",
                     "swapCpu",
                     "boardSwap",
@@ -559,7 +560,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Recent local order numbers, observed results and events. DELIVERED reports one lift, not the entire trip. Check remaining cargo and the task queue. Wait CRANE needs no new order.",
+      "description": "Recent local orders, observed results and events. PARKED leaves carts, LIFTED frees the vehicle, DELIVERED or UNLOADED means stock received. BERTH and CARRIER resume automatically.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -819,6 +820,7 @@
                     "handoff",
                     "passRaw",
                     "dropCargo",
+                    "detachTrain",
                     "refit",
                     "swapCpu",
                     "boardSwap",
@@ -1515,5 +1517,5 @@
       "name": "undo_client"
     }
   ],
-  "version": "0.0.47-alpha-00"
+  "version": "0.0.48-alpha-00"
 }

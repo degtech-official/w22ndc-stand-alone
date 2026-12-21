@@ -1,4 +1,4 @@
-//! Several collectors returning to the same crane. Uses the normal start,
+//! Several collectors returning to the same workshop. Uses the normal start,
 //! production, radio coverage and physical movement. Read only audit of cargo.
 use std::collections::BTreeSet;
 use w22_core::{
@@ -113,12 +113,19 @@ fn trial(mut w: World, routes: &[Id], mode: &str) {
             assert_eq!(u.train().count(), u.cargo.iter().filter(|k| k.tow).count());
             working += usize::from(u.program.is_some());
             active += usize::from(u.queue.iter().any(|q| q.kind == TaskKind::Unload && q.running));
-            queued += usize::from(u.queue.iter().any(|q| q.wait == Wait::Crane));
+            queued += usize::from(
+                u.queue
+                    .iter()
+                    .any(|q| matches!(q.wait, Wait::Carrier | Wait::Berth)),
+            );
             traffic |= u.blocked == Wait::Traffic;
         }
-        assert!(active <= 1);
+        let yard = &w.players[0].reception;
+        assert!(active <= w.players[0].shop.lanes.len() * 2);
         concurrent = concurrent.max(queued + active);
-        if working == 0 || w.tick >= before.tick + 240 * HZ {
+        if (working == 0 && yard.parked.is_empty() && yard.flights.is_empty())
+            || w.tick >= before.tick + 240 * HZ
+        {
             break;
         }
         if traffic {
@@ -185,7 +192,9 @@ fn trial(mut w: World, routes: &[Id], mode: &str) {
 }
 
 fn main() {
-    println!("seed,machines,routes,finished,picked,stored,max_wagons,queue,crane_ticks,traffic_ticks,ticks");
+    println!(
+        "seed,machines,routes,finished,picked,stored,max_wagons,queue,carrier_ticks,traffic_ticks,ticks"
+    );
     let seeds: Vec<u64> = std::env::args().skip(1).map(|s| s.parse().unwrap()).collect();
     let seeds = if seeds.is_empty() {
         vec![482731, 0, 4294967296, u64::MAX]

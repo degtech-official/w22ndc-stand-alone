@@ -29,6 +29,15 @@ fn audit(w: &World, ids: &BTreeSet<Id>) -> (usize, usize, usize) {
         .flat_map(|u| &u.cargo)
         .filter(|k| record(k.id))
         .count();
+    let yard = &w.players[0].reception;
+    let riding = riding
+        + yard
+            .flights
+            .iter()
+            .flat_map(|f| &f.items)
+            .filter(|k| record(k.id))
+            .count()
+        + yard.parked.iter().filter(|w| record(w.item.id)).count();
     let ground = w
         .piles
         .iter()

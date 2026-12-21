@@ -36,6 +36,40 @@ fn flag(p: &Pen<'_>, at: Pos2, s: f32, color: Color) {
     p.p.circle_filled(at, 3. * s, color);
     p.icon("flag", at + vec2(8., -13.) * s, 22. * s, color);
 }
+// Draw only the outer arcs of the service discs. The boundary follows the
+// actual line centres, so extending the shop does not move the old gate.
+fn yard_boundary(p: &Pen<'_>, cam: &Camera, v: &View, radius: i64, s: f32, ink: Color) {
+    let r = radius as f32;
+    let lanes = &v.shop.lanes;
+    let at = |i: usize| lanes[if v.shop.sx > 0 { i } else { lanes.len() - 1 - i }].at;
+    for i in 0..lanes.len() {
+        let center = at(i);
+        if !cam.contains(center, radius) {
+            continue;
+        }
+        let bound = |j| (((at(j).x - center.x) as f32) / (2. * r)).clamp(-1., 1.).acos();
+        let start = if i + 1 == lanes.len() { 0. } else { bound(i + 1) };
+        let stop = if i == 0 { TAU * 0.5 } else { bound(i - 1) };
+        let steps = ((stop - start) * 18.).ceil().max(3.) as i32;
+        for sign in [-1., 1.] {
+            let path: Vec<_> = (0..=steps)
+                .map(|k| {
+                    let t = start + (stop - start) * (k as f32 / steps as f32);
+                    cam.project(
+                        center.offset((r * t.cos()).round() as i64, (r * t.sin() * sign).round() as i64),
+                        0,
+                    )
+                })
+                .collect();
+            p.p.add(Shape::line(
+                path.clone(),
+                Stroke::new(2.9 * s, INK.gamma_multiply(0.62)),
+            ));
+            p.p.add(Shape::line(path, Stroke::new(1.33 * s, ink.gamma_multiply(0.83))));
+        }
+    }
+}
+
 // Limit the number of segments to what can actually reach the screen.
 // Preserve the dash phase when the camera moves across a long route.
 fn visible_segment(area: Rect, a: Pos2, delta: Vec2) -> Option<(f32, f32)> {
@@ -165,7 +199,7 @@ impl Battle {
                             trail(p, site, store, GREEN, s, true);
                         }
                         // A returning collector has an actual route already.
-                        // Leave the crane and its load unobstructed at the dock.
+                        // Keep the landing area clear of duplicate route marks.
                         _ => {}
                     }
                 }
@@ -232,6 +266,13 @@ impl Battle {
         let labels = ui.input(|i| i.modifiers.alt);
         let mut captions = Labels::new(r.area, s, self.groups.iter().filter(|g| !g.is_empty()).count());
         self.show_ranges(ui, v, p, frame, r);
+        if selected(Focus::Workshop) {
+            use w22_protocol::state::{CARRIER_MM, RECEIVING_MM};
+            yard_boundary(p, cam, v, RECEIVING_MM, s, GREEN);
+            if labels || self.hover == Some(Focus::Workshop) {
+                yard_boundary(p, cam, v, CARRIER_MM, s, AMBER);
+            }
+        }
         self.routes(v, p, frame, s);
         for mark in &v.aim {
             if !cam.contains(mark.at, mark.radius) {

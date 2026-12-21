@@ -158,7 +158,7 @@ const CATALOG:[Component;42]=[
     Component{key:"ammo-heavy",name:"Магазин тяжёлого модуля",grams:56000,cm2:8500,tow:false,metal:5524,electronics:76,cut:185,make:689,tier:2,unique:false},
     Component{key:"manipulator",name:"Манипулятор",grams:1700,cm2:950,tow:false,metal:138,electronics:32,cut:50,make:407,tier:0,unique:false},
     Component{key:"conveyor-components",name:"Детали конвейера",grams:180000,cm2:18000,tow:true,metal:17800,electronics:200,cut:495,make:1338,tier:0,unique:false},
-    Component{key:"bridge-crane",name:"Мостовой кран",grams:1100000,cm2:60000,tow:true,metal:109200,electronics:800,cut:2795,make:6082,tier:0,unique:false},
+    Component{key:"bridge-crane",name:"Комплект подъёмников",grams:1100000,cm2:60000,tow:true,metal:109200,electronics:800,cut:2795,make:6082,tier:0,unique:false},
     Component{key:"tool",name:"Мультитул",grams:1800,cm2:2100,tow:false,metal:120,electronics:60,cut:50,make:414,tier:0,unique:false},
     Component{key:"plate",name:"Бронеплита",grams:120000,cm2:20000,tow:false,metal:11890,electronics:110,cut:345,make:1017,tier:1,unique:false},
     Component{key:"anti-air",name:"Модуль ПВО",grams:5800,cm2:2160,tow:false,metal:406,electronics:174,cut:60,make:461,tier:0,unique:false},

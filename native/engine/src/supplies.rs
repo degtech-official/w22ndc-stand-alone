@@ -60,7 +60,7 @@ pub(super) const GROUPS:[Sample;78]=[
     Sample{key:"conveyor-components",label:"Детали конвейера",zone:Zone::Local,dual:false,depth:53,offset:-14,
         pack:&[(ConveyorComponents,1)],
         extra:&[],junk:4,per_side:&[]},
-    Sample{key:"bridge-crane",label:"Мостовой кран",zone:Zone::Local,dual:false,depth:130,offset:10,
+    Sample{key:"bridge-crane",label:"Комплект подъёмников",zone:Zone::Local,dual:false,depth:130,offset:10,
         pack:&[(BridgeCrane,1)],
         extra:&[],junk:4,per_side:&[]},
     Sample{key:"field-spares",label:"Полевые запчасти",zone:Zone::Local,dual:false,depth:13,offset:-20,

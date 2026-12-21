@@ -2,7 +2,6 @@
 //! presentation never reserves an exit or completes an order itself.
 use super::{gpu::Gpu, mesh::Key};
 use glam::{Mat4, Vec3, Vec4};
-pub(super) const CONVEYOR_X: f32 = -4.798_808_6;
 use w22_protocol::{
     math::HZ,
     orders::Op,
@@ -132,68 +131,6 @@ pub(super) struct Hall {
     roof: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Lift {
-    bridge: f32,
-    cargo_x: f32,
-    cargo_y: f32,
-    cables: f32,
-}
-impl Lift {
-    fn at(f: f32) -> Self {
-        let take = ramp(f, 0.19, 0.26);
-        let rise = ramp(f, 0.28, 0.39);
-        let travel = ramp(f, 0.39, 0.56);
-        let place = ramp(f, 0.57, 0.7);
-        let release = ramp(f, 0.71, 0.83);
-        let back = ramp(f, 0.84, 1.);
-        Self {
-            bridge: 2.55 * (travel - back),
-            cargo_x: 2.55 * travel,
-            cargo_y: 1.15 * rise - 2.0 * place,
-            cables: 1.37 * take - 1.15 * rise + 2. * place - 2.22 * release,
-        }
-    }
-}
-
-// The geometric origin of the belt is taken from the imported Transfer node.
-// Both sides of the gantry use this same origin, including the wire extensions.
-#[derive(Clone, Copy, Debug, Default)]
-struct Motion {
-    lift: Lift,
-    slide: f32,
-    sink: f32,
-    loaded: bool,
-    open: f32,
-}
-
-impl Motion {
-    fn at(f: f32, busy: bool) -> Self {
-        if !busy {
-            return Self {
-                open: 1.,
-                ..Default::default()
-            };
-        }
-        let loading = ramp(f, 0.912, 1.);
-        let sink = ramp(f, 0.786, 0.91);
-        let mut lift = Lift::at(f);
-        if f > 0.912 {
-            // The previous package is already below the receiver. The next one
-            // slides out of storage onto the same transfer carriage.
-            lift.cargo_x = -1.52 * (1. - loading);
-            lift.cargo_y = 0.;
-        }
-        Self {
-            lift,
-            slide: ramp(f, 0., 0.18),
-            sink: if f > 0.912 { 0. } else { 1.25 * sink },
-            loaded: !(0.91..=0.912).contains(&f),
-            open: 1. - ramp(f, 0.245, 0.277) + ramp(f, 0.695, 0.734),
-        }
-    }
-}
-
 fn next_station(bays: &[Bay], index: usize) -> Option<f32> {
     let mut list = [0.; BAY_LIMIT];
     let mut count = 0;
@@ -211,42 +148,6 @@ fn next_station(bays: &[Bay], index: usize) -> Option<f32> {
             let span = 2 * (n - 1);
             let j = index % span;
             Some(list[j.min(span - j)])
-        }
-    }
-}
-
-fn cables(g: &mut Gpu, world: Mat4, x: f32, z: f32, m: Motion, lod: u8) {
-    let len = m.lift.cables.max(0.);
-    let stroke = Vec3::new(0.055, 0.075, 0.096);
-    let yellow = Vec3::new(0.84, 0.4, 0.049);
-    const TOP: f32 = 3.56;
-    if len > 0.013 {
-        for side in [-1., 1.] {
-            piece(
-                g,
-                world,
-                Vec3::new(x + side * 0.195, TOP - len * 0.5, z),
-                Vec3::new(0.047, len, 0.047),
-                stroke,
-            );
-        }
-    }
-    piece(
-        g,
-        world,
-        Vec3::new(x, TOP - len - 0.064, z),
-        Vec3::new(0.774, 0.132, 1.357),
-        yellow,
-    );
-    if lod > 0 {
-        for side in [-1., 1.] {
-            piece(
-                g,
-                world,
-                Vec3::new(x, TOP - len - 0.183, z + side * (0.623 + m.open * 0.114)),
-                Vec3::new(0.512, 0.302, 0.068),
-                stroke,
-            );
         }
     }
 }
@@ -272,17 +173,14 @@ impl Hall {
         } else {
             format!("workshop-{n}")
         };
-        let cycle = (time / 6.5).max(0.);
+        let cycle = (time / 4.8).max(0.);
         let start = cycle.floor() as usize;
         let f = cycle.fract();
         let wanted = next_station(bays, start);
-        let motion = Motion::at(f, wanted.is_some());
-        let target = if let Some(z) = wanted {
+        let target = wanted.map_or(0., |z| {
             let from = next_station(bays, start.saturating_sub(1)).unwrap_or(z);
-            from + (z - from) * motion.slide
-        } else {
-            0.
-        };
+            from + (z - from) * ramp(f, 0.06, 0.72)
+        });
         // A newly added/cancelled line can change the set of destinations
         // between two frames. Keep the trolley and the load on one carriage.
         let distance = (dt * 20.).max(0.);
@@ -293,27 +191,18 @@ impl Hall {
         self.carriage += (target - self.carriage).clamp(-distance, distance);
         self.roof += (opened as u8 as f32 - self.roof) * (1. - (-dt * 10.).exp());
         let carriage = self.carriage;
-        let lift = motion.lift;
-        let mut belt_x = None;
-        let mut bridge_x = None;
+        // The pallet stays on the cross-belt. At each occupied station
+        // it rolls into the shelf behind the belt and a new one feeds in.
+        let return_slide = ramp(f, 0.72, 0.898) - ramp(f, 0.906, 1.0);
         let shown = g.articulate(&Key::model(&id, lod), world, tint, Vec4::Y, |node| {
             let shift = match node.name.as_str() {
-                "Transfer" => {
-                    belt_x = Some(node.local.w_axis.x);
-                    Vec3::Z * carriage
-                }
+                "Transfer" => Vec3::Z * carriage,
                 "Payload" => {
-                    if !motion.loaded {
+                    if wanted.is_none() || (0.898..0.906).contains(&f) {
                         return Mat4::ZERO;
                     }
-                    Vec3::new(lift.cargo_x, lift.cargo_y - motion.sink, carriage)
+                    Vec3::new(-1.782 * return_slide, 0., carriage)
                 }
-                "Gantry" => {
-                    let x = belt_x.unwrap_or(CONVEYOR_X) + lift.bridge;
-                    bridge_x = Some(x);
-                    Vec3::X * (x - node.local.w_axis.x)
-                }
-                "Hoist" => Vec3::Z * carriage,
                 "Roof" if self.roof > 0.95 => return Mat4::ZERO,
                 "Roof" => Vec3::Y * (self.roof * 1.58),
                 _ => Vec3::ZERO,
@@ -323,22 +212,9 @@ impl Hall {
         if !shown {
             return;
         }
-        if let Some(x) = bridge_x {
-            cables(g, world, x, carriage, motion, lod);
-        }
         for (i, bay) in bays.iter().enumerate() {
             let z = lane(i, n);
             shutter(g, world, *bay, z, lod, time);
-            if let Some(x) = belt_x {
-                // Top of the receiver meets the underside of the package.
-                piece(
-                    g,
-                    world,
-                    Vec3::new(x + 2.55, 0.24, z),
-                    Vec3::new(1.235, 0.135, 1.444),
-                    Vec3::new(0.061, 0.084, 0.104),
-                );
-            }
         }
     }
 }
@@ -401,22 +277,6 @@ mod tests {
             prev = h;
         }
         assert_eq!(prev, 0.);
-    }
-    #[test]
-    fn lift_stays_in_contact_while_crossing_the_aisle() {
-        let parked = Motion::at(0.52, false);
-        assert!(!parked.loaded && parked.lift.cables == 0.);
-        for tick in 28..=69 {
-            let m = Motion::at(tick as f32 / 100., true);
-            assert!(m.loaded);
-            assert!((m.lift.bridge - m.lift.cargo_x).abs() < 0.0001);
-            let underside = 3.56 - m.lift.cables - 0.13;
-            let surface = 1.617 + 0.4384 + m.lift.cargo_y;
-            assert!((underside - surface).abs() < 0.006);
-        }
-        let ready = Motion::at(1., true);
-        assert!(ready.lift.bridge.abs() < 0.0001 && ready.lift.cables.abs() < 0.0001);
-        assert!(ready.lift.cargo_x.abs() < 0.0001 && ready.lift.cargo_y.abs() < 0.0001);
     }
     #[test]
     fn mirrored_bays_face_the_correct_gate() {

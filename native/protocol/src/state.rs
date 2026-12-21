@@ -14,7 +14,73 @@ pub const GRID: usize = 128;
 pub const CELL: i64 = 6000;
 pub const CENTER_HP: i64 = 1920;
 pub const LIMIT: usize = 420;
-pub const HOIST_RETURN: i64 = 48;
+pub const RECEIVING_MM: i64 = 15_000;
+pub const CARRIER_MM: i64 = 40_000;
+pub const PER_LINE: usize = 2;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Visitor {
+    pub berth: usize,
+    pub source: Id,
+    pub ticket: Id,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Parked {
+    pub owner: Visitor,
+    pub cart: Trailer,
+    pub item: Item,
+    pub since: i64,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Freight {
+    Tray,
+    Cart,
+    Raw,
+}
+/// Exactly one container owns the items. An approaching carrier only
+/// references the source. Its payload is populated at the pickup tick.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Flight {
+    pub carrier: usize,
+    pub owner: Visitor,
+    pub kind: Freight,
+    pub cart_id: Id,
+    pub pad: Pos,
+    pub at: Pos,
+    pub heading: i64,
+    pub started: i64,
+    pub pickup: i64,
+    pub arrival: i64,
+    pub items: Vec<Item>,
+    pub metal: i64,
+    pub electronics: i64,
+}
+impl Flight {
+    pub fn carrying(&self) -> bool {
+        !self.items.is_empty() || self.metal > 0 || self.electronics > 0
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Reception {
+    pub visitors: Vec<Visitor>,
+    pub parked: Vec<Parked>,
+    pub flights: Vec<Flight>,
+}
+impl Reception {
+    pub fn busy(&self, berth: usize) -> bool {
+        self.visitors.iter().any(|v| v.berth == berth) || self.parked.iter().any(|w| w.owner.berth == berth)
+    }
+    pub fn free(&self, shop: &Workshop) -> usize {
+        (0..shop.lanes.len() * PER_LINE)
+            .filter(|&i| !self.busy(i))
+            .count()
+    }
+    pub fn pad(shop: &Workshop, i: usize) -> Pos {
+        let x = if i % PER_LINE == 0 { -1470 } else { 1470 };
+        shop.lanes[i / PER_LINE].at.offset(x * shop.sx, 8300 * shop.sy)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Trailer {
@@ -130,6 +196,7 @@ pub enum TaskKind {
     Handoff,
     PassRaw,
     DropCargo,
+    DetachTrain,
     Refit,
     SwapCpu,
     BoardSwap,
@@ -154,7 +221,8 @@ impl TaskKind {
             | Self::LoadId
             | Self::LoadRaw
             | Self::PassRaw
-            | Self::DropCargo => 16,
+            | Self::DropCargo
+            | Self::DetachTrain => 16,
             Self::Repair | Self::Refit => 16 | 32,
             Self::SwapCpu | Self::BoardSwap => 1 | 32 | 64,
             Self::Pulse => 128,
@@ -169,7 +237,8 @@ pub enum Wait {
     #[default]
     None,
     Busy,
-    Crane,
+    Carrier,
+    Berth,
     Power,
     Drive,
     Slope,
@@ -509,6 +578,8 @@ impl Zone {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Survey {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cart: Option<Trailer>,
     pub id: Id,
     pub at: Pos,
     pub label: String,
@@ -609,6 +680,8 @@ pub struct View {
     pub center: Body,
     pub home: Home,
     pub shop: Workshop,
+    #[serde(default)]
+    pub reception: Reception,
     pub lines: Vec<Line>,
     pub recycler: Option<Line>,
     pub queue: Vec<Job>,

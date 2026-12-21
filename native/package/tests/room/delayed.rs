@@ -205,7 +205,12 @@ fn approved_rooms_queued_traffic() -> Result<()> {
                     let unit = &view.units[0];
                     cargo[i] = unit.cargo.len();
                     peak[i] = peak[i].max(unit.train().count());
-                    if view.stats.cycles == 1 && unit.train().next().is_none() && unit.cargo.is_empty() {
+                    if view.stats.cycles == 1
+                        && view.reception.flights.is_empty()
+                        && view.reception.parked.is_empty()
+                        && unit.train().next().is_none()
+                        && unit.cargo.is_empty()
+                    {
                         delivered[i] = view.stats.gathered;
                         stored[i] = view.warehouse.len();
                     }

@@ -259,6 +259,15 @@ fn act(
             }
             add(p, u, Task::new(task))?;
         }
+        DetachTrain => {
+            if u.body.trailer.is_none() {
+                return Err("EMPTY_TOW");
+            }
+            if u.body.lift > 100 || u.body.riding != 0 {
+                return Err("GROUND_ONLY");
+            }
+            add(p, u, Task::new(TaskKind::DetachTrain))?;
+        }
         DropCargo => {
             if !u.cargo.iter().any(|k| k.id == c.item) {
                 return Err("MISSING");
@@ -430,21 +439,14 @@ impl World {
 // their places; devices they do not need continue independently.
 pub fn schedule(units: &mut [Unit]) {
     let mut used = vec![0u16; units.len()];
-    // A recharged vehicle may rejoin the queue, but cannot interrupt a
-    // stroke already in progress on behalf of another driver.
-    let mut serving = [None; 4];
     let mut pending = Vec::new();
     for (i, u) in units.iter().enumerate() {
         for (q, t) in u.queue.iter().enumerate() {
-            if t.started >= 0 && matches!(t.kind, TaskKind::Unload | TaskKind::UnloadRaw) && u.online() {
-                serving[u.body.side] = Some(t.id);
-            }
             pending.push((u.body.side, t.id, i, q));
         }
     }
     pending.sort_unstable();
-    let mut crane = [false; 4];
-    for (side, _, i, q) in pending {
+    for (_, _, i, q) in pending {
         let t = &units[i].queue[q];
         let mut mask = t.kind.devices();
         if t.kind == TaskKind::Reload && units[i].cargo.iter().any(|k| k.id == t.work.item) {
@@ -466,20 +468,9 @@ pub fn schedule(units: &mut [Unit]) {
         };
         let powered = units[i].online();
         let free = powered && used[i] & mask == 0 && peer.is_none_or(|j| used[j] & other_mask == 0);
-        let needs_crane = matches!(t.kind, TaskKind::Unload | TaskKind::UnloadRaw);
-        let waiting = free && needs_crane && (crane[side] || serving[side].is_some_and(|id| id != t.id));
-        if free && needs_crane && !waiting {
-            crane[side] = true;
-        }
         let task = &mut units[i].queue[q];
-        task.running = free && !waiting;
-        if needs_crane && !task.running {
-            task.started = -1;
-            task.left = 0;
-        }
-        task.wait = if waiting {
-            Wait::Crane
-        } else if !powered {
+        task.running = free;
+        task.wait = if !powered {
             Wait::Power
         } else if free {
             Wait::None

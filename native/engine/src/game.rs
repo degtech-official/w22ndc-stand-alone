@@ -13,11 +13,13 @@ use w22_protocol::{
 enum Phase {
     Drive,
     Work,
+    Receive,
     Aim,
 }
 fn phase(kind: TaskKind) -> Phase {
     match kind {
         TaskKind::Move => Phase::Drive,
+        TaskKind::Unload | TaskKind::UnloadRaw => Phase::Receive,
         TaskKind::Fire | TaskKind::Salvo => Phase::Aim,
         _ => Phase::Work,
     }
@@ -54,11 +56,11 @@ impl World {
             if u.body.trailer != bodies[i].trailer {
                 bodies[i] = u.body;
                 if !u.wagons.is_empty() {
-                    crate::towing::append_colliders(bodies, &self.units);
+                    self.colliders(bodies);
                 }
             }
             let u = &mut self.units[i];
-            weapons::prepare(self.tick, p, u, guard, &self.field);
+            weapons::prepare(self.tick, &mut self.players[u.body.side], u, guard, &self.field);
         }
     }
     fn work(&mut self, i: usize, task: &mut Task, contested: bool, bodies: &[Body]) -> bool {
@@ -75,10 +77,10 @@ impl World {
             });
         }
         let result = match task.kind {
+            TaskKind::DetachTrain => self.detach_train(i),
+            TaskKind::Unload | TaskKind::UnloadRaw => return self.accept(i, task),
             TaskKind::SwapCpu | TaskKind::BoardSwap => self.takeover(i, task),
-            TaskKind::LoadId | TaskKind::LoadRaw | TaskKind::UnloadRaw | TaskKind::DropCargo => {
-                self.load_or_drop(i, task)
-            }
+            TaskKind::LoadId | TaskKind::LoadRaw | TaskKind::DropCargo => self.load_or_drop(i, task),
             TaskKind::Repair | TaskKind::Refit | TaskKind::Supply | TaskKind::Handoff | TaskKind::PassRaw => {
                 self.assist(i, task)
             }
@@ -118,6 +120,11 @@ impl World {
         self.effects
             .retain(|fx| self.tick - fx.effect.tick <= 120.max(fx.effect.flight + BATCH));
         crate::power::stock(self);
+        for p in &mut self.players {
+            if !p.eliminated {
+                p.receive(self.tick, &self.units);
+            }
+        }
         self.produce();
         if self.tick % BATCH == 1 {
             for p in &mut self.players {
@@ -125,7 +132,7 @@ impl World {
             }
         }
         let mut bodies: Vec<_> = self.units.iter().map(|u| u.body).collect();
-        crate::towing::append_colliders(&mut bodies, &self.units);
+        self.colliders(&mut bodies);
         self.prepare(&mut bodies);
         schedule(&mut self.units);
         let mut orders = Vec::new();
@@ -135,11 +142,30 @@ impl World {
             }
         }
         let mut blocked = std::collections::BTreeSet::new();
-        for pass in [Phase::Drive, Phase::Work, Phase::Aim] {
+        // Unit indices are stable for combat and driving. Admission to a
+        // free berth is by order number so a returning truck cannot jump a queue.
+        if orders.iter().any(|o| o.0 == Phase::Receive) {
+            orders.sort_by_key(|(step, i, id)| {
+                if *step == Phase::Receive {
+                    (1, *id, *i)
+                } else {
+                    (0, 0, 0)
+                }
+            });
+        }
+        for pass in [Phase::Drive, Phase::Work, Phase::Receive, Phase::Aim] {
             if pass == Phase::Work {
                 blocked = logistics::blocked_claims(self)
             }
             if pass == Phase::Aim {
+                for p in &mut self.players {
+                    if !p.eliminated {
+                        p.sweep_visits(&self.units);
+                        if !p.reception.parked.is_empty() {
+                            p.dispatch_carts(self.tick);
+                        }
+                    }
+                }
                 self.locks();
                 if self.tick % BATCH == 0 {
                     self.observe()
@@ -166,6 +192,7 @@ impl World {
                 }
                 let mut t = self.units[i].queue.remove(q);
                 let wagons = self.units[i].wagons.len();
+                let tail = self.units[i].body.trailer.is_some();
                 let complete = match pass {
                     Phase::Drive => {
                         if t.cycle {
@@ -177,7 +204,7 @@ impl World {
                         bodies[i] = u.body;
                         done
                     }
-                    Phase::Work => {
+                    Phase::Work | Phase::Receive => {
                         let done = self.work(i, &mut t, blocked.contains(&self.units[i].body.id), &bodies);
                         bodies[i] = self.units[i].body;
                         done
@@ -185,8 +212,11 @@ impl World {
                     Phase::Aim if t.kind == TaskKind::Salvo => self.work(i, &mut t, false, &bodies),
                     Phase::Aim => self.fire(i, &mut t),
                 };
-                if (wagons != self.units[i].wagons.len()) || (wagons > 0 && pass == Phase::Drive) {
-                    crate::towing::append_colliders(&mut bodies, &self.units);
+                if tail != self.units[i].body.trailer.is_some()
+                    || wagons != self.units[i].wagons.len()
+                    || (wagons > 0 && pass == Phase::Drive)
+                {
+                    self.colliders(&mut bodies);
                 }
                 if !complete && self.units[i].body.hp > 0 {
                     let queue = &mut self.units[i].queue;

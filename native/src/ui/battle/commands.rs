@@ -7,6 +7,7 @@ pub(super) fn usable(u: &Unit, op: Op) -> bool {
         Deliver => !u.cargo.is_empty() || u.component(Part::Manipulator) || u.component(Part::Tool),
         LoadId | LoadRaw | UnloadRaw => u.component(Part::Manipulator) || u.component(Part::Tool),
         DropCargo => !u.cargo.is_empty(),
+        DetachTrain => u.body.trailer.is_some() && u.body.lift <= 100 && u.body.riding == 0,
         Repair | Refit => u.component(Part::Tool),
         Attack | AttackMove | AutoFire | Pursue => u
             .body
@@ -70,6 +71,7 @@ pub(super) fn order_name(op: Op) -> &'static str {
         Handoff => "Дать деталь",
         PassRaw => "Дать сырьё",
         DropCargo => "Оставить",
+        DetachTrain => "Отцепить сцепку",
         Refit => "Заменить",
         SwapCpu => "Перехват",
         BoardSwap => "Прыжок",
@@ -109,6 +111,7 @@ pub(super) fn step_name(t: &Task) -> &'static str {
         Handoff => "Передача детали",
         PassRaw => "Передача сырья",
         DropCargo => "Выгрузка",
+        DetachTrain => "Отцепка тележек",
         Refit => "Замена узла",
         SwapCpu => "Перехват",
         BoardSwap => "Перехват с крыши",
@@ -121,7 +124,8 @@ pub(super) fn wait_name(wait: Wait) -> &'static str {
     match wait {
         Wait::None => "",
         Wait::Busy => "Занято",
-        Wait::Crane => "Ждёт кран",
+        Wait::Carrier => "Ждёт доставщика",
+        Wait::Berth => "Ждёт места у цеха",
         Wait::Power => "Нет заряда",
         Wait::Drive => "Привод",
         Wait::Slope => "Склон",

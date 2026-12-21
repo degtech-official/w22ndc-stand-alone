@@ -280,53 +280,6 @@ fn load(
     }
     false
 }
-fn unload(tick: i64, p: &mut Player, u: &mut Unit, b: Program, t: &mut Task) -> bool {
-    if !u.cargo.is_empty() {
-        if !p.crane.pickup(tick, t) {
-            return false;
-        }
-        let before = u.cargo.len();
-        if u.cargo.iter().any(|k| !k.tow) {
-            u.cargo.retain(|item| {
-                if item.tow {
-                    return true;
-                }
-                p.warehouse.push(*item);
-                false
-            });
-        } else {
-            // Load order on the drawbar is front to back. Lifting the
-            // rearmost item keeps every remaining coupler in its old pose.
-            let mut last = u.cargo.pop().expect("loaded trailer");
-            let removed = u.unhitch().expect("coupled trailer");
-            debug_assert_eq!(removed.kind, last.kind);
-            last.tow = false;
-            p.warehouse.push(last)
-        }
-        let count = (before - u.cargo.len()) as i64;
-        p.warehouse.sort_by_key(|k| k.id);
-        p.install(tick);
-        if !t.lifted {
-            u.trips += 1;
-            p.stats.cycles += 1;
-            t.lifted = true;
-        }
-        p.stats.gathered += count;
-        p.note(tick, "DELIVERED", u.body.id, count, "");
-        if !u.cargo.is_empty() {
-            t.wait = Wait::Crane;
-            t.running = false;
-            return false;
-        }
-    }
-    if b.repeat && p.survey.get(&b.target).is_some_and(|s| !s.empty) {
-        u.program.as_mut().unwrap().stage = Stage::Out
-    } else {
-        stop(tick, p, u, "")
-    }
-    true
-}
-
 // Contention is resolved before any removal. Opposite exposed faces are
 // independent, but two collectors can never be awarded the same serial.
 pub fn blocked_claims(w: &World) -> BTreeSet<Id> {
@@ -398,7 +351,7 @@ pub fn handle(
         return true;
     }
     let Some(b) = u.program else { return true };
-    if t.kind != TaskKind::Unload && !u.component(Part::Manipulator) {
+    if !u.component(Part::Manipulator) {
         stop(tick, p, u, "NO_ARM");
         return true;
     }
@@ -406,7 +359,7 @@ pub fn handle(
         t.wait = Wait::Power;
         return false;
     }
-    let yard = matches!(t.kind, TaskKind::Unload | TaskKind::Stock);
+    let yard = t.kind == TaskKind::Stock;
     let mut site = piles.iter_mut().find(|k| k.id == b.target);
     let close = if yard {
         p.near(u)
@@ -419,9 +372,6 @@ pub fn handle(
     }
     if t.kind == TaskKind::Load {
         return load(tick, p, u, t, site.unwrap(), b, blocked, scene);
-    }
-    if t.kind == TaskKind::Unload {
-        return unload(tick, p, u, b, t);
     }
     if t.left == 0 {
         t.left = 24

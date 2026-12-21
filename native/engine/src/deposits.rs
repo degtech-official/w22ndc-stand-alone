@@ -12,7 +12,7 @@ use w22_protocol::{
     },
     fitting::Check,
     math::*,
-    state::Zone,
+    state::{Trailer, Zone},
     terrain::{CORNERS, Home, Workshop, on_field},
 };
 
@@ -30,6 +30,8 @@ pub struct Pile {
     pub zone: Zone,
     pub front: Pos,
     pub ground: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cart: Option<Trailer>,
     #[serde(skip)]
     items: Arc<Vec<Item>>,
     content_digest: [u8; 32],
@@ -51,6 +53,7 @@ impl Pile {
             zone,
             front,
             ground,
+            cart: None,
             items: Arc::new(items),
             content_digest: [0; 32],
         };

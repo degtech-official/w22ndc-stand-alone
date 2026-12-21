@@ -160,7 +160,7 @@ pub fn route(from: Pos, to: Pos, blocks: &[Block], r: i64) -> Vec<Pos> {
     to_any(from, &[end], blocks, r)
 }
 
-// Several points on the crane's reach may be clear. Search once for the
+// Several points within the receiving radius may be clear. Search once for the
 // nearest reachable point, rather than routing each vehicle to the same spot.
 // All ends are already legal and their order breaks ties deterministically.
 pub(crate) fn to_any(from: Pos, ends: &[Pos], blocks: &[Block], r: i64) -> Vec<Pos> {

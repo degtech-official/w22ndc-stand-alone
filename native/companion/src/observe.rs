@@ -93,6 +93,9 @@ pub fn query(name: &str, args: &Value, v: &View, map: Option<&Map>) -> Check<Val
         "observe_contacts" => page(&v.contacts, args),
         "observe_piles" => page(&v.piles, args),
         "observe_workshop" => json!({"warehouse":page(&v.warehouse,args),"geometry":v.shop,"rally":v.rally,
+            "reception":v.reception,"carriers":v.shop.lanes.len()*w22_protocol::state::PER_LINE,
+            "freeBerths":v.reception.free(&v.shop),"receivingMm":w22_protocol::state::RECEIVING_MM,
+            "carrierMm":w22_protocol::state::CARRIER_MM,
             "lines":v.lines,"recycler":v.recycler,"queue":v.queue,"tier":v.tier,"pressUsed":v.press_used,"originals":v.originals,"metal":v.metal,"electronics":v.electronics}),
         "observe_map" => {
             let map = map.ok_or("NO_MATCH")?;

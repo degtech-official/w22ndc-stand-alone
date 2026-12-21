@@ -222,7 +222,7 @@ impl Salvage {
                 });
             self.trolleys.observe(u.body, &u.wagons, tick, since);
         }
-        self.depot.sync(view, prev, &self.trolleys, &units);
+        self.depot.sync(view, &self.trolleys);
         self.trolleys.finish(tick);
         self.decks.retain(|id, _| {
             units(*id).is_some_and(|u| u.linked && u.body.side == view.side && u.body.hp > 0)

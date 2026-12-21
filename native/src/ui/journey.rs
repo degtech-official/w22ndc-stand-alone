@@ -1370,7 +1370,6 @@ fn notice_views(s: &mut Session) {
 // Select a real industrial pile, follow the return and read the receipts
 // without spawning cargo or injecting a prepared game state.
 fn hauling(s: &mut Session) {
-    use w22_protocol::state::TaskKind;
     s.area = Rect::from_min_size(Pos2::ZERO, vec2(1600., 900.));
     s.click(("row", 0usize));
     s.page(Page::Create);
@@ -1453,46 +1452,36 @@ fn hauling(s: &mut Session) {
     });
     rate(s, 0);
     s.capture("52-approach");
-    s.wait("crane", |c| {
-        c.view.as_ref().unwrap().unit(id).unwrap().has(TaskKind::Unload)
+    s.wait("reception", |c| {
+        let v = c.view.as_ref().unwrap();
+        !v.reception.parked.is_empty() && v.reception.flights.iter().any(|f| f.owner.source == id)
     });
-    let mut previous = 0;
-    for (i, left) in [3, 2, 1, 0].into_iter().enumerate() {
-        s.wait("lift", |c| {
-            c.view
-                .as_ref()
-                .unwrap()
-                .log
-                .iter()
-                .filter(|e| e.code == "DELIVERED" && e.object == id)
-                .count()
-                > i
-        });
-        let v = s.app.view.as_deref().unwrap();
-        let lift = v
-            .log
+    let visit = s.app.view.as_deref().unwrap();
+    assert_eq!(visit.reception.parked.len(), 3);
+    assert_eq!(visit.reception.flights.len(), 2);
+    assert!(visit.unit(id).unwrap().train().next().is_none());
+    s.capture("53-ground");
+    s.wait("tray airborne", |c| {
+        let v = c.view.as_ref().unwrap();
+        let u = v.unit(id).unwrap();
+        u.cargo.is_empty() && v.reception.flights.iter().any(|f| f.items.len() == 31)
+    });
+    s.capture("54-tray");
+    s.wait("all received", |c| {
+        let v = c.view.as_ref().unwrap();
+        v.reception.parked.is_empty() && v.reception.flights.is_empty() && v.warehouse.len() == 34
+    });
+    let v = s.app.view.as_deref().unwrap();
+    assert_eq!(v.unit(id).unwrap().trips, 1);
+    assert_eq!(v.stats.gathered, 34);
+    assert_eq!(
+        v.log
             .iter()
             .filter(|e| e.code == "DELIVERED" && e.object == id)
-            .nth(i)
-            .unwrap();
-        if previous > 0 {
-            assert!((70..=71).contains(&(lift.tick - previous)))
-        }
-        previous = lift.tick;
-        assert_eq!(lift.value, if i == 0 { 31 } else { 1 });
-        let u = v.unit(id).unwrap();
-        assert_eq!(u.trips, 1);
-        assert!(u.cargo.iter().all(|k| k.tow));
-        assert_eq!(u.train().count(), left);
-        assert_eq!(v.warehouse.len(), 34 - left);
-        eprintln!(
-            "delivery {} items +{} on tick {}. Remaining {left}",
-            i + 1,
-            lift.value,
-            lift.tick
-        );
-        s.capture(&format!("53-lift-{i}"));
-    }
+            .count(),
+        4
+    );
+    s.capture("55-received");
     s.key(Key::Space, false);
     assert!(s.app.battle.as_ref().unwrap().cam.follow.is_none());
     s.key(Key::Escape, false);

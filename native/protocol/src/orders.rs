@@ -37,6 +37,7 @@ pub enum Op {
     Handoff,
     PassRaw,
     DropCargo,
+    DetachTrain,
     Refit,
     SwapCpu,
     BoardSwap,
@@ -56,7 +57,7 @@ pub enum Op {
     Resign,
 }
 impl Op {
-    pub const ALL: [Self; 45] = {
+    pub const ALL: [Self; 46] = {
         use Op::*;
         [
             Move,
@@ -87,6 +88,7 @@ impl Op {
             Handoff,
             PassRaw,
             DropCargo,
+            DetachTrain,
             Refit,
             SwapCpu,
             BoardSwap,
