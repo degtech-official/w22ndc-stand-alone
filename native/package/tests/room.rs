@@ -270,77 +270,81 @@ fn signed_match() -> Result<()> {
     ensure!((2..=4).contains(&count));
     let mut peers = start_room(&path, count, &seed)?;
     let start = Instant::now();
-    let mut pilots: Vec<_> = (0..count).map(|_| w22_orders::pilot::Pilot::default()).collect();
-    let mut next = vec![0; count];
-    let mut end = vec![None; count];
-    let mut issued = vec![0u64; count];
-    let mut accepted = vec![0u64; count];
-    let mut rejected = std::collections::BTreeMap::new();
-    let mut mark = 0;
-    while end.iter().any(Option::is_none) {
+    // Each real desktop consumes frames on its own schedule. Waiting for
+    // side N before reading side N+1 here would eventually fill unrelated
+    // stdout pipes when a defeated observer needs to recover missed input.
+    let outcomes = thread::scope(|scope| {
+        let mut tasks = Vec::new();
         for (i, p) in peers.iter_mut().enumerate() {
-            if end[i].is_some() {
-                continue;
-            }
-            let v = loop {
-                match p.messages.recv_timeout(Duration::from_secs(30))?? {
-                    Response::Frame { view } => break view,
-                    Response::Receipt { number, code } => {
-                        ensure!(number > 0 && number <= issued[i]);
-                        if code == "OK" {
-                            accepted[i] += 1;
-                        } else {
-                            *rejected.entry(code).or_insert(0_u32) += 1;
+            let seed = &seed;
+            tasks.push(scope.spawn(move || -> Result<_> {
+                let mut pilot=w22_orders::pilot::Pilot::default();
+                let mut next=0;
+                let mut issued=0u64;
+                let mut accepted=0u64;
+                let mut rejected=std::collections::BTreeMap::new();
+                let mut mark=0;
+                let mut last_tick=0;
+                loop {
+                    let deadline=Instant::now()+Duration::from_secs(85);
+                    let v=loop {
+                        let time=deadline.saturating_duration_since(Instant::now());
+                        ensure!(!time.is_zero(),"No new frame from peer {i} after {last_tick}");
+                        match p.messages.recv_timeout(time)
+                            .with_context(||format!("Peer {i} after {last_tick}"))?? {
+                            Response::Frame {view} => break view,
+                            Response::Receipt{number,code}=>{
+                                ensure!(number>0&&number<=issued);
+                                if code=="OK"{accepted+=1}else{*rejected.entry(code).or_insert(0_u64)+=1;}
+                            }
+                            Response::Alert{code,..}=>bail!("Peer {i} alert {code} at {last_tick}"),
+                            Response::State{paused,waiting,..}=>eprintln!("Peer {i} at {last_tick}: paused={paused} waiting={waiting:?}"),
+                            _=>{}
                         }
+                    };
+                    ensure!(&v.seed==seed && v.side==i && v.participants==count);
+                    ensure!(v.units.iter().all(|u|u.body.side==i));
+                    ensure!(v.tick>=last_tick);
+                    last_tick=v.tick;
+                    if let Some(result)=v.finished {
+                        ensure!(!result.incomplete&&result.tick==v.tick);
+                        eprintln!("Peer {i} finished {result:?}");
+                        return Ok((result,accepted,issued,rejected))
                     }
-                    Response::Alert { code, .. } => bail!("Peer {i} alert {code}"),
-                    _ => {}
+                    ensure!(v.tick<=60*90*60&&start.elapsed()<Duration::from_secs(7200),"Match did not finish in time");
+                    if v.tick>=mark {
+                        mark=v.tick+60*60;
+                        eprintln!("peer={i} t={} wall={:.1} issued={issued} accepted={accepted} rejections={rejected:?} hp={} defeated={:?}",
+                            v.tick,start.elapsed().as_secs_f32(),v.center.hp,v.defeated);
+                    }
+                    if v.eliminated||v.tick<next {continue}
+                    next=v.tick+60;
+                    for order in pilot.think(&v){
+                        if order.op==Op::Attack{ensure!(v.contact(order.target).is_some_and(|c|c.visible))}
+                        issued+=1;
+                        p.input(issued,order)?;
+                    }
                 }
-            };
-            ensure!(v.seed == seed && v.side == i && v.participants == count);
-            ensure!(v.units.iter().all(|u| u.body.side == i));
-            if let Some(result) = v.finished {
-                ensure!(!result.incomplete && result.tick == v.tick);
-                eprintln!("Peer {i} finished {result:?}");
-                end[i] = Some(result);
-                continue;
-            }
-            ensure!(
-                v.tick <= 60 * 90 * 60 && start.elapsed() < Duration::from_secs(7200),
-                "Match did not finish in time"
-            );
-            if i == 0 && v.tick >= mark {
-                mark = v.tick + 60 * 60;
-                eprintln!(
-                    "t={} wall={:.1} issued={issued:?} accepted={accepted:?} rejections={rejected:?} hp={} defeated={:?}",
-                    v.tick,
-                    start.elapsed().as_secs_f32(),
-                    v.center.hp,
-                    v.defeated
-                );
-            }
-            if v.eliminated || v.tick < next[i] {
-                continue;
-            }
-            next[i] = v.tick + 60;
-            for order in pilots[i].think(&v) {
-                if order.op == Op::Attack {
-                    ensure!(v.contact(order.target).is_some_and(|c| c.visible));
-                }
-                issued[i] += 1;
-                p.input(issued[i], order)?;
-            }
+            }));
         }
-    }
-    let final_result = end[0].as_ref().context("Missing final result")?;
+        tasks
+            .into_iter()
+            .map(|t| t.join().expect("TCP driver"))
+            .collect::<Result<Vec<_>>>()
+    })?;
+    let final_result = &outcomes[0].0;
     ensure!(
-        end.iter().all(|r| r.as_ref() == Some(final_result)),
+        outcomes.iter().all(|r| &r.0 == final_result),
         "Different game results"
     );
     ensure!(final_result.winner.is_some() && final_result.stats.iter().any(|s| s.damage >= 1920));
-    ensure!(accepted.iter().all(|&x| x > 5));
+    ensure!(outcomes.iter().all(|r| r.1 > 5));
+    let orders: Vec<_> = outcomes
+        .iter()
+        .map(|(_, accepted, issued, rejected)| (*accepted, *issued, rejected))
+        .collect();
     eprintln!(
-        "All {count} results identical. Seed {seed}, wall {:.2}s, confirmed={accepted:?} rejected={rejected:?}",
+        "All {count} results identical. Seed {seed}, wall {:.2}s, accepted/issued/rejected={orders:?}",
         start.elapsed().as_secs_f32()
     );
     for (i, p) in peers.iter_mut().enumerate() {

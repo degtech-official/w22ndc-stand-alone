@@ -282,7 +282,9 @@ impl Ledger {
     }
     fn remember(&mut self) {
         if let Some(group) = self.pending.remove(&self.start) {
-            if self.history.len() >= 64 {
+            // Keep enough signed input for a disconnected observer
+            // to return after a full 5.5 second stall plus reconnection.
+            if self.history.len() >= 128 {
                 self.history.pop_front();
             }
             self.history.push_back((self.epoch, self.start, group));

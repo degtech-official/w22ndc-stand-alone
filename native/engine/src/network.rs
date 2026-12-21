@@ -11,7 +11,7 @@ use crate::{
 use std::{collections::BTreeMap, net::SocketAddr};
 use w22_protocol::{
     fitting::Check,
-    math::{HZ, seed_number},
+    math::{BATCH, HZ, seed_number},
     orders::Order,
     release::hex,
     wire::{Mode, PlayerRow, Response, Room, TICK_MS},
@@ -23,6 +23,7 @@ const TIMEOUT: u64 = 7800;
 const HEARTBEAT: u64 = 400;
 const LIMIT: u64 = 1800;
 const RETRY: u64 = 1300;
+const RECOVERY: u64 = 80;
 
 struct Path {
     link: Link,
@@ -644,6 +645,38 @@ impl Network {
                 peer.stamp = tick;
                 peer.epoch = epoch;
                 peer.link.send(&Message::Pong { sent });
+                if peer.session == self.session
+                    && let Some(book) = self.book.as_ref()
+                    && epoch == book.epoch
+                    && tick % BATCH == 0
+                    && let Some(i) = self.roster.number(&key)
+                {
+                    // A passive seat has no vote. A peer timestamp only selects
+                    // already signed history. It can never set a simulation tick.
+                    if !book.active() && book.live & bit(i) != 0 && tick > book.start {
+                        self.ping = self.ping.min(now + RECOVERY);
+                    }
+                    if book.active()
+                        && book.live & bit(i) == 0
+                        && (self.me == self.relay || peer.seen & bit(self.relay) == 0)
+                        && book.start - tick >= BATCH * 2
+                        && now.saturating_sub(peer.last_send) >= RECOVERY
+                    {
+                        // Fill exactly the existing receive window. Every proof
+                        // goes through the normal verification and commit path.
+                        peer.last_send = now;
+                        for first in [tick, tick + BATCH, tick + BATCH * 2] {
+                            if first >= book.start {
+                                break;
+                            }
+                            for proof in book.resend(epoch, first) {
+                                if !peer.link.send(&Message::Proof(proof)) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Message::Pong { sent } => {
                 let sample = now.saturating_sub(sent).min(10000) as u32;
@@ -793,7 +826,21 @@ impl Network {
         if now < self.ping {
             return;
         }
-        self.ping = now + HEARTBEAT;
+        // While observing, report progress promptly until the last known
+        // live tick. Without this a 400 ms heartbeat loses three new
+        // command windows for each old one recovered.
+        let catching_up = self.book.as_ref().is_some_and(|b| {
+            !b.active()
+                && !self.done
+                && (self.waiting != 0
+                    || self.paths.iter().any(|(key, p)| {
+                        p.session == self.session
+                            && p.epoch == b.epoch
+                            && p.stamp > b.start
+                            && self.roster.number(key).is_some_and(|i| b.live & bit(i) != 0)
+                    }))
+        });
+        self.ping = now + if catching_up { RECOVERY } else { HEARTBEAT };
         let (tick, epoch) = self.book.as_ref().map_or((0, 0), |b| (b.start, b.epoch));
         self.broadcast(
             None,
@@ -890,7 +937,7 @@ impl Network {
                 self.set_waiting(0);
             }
         }
-        if now < self.next {
+        if now < self.next && self.book.as_ref().unwrap().active() {
             return;
         }
         if self.book.as_ref().unwrap().needs_input() {
@@ -909,7 +956,11 @@ impl Network {
             }
             return;
         };
-        self.next = if now > self.next + TICK_MS {
+        // A defeated client has no vote. It can replay fully committed
+        // history promptly, but can never advance the active seats.
+        self.next = if !book.active() {
+            now
+        } else if now > self.next + TICK_MS {
             now + TICK_MS
         } else {
             self.next + TICK_MS
@@ -1176,6 +1227,43 @@ mod tests {
             let result = n.game.as_ref().unwrap().w.finished.as_ref().unwrap();
             assert_eq!(result.winner, Some(3));
             assert!(!result.incomplete)
+        }
+    }
+    #[test]
+    fn eliminated_observer_recovers_fifty_five_signed_windows() {
+        let mut s = Group::new(4);
+        s.launch();
+        s.equal(12);
+        // Both defeated sides remain connected as ordinary players.
+        for i in [0, 2] {
+            s.peers[i].input(1, Order::new(Op::Resign)).unwrap()
+        }
+        s.until(|p| p.iter().all(|n| n.live == 10));
+        s.equal(30);
+        let mut late = s.peers.remove(2);
+        let tick = late.game.as_ref().unwrap().w.tick;
+        // A sleeping observer misses 5.5 seconds, beyond TCP staleness.
+        // The surviving peers proceed without any input from that seat.
+        let key = late.key();
+        late.paths.clear();
+        s.equal(tick + 55 * BATCH);
+        let lead = s.peers[0].book.as_ref().unwrap().start;
+        assert!(lead - tick >= 55 * BATCH);
+        s.peers.insert(2, late);
+        s.equal(lead + BATCH);
+        assert!(s.peers.iter().all(|p| p.live == 10));
+        assert_eq!(s.peers[2].key(), key);
+        for p in &s.peers {
+            let b = p.book.as_ref().unwrap();
+            assert_eq!(b.chain, s.peers[0].book.as_ref().unwrap().chain);
+            assert!(b.conflict.is_none())
+        }
+        s.peers[1].input(2, Order::new(Op::Resign)).unwrap();
+        s.until(|p| p.iter().all(|n| n.done));
+        for n in &s.peers {
+            let r = n.game.as_ref().unwrap().w.finished.as_ref().unwrap();
+            assert_eq!(r.winner, Some(3));
+            assert!(!r.incomplete);
         }
     }
     #[test]
