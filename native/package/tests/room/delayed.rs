@@ -7,8 +7,47 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[derive(Default)]
+struct Timing {
+    count: u64,
+    excess: Duration,
+    maximum: Duration,
+}
+
 #[derive(Default, Clone)]
-struct Delay(Arc<Mutex<Option<Instant>>>);
+struct Delay {
+    until: Arc<Mutex<Option<Instant>>>,
+    stats: Arc<Mutex<Timing>>,
+}
+
+// This clock belongs only to the loopback test. Some macOS runners
+// group 20 ms sleeps into 100 ms wake-ups. Do not silently add those
+// extra milliseconds to every leg of the simulated network.
+#[derive(Default)]
+struct RelayClock {
+    margin: Duration,
+}
+
+impl RelayClock {
+    fn wait(&mut self, due: Instant) {
+        let start = Instant::now();
+        let budget = due.saturating_duration_since(start);
+        let nap = budget.saturating_sub(self.margin);
+        self.margin = self.margin.saturating_sub(Duration::from_micros(250));
+        if !nap.is_zero() {
+            thread::sleep(nap);
+            let extra = start.elapsed().saturating_sub(nap);
+            // Wake earlier only after observing substantial oversleep.
+            // Recheck the estimate as scheduling changes.
+            if extra > Duration::from_millis(2) {
+                self.margin = self.margin.max(extra.min(Duration::from_millis(26)));
+            }
+        }
+        while Instant::now() < due {
+            thread::yield_now();
+        }
+    }
+}
 
 impl Delay {
     fn connect(&self, address: SocketAddr) -> Result<SocketAddr> {
@@ -48,11 +87,18 @@ impl Delay {
             }
         });
         thread::spawn(move || {
+            let mut timer = RelayClock::default();
             for (due, bytes) in rx {
-                thread::sleep(due.saturating_duration_since(Instant::now()));
-                let until = *delay.0.lock().unwrap();
-                if let Some(t) = until {
+                timer.wait(due);
+                let until = *delay.until.lock().unwrap();
+                if let Some(t) = until.filter(|&t| due < t) {
                     thread::sleep(t.saturating_duration_since(Instant::now()));
+                } else {
+                    let late = due.elapsed();
+                    let mut stats = delay.stats.lock().unwrap();
+                    stats.count += 1;
+                    stats.excess += late;
+                    stats.maximum = stats.maximum.max(late);
                 }
                 if sink.write_all(&bytes).is_err() {
                     break;
@@ -100,11 +146,25 @@ fn approved_rooms_queued_traffic() -> Result<()> {
     let mut timed = [Duration::ZERO; 2];
     let mut delivered = [0; 2];
     let mut stored = [0; 2];
+    let mut cargo = [0; 2];
+    let timing = || {
+        let stats = link.stats.lock().unwrap();
+        let mean = stats.excess.div_f64(stats.count.max(1) as f64);
+        format!(
+            "{} chunks, mean overrun {mean:?}, max {:?}",
+            stats.count, stats.maximum
+        )
+    };
     while delivered.contains(&0) {
-        ensure!(start.elapsed() < Duration::from_secs(105), "Delivery timed out");
+        ensure!(
+            start.elapsed() < Duration::from_secs(105),
+            "Delivery timed out at ticks {ticks:?}, resumed {resumed:?}, receipts {received:?}, \
+             scans {scanned:?}, cargo {cargo:?}, delivered {delivered:?}, {}",
+            timing()
+        );
         if sent.is_none() && ticks.iter().all(|&t| t >= 420) {
             let now = Instant::now();
-            *link.0.lock().unwrap() = Some(now + Duration::from_millis(1500));
+            *link.until.lock().unwrap() = Some(now + Duration::from_millis(1500));
             sent = Some(now);
         }
         for p in &mut peers {
@@ -143,6 +203,7 @@ fn approved_rooms_queued_traffic() -> Result<()> {
                     ticks[i] = view.tick;
                     scanned[i] |= view.units[1].scan_at > 0;
                     let unit = &view.units[0];
+                    cargo[i] = unit.cargo.len();
                     peak[i] = peak[i].max(unit.train().count());
                     if view.stats.cycles == 1 && unit.train().next().is_none() && unit.cargo.is_empty() {
                         delivered[i] = view.stats.gathered;
@@ -160,6 +221,7 @@ fn approved_rooms_queued_traffic() -> Result<()> {
         ensure!(peak[i] > 0 && stored[i] as i64 == delivered[i]);
     }
     let wall = start.elapsed();
+    eprintln!("Delay outside the planned pause: {}", timing());
     peers[0].input(3, Order::new(Op::Resign))?;
     let mut result = None;
     for p in &peers {
