@@ -209,6 +209,12 @@ fn next_action(u: &Unit) -> (&'static str, &'static str) {
         ("ПКМ по врагу — огонь", "По своему — охрана")
     } else if usable(u, Salvo) {
         ("ПКМ по цели — залп", "Дальность 36–106 м")
+    } else if u.body.weapon.is_none()
+        && usable(u, Supply)
+        && !u.cargo.is_empty()
+        && u.cargo.iter().all(|k| k.kind.ammo() && k.acceptable())
+    {
+        ("ПКМ по бойцу без патронов", "Передать магазин")
     } else if !u.cargo.is_empty() || u.systems.metal + u.systems.electronics > 0 && usable(u, UnloadRaw) {
         ("ПКМ по цеху", "Сдать груз на склад")
     } else if usable(u, Collect) {
@@ -577,6 +583,7 @@ impl Battle {
                         }
                         hit.on_hover_ui(|ui| {
                             ui.label(&u.name);
+                            links::describe(ui, v, u);
                             ui.label("Щелчок — выбрать и показать\nShift + щелчок — убрать из выделения");
                         });
                     }
@@ -878,8 +885,6 @@ impl Battle {
         }
         let title = if self.march.in_group(u.body.id) {
             "В строю"
-        } else if u.guard > 0 {
-            "Охрана"
         } else if u.held && !u.auto_fire && u.queue.is_empty() {
             "Стоп"
         } else if u.held {
@@ -892,24 +897,57 @@ impl Battle {
             }
         };
         p.icon("route", h.left_center() + vec2(7. * s, 0.), 14. * s, c.accent);
-        p.left(cut(h, 19. * s, h.width() - 20. * s), title, bold(14. * s), c.text);
-        p.right(
-            h,
-            if u.trips > 0 {
-                format!("Рейсы  {}", u.trips)
+        let escort = links::escort(v, u);
+        if u.guard > 0 {
+            let tag = cut(h, 79. * s, h.width() - 79. * s);
+            p.clip(h)
+                .left(cut(h, 19. * s, 58. * s), "Охрана", bold(13.6 * s), c.text);
+            if let Some(b) = &escort {
+                let info = p.hit(ui, ("guard-focus", u.body.id, b.id), tag, enabled);
+                let bg = if info.hovered() { c.focused } else { c.field };
+                p.p.rect_filled(tag, 4. * s, bg);
+                p.clip(tag).text(
+                    tag.center(),
+                    egui::Align2::CENTER_CENTER,
+                    b.short(u.body.at),
+                    bold(11.45 * s),
+                    c.accent,
+                );
+                if enabled && info.clicked() {
+                    self.cam.jump(b.at);
+                }
+                info.on_hover_text(format!("{}\nПоказать на карте, сохранив выбор бойца", b.name));
             } else {
-                format!(
-                    "{} / {}",
-                    u.queue.iter().filter(|t| t.running).count(),
-                    u.queue.len()
-                )
-            },
-            mono(11. * s),
-            c.good,
-        );
+                p.right(tag, "Нет связи", font(11.45 * s), c.amber);
+            }
+        } else {
+            p.left(cut(h, 19. * s, h.width() - 20. * s), title, bold(14. * s), c.text);
+            p.right(
+                h,
+                if u.trips > 0 {
+                    format!("Рейсы  {}", u.trips)
+                } else {
+                    format!(
+                        "{} / {}",
+                        u.queue.iter().filter(|t| t.running).count(),
+                        u.queue.len()
+                    )
+                },
+                mono(11. * s),
+                c.good,
+            );
+        }
         if u.queue.is_empty() {
-            let hint = (u.idle() && !replay).then(|| next_action(u));
-            let status = if let Some((line, _)) = hint {
+            let hint = (u.idle() && !replay && u.guard == 0).then(|| next_action(u));
+            let status = if u.guard > 0 {
+                if escort.is_none() {
+                    "Ждёт связи с объектом"
+                } else if u.auto_fire {
+                    "Следит за целями"
+                } else {
+                    "Прикрывает маршрут"
+                }
+            } else if let Some((line, _)) = hint {
                 line
             } else if u.idle() {
                 "Ждёт приказа"
@@ -941,10 +979,12 @@ impl Battle {
                 font(12.4 * s),
                 if hint.is_some() { c.text } else { c.soft },
             );
-            if let Some((_, line)) = hint {
+            if let Some(b) = &escort {
+                let x = row(r, s, 2);
+                p.clip(x).left(x, b.name, font(11.9 * s), c.soft);
+            } else if let Some((_, line)) = hint {
                 p.left(row(r, s, 2), line, font(11.9 * s), c.soft);
-            }
-            if let Some(program) = u.program
+            } else if let Some(program) = u.program
                 && let Some(pile) = v.site(program.target)
             {
                 p.clip(row(r, s, 2))
@@ -1009,8 +1049,11 @@ impl Battle {
                 c.muted
             };
             p.p.circle_filled(d.left_center() + vec2(3.2 * s, 0.), 2.81 * s, ink);
-            let name = cut(d, 12. * s, 99. * s);
-            let label = if t.kind == w22_protocol::state::TaskKind::Unload {
+            let aim = links::aim(v, u, t);
+            let name = cut(d, 12. * s, if aim.is_some() { 106. } else { 99. } * s);
+            let label = if let Some(at) = aim {
+                format!("{} · {}", step_name(t), ranges::metres(u.body.at.dist(at)))
+            } else if t.kind == w22_protocol::state::TaskKind::Unload {
                 if u.cargo.iter().any(|k| !k.tow) {
                     "Кузов".to_owned()
                 } else {
@@ -1033,6 +1076,8 @@ impl Battle {
                 format!("{},{} с", tenths / 10, tenths % 10)
             } else if t.left > 0 {
                 format!("{} с", (t.left + HZ - 1) / HZ)
+            } else if t.kind == TaskKind::Fire && aim.is_none() {
+                "Нет контакта".into()
             } else if t.target != 0 {
                 format!("№ {}", t.target)
             } else if t.running {
@@ -1040,7 +1085,29 @@ impl Battle {
             } else {
                 "Далее".into()
             };
-            p.right(cut(d, 0., d.width() - 21. * s), detail, font(11.45 * s), ink);
+            if let Some(at) = aim {
+                let hit = p.hit(
+                    ui,
+                    ("view-aim", u.body.id, t.id, t.target),
+                    cut(d, 0., d.width() - 23. * s),
+                    enabled,
+                );
+                if enabled && hit.clicked() {
+                    self.cam.jump(at);
+                }
+                hit.on_hover_text(if t.kind == TaskKind::Salvo {
+                    "Показать точку залпа"
+                } else {
+                    "Показать цель, сохранив выбор бойца"
+                });
+            }
+            let start = if aim.is_some() { 118. * s } else { 0. };
+            p.right(
+                cut(d, start, d.width() - start - 21. * s),
+                detail,
+                font(11.45 * s),
+                ink,
+            );
             if !replay {
                 let cancel = centred(d.right() - 8. * s, d.center().y, 16.9 * s);
                 let result = p.hit(ui, ("cancel", u.body.id, t.id), cancel, enabled);

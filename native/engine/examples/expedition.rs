@@ -2,6 +2,8 @@
 //! spawning, teleportation or access to the other player's observations.
 //! cargo run --release -p w22-core --example expedition -- 482731 2
 //! Use the last argument train to enable the opponent or relief for the extra trip.
+//! With convoy or dispatch, the original collector transports the spares.
+//! Both use exactly the same artillery blueprint and the same sighting rules.
 use w22_core::{
     protocol::{
         catalog::{
@@ -11,7 +13,7 @@ use w22_core::{
         },
         math::*,
         orders::{Op, Order},
-        state::{TaskKind, View},
+        state::{TaskKind, Unit, View},
         terrain::{Home, on_field},
     },
     world::World,
@@ -61,6 +63,48 @@ fn prepare_relays(v: &View) -> Option<Order> {
     None
 }
 
+// Only ordinary commands and the owner's telemetry are used. Observe the
+// physical magazine number after fitting to distinguish completion from
+// acceptance of the supply order.
+#[derive(Default)]
+struct Supply {
+    convoy: bool,
+    serials: [Id; 2],
+    request: [i64; 2],
+    fitted: [i64; 2],
+}
+impl Supply {
+    fn service(&mut self, v: &View, gun: &Unit, carrier: Option<&Unit>) -> Option<Order> {
+        if !gun.linked {
+            return None;
+        }
+        let i = self.fitted.iter().position(|t| *t == 0)?;
+        if self.request[i] > 0 && gun.mag == self.serials[i] {
+            self.fitted[i] = v.tick;
+            eprintln!("{}s установлен магазин №{}", v.tick / HZ, gun.mag);
+            return None;
+        }
+        let car = carrier?;
+        if self.request[i] > 0 || gun.rounds() > 0 || gun.has(TaskKind::Reload) || !car.linked || !car.idle()
+        {
+            return None;
+        }
+        let item = car.cargo.iter().find(|k| k.kind == AmmoArt && k.acceptable())?.id;
+        assert!(w22_core::protocol::carrying::field_stock(car, gun, item).is_ok());
+        self.serials[i] = item;
+        self.request[i] = v.tick;
+        eprintln!(
+            "{}s запрос магазина №{}, до машины {}м",
+            v.tick / HZ,
+            item,
+            car.body.at.dist(gun.body.at) / 1000
+        );
+        Some(Order {
+            item,
+            ..Order::new(Op::Supply).one(car.body.id).target(gun.body.id)
+        })
+    }
+}
 #[derive(Default)]
 struct Player {
     next: usize,
@@ -74,6 +118,7 @@ struct Player {
     shots: i64,
     condition: i64,
     relays: usize,
+    supply: Option<Supply>,
 }
 
 impl Player {
@@ -162,11 +207,32 @@ impl Player {
             if !gun.idle() {
                 return out;
             }
-            if gun.cargo.len() < extras {
+            let carrier = if self.supply.is_some() {
+                // The last pickup can be issued on this very observation.
+                // Wait for that trip to finish before assigning stock duty.
+                let Some(u) = collector.filter(|c| {
+                    self.next >= ROUTES.len()
+                        && c.linked
+                        && c.idle()
+                        && !out.iter().any(|o| o.units.contains(&c.body.id))
+                }) else {
+                    return out;
+                };
+                u
+            } else {
+                gun
+            };
+            if carrier
+                .cargo
+                .iter()
+                .filter(|k| k.kind == AmmoArt && k.acceptable())
+                .count()
+                < extras
+            {
                 if let Some(part) = v.warehouse.iter().find(|k| k.kind == AmmoArt && k.acceptable()) {
                     out.push(Order {
                         item: part.id,
-                        ..Order::new(Op::LoadId).one(id)
+                        ..Order::new(Op::LoadId).one(carrier.body.id)
                     })
                 }
                 return out;
@@ -176,12 +242,27 @@ impl Player {
                 .any(|u| u.body.air && u.linked && u.body.at.dist(target) < 75000)
             {
                 self.departure = v.tick;
-                eprintln!("{}s в путь, {} в кузове", v.tick / HZ, gun.cargo.len());
-                out.push(Order::new(Op::Move).one(id).at(post))
+                eprintln!(
+                    "{}s в путь, {} в кузове №{}",
+                    v.tick / HZ,
+                    carrier.cargo.len(),
+                    carrier.body.id
+                );
+                out.push(Order::new(Op::Move).one(id).at(post));
+                if self.supply.as_ref().is_some_and(|s| s.convoy) {
+                    out.push(
+                        Order::new(Op::Move)
+                            .one(carrier.body.id)
+                            .at(post.towards(v.home.at, 12000)),
+                    );
+                }
             }
         } else if b.at.dist(post) < 2600 && !gun.has(TaskKind::Move) {
             if self.position == 0 {
                 self.position = v.tick
+            }
+            if let Some(s) = self.supply.as_mut() {
+                out.extend(s.service(v, gun, collector));
             }
             if let Some(c) = contact
                 && gun.linked
@@ -209,12 +290,26 @@ fn main() {
     let extras: usize = args.next().unwrap_or_else(|| "2".into()).parse().unwrap();
     assert!(extras <= 2);
     let mode = args.next();
-    assert!(matches!(mode.as_deref(), None | Some("train" | "relief")));
+    assert!(matches!(
+        mode.as_deref(),
+        None | Some("train" | "relief" | "convoy" | "dispatch")
+    ));
     let enemy = mode.as_deref() == Some("train");
-    let relief = mode.as_deref() == Some("relief");
+    let supply = match mode.as_deref() {
+        Some(m @ ("convoy" | "dispatch")) => Some(Supply {
+            convoy: m == "convoy",
+            ..Default::default()
+        }),
+        _ => None,
+    };
+    let relief =
+        mode.as_deref() == Some("relief") || (supply.is_some() && args.next().is_some_and(|s| s == "relief"));
     let mut opponent = Pilot::default();
     let mut w = World::new(seed, 2).unwrap();
-    let mut p = Player::default();
+    let mut p = Player {
+        supply,
+        ..Player::default()
+    };
     let mut accepted = 0;
     let mut rejected = 0;
     let mut first_hit = 0;
@@ -282,6 +377,17 @@ fn main() {
         .as_ref()
         .and_then(|r| r.winner)
         .map_or(-1, |i| i as i64);
+    if let Some(s) = &p.supply {
+        let mode = if s.convoy { "convoy" } else { "dispatch" };
+        println!(
+            "seed,mode,relief,winner,extras,condition,departure,first_hit,request_1,fitted_1,request_2,fitted_2,shots,end_hit,hp,accepted,rejected,ticks"
+        );
+        println!(
+            "{seed},{mode},{relief},{winner},{extras},{},{},{first_hit},{},{},{},{},{},{last_hit},{hp},{accepted},{rejected},{}",
+            p.condition, p.departure, s.request[0], s.fitted[0], s.request[1], s.fitted[1], p.shots, w.tick
+        );
+        return;
+    }
     println!(
         "seed,enemy,winner,extras,condition,ready,departure,relays,marked,position,first,last,shots,first_hit,end_hit,hp,accepted,rejected,ticks"
     );

@@ -339,6 +339,10 @@ impl Renderer {
                 .depot
                 .draw(g, cam, v, frame.tick, q.models, &mut self.rigs);
             let mut parts = Vec::new();
+            // The projected width, including render scale, determines whether
+            // the field can resolve individual links and fasteners. Workshop
+            // previews and close cameras still use their full model levels.
+            let raster = pixels * q.scale as f32 * 0.01;
             for actor in &frame.actors {
                 let b = actor.body;
                 if !cam.contains(b.at, if b.air { 23800 } else { 7600 })
@@ -351,7 +355,8 @@ impl Renderer {
                 };
                 let size = rig.bounds.size();
                 let ppm = cam.scale * 1000.;
-                let tier = g.model_tier(q, size.x * ppm);
+                let width = size.x * ppm * raster;
+                let tier = if width < 96. { 0 } else { g.model_tier(q, width) };
                 let world = unit_matrix(actor, cam);
                 let foot =
                     Mat4::from_translation(cam.world(b.at, 46.)) * Mat4::from_rotation_y(-actor.heading);

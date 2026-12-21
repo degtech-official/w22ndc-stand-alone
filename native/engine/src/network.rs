@@ -975,6 +975,26 @@ impl Network {
             }
         }
     }
+    // The local client and the network feed different queues. Wait for
+    // either without taking TCP messages out of order. poll() drains those
+    // messages and still enforces the current step's clock and quorum.
+    pub(crate) fn wait_for_input(
+        &self,
+        requests: &crossbeam_channel::Receiver<w22_protocol::wire::Request>,
+        now: u64,
+    ) -> bool {
+        let mut selector = crossbeam_channel::Select::new_biased();
+        let local = selector.recv(requests);
+        selector.recv(&self.hub.signals);
+        let delay = if self.game.is_some() && !self.done && self.next > now {
+            (self.next - now).min(TICK_MS)
+        } else {
+            // Periodic maintenance in a room or while waiting for a peer.
+            25
+        };
+        matches!(selector.ready_timeout(std::time::Duration::from_millis(delay)),Ok(idx) if idx==local)
+    }
+
     pub fn poll(&mut self, now: u64) {
         self.drain(now);
         self.presence(now);

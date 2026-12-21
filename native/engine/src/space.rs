@@ -240,8 +240,43 @@ pub fn can_move(body: Body, next: Pos, blocks: &[Block], others: &[Body]) -> boo
     })
 }
 
+// The physical clearance is circular, but the routing graph expands boxes.
+// There is a legal crescent at each corner where the starting point lies
+// inside a neighbour's expanded box. First step out on the near side,
+// then route around the full box. Never step closer to a touching vehicle.
+fn around_contact(body: Body, dest: Pos, mut outside: Vec<Block>, close: &[Block]) -> Vec<Pos> {
+    let (a, r) = (body.at, body.radius);
+    let mut exits = Vec::new();
+    for b in close {
+        let x = b.at.x + (a.x - b.at.x).signum() * (b.w + r + 120);
+        let y = b.at.y + (a.y - b.at.y).signum() * (b.d + r + 120);
+        for p in [pt(x, a.y), pt(a.x, y), pt(x, y)] {
+            if p == a || !legal(p, r, &outside) || !clear(a, p, r, &outside) {
+                continue;
+            }
+            if close.iter().all(|n| {
+                !n.contains(p, r) && (a.x - n.at.x) * (p.x - a.x) + (a.y - n.at.y) * (p.y - a.y) >= 0
+            }) {
+                exits.push(p)
+            }
+        }
+    }
+    exits.sort_by_key(|p| (a.dist(*p) + p.dist(dest), p.x, p.y));
+    exits.dedup();
+    outside.extend_from_slice(close);
+    for p in exits {
+        let mut path = route(p, dest, &outside, r);
+        if !path.is_empty() {
+            path.insert(0, p);
+            return path;
+        }
+    }
+    vec![]
+}
+
 pub fn reroute(body: Body, dest: Pos, blocks: &[Block], others: &[Body]) -> Vec<Pos> {
     let mut obstacles = if body.air { Vec::new() } else { blocks.to_vec() };
+    let mut close = Vec::new();
     for b in others {
         if body.id == b.id
             || b.riding != 0
@@ -263,9 +298,19 @@ pub fn reroute(body: Body, dest: Pos, blocks: &[Block], others: &[Body]) -> Vec<
         let bb = Block::new(b.id, b.at, b.radius, b.radius, b.height);
         if !bb.contains(body.at, body.radius) {
             obstacles.push(bb)
+        } else if body.trailer.is_none()
+            && b.radius > 0
+            && !bb.contains(dest, body.radius)
+            && (body.at.x - b.at.x) * (dest.x - body.at.x) + (body.at.y - b.at.y) * (dest.y - body.at.y) < 0
+        {
+            close.push(bb)
         }
     }
-    route(body.at, dest, &obstacles, body.radius)
+    if close.is_empty() {
+        route(body.at, dest, &obstacles, body.radius)
+    } else {
+        around_contact(body, dest, obstacles, &close)
+    }
 }
 
 pub fn step_aside(body: Body, next: Pos, length: i64, blocks: &[Block], others: &[Body]) -> Option<Pos> {
@@ -286,6 +331,32 @@ pub fn step_aside(body: Body, next: Pos, length: i64, blocks: &[Block], others: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagonal_contact_keeps_the_blocker_in_the_route() {
+        for sx in [-1, 1] {
+            for sy in [-1, 1] {
+                let mut worker = Body::center(0);
+                worker.at = pt(0, 0);
+                worker.radius = 2300;
+                let mut gun = Body::center(1);
+                gun.at = pt(-4289 * sx, -1837 * sy);
+                gun.radius = 2350;
+                let goal = pt(39852 * sx, 8190 * sy);
+                let mut q = gun.at;
+                let radius = gun.radius + worker.radius;
+                assert!(q.range2(worker.at) >= sq(radius));
+                let path = reroute(gun, goal, &[], &[worker]);
+                assert_eq!(path.last(), Some(&goal));
+                for p in path {
+                    while p != q {
+                        q = q.towards(p, 60);
+                        assert!(q.range2(worker.at) >= sq(radius));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn approach_finishes_at_the_selected_free_place_even_after_a_corner() {

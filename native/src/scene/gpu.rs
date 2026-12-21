@@ -173,6 +173,7 @@ pub struct Gpu {
     pressure: bool,
     pub path: Work,
     tracks: Option<Tracks>,
+    cpu_links: u32,
     timer: Option<Timer>,
     land: Vec<Range<u32>>,
 }
@@ -238,6 +239,7 @@ impl Gpu {
             path: Work::Balanced,
             land: Vec::new(),
             tracks: Tracks::new(&rs.device),
+            cpu_links: 0,
             timer: Timer::new(&rs.device, &rs.queue),
         }
     }
@@ -245,8 +247,18 @@ impl Gpu {
         self.timer.as_mut().and_then(|timer| timer.last.take())
     }
     pub fn links(&mut self, job: Loop) -> bool {
-        if self.pressure || matches!(self.path, Work::Processor | Work::Economy) {
+        if self.pressure {
             return false;
+        }
+        // Uploading thousands of CPU transforms per frame costs more than
+        // computing them on the GPU. Keep a small, bounded CPU share even
+        // when the adapter is busy. Fallback works without compute support.
+        if self.path == Work::Processor {
+            let count = job.count * (1 + job.fine);
+            if self.cpu_links + count <= 2048 {
+                self.cpu_links += count;
+                return false;
+            }
         }
         self.tracks.as_mut().is_some_and(|t| t.add(job))
     }
@@ -288,6 +300,7 @@ impl Gpu {
     pub fn begin(&mut self, q: Quality, map: Option<&Map>, visible: &[u8]) {
         self.serial += 1;
         self.incomplete = false;
+        self.cpu_links = 0;
         if let Some(t) = &mut self.tracks {
             t.clear()
         }

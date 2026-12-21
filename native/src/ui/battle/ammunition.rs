@@ -59,3 +59,29 @@ pub(super) fn load(u: &Unit, stock: &[Item], id: Id) -> Option<Load> {
         batch,
     })
 }
+
+/// The ordinary right click remains "Guard" for a fighter. A single
+/// unarmed carrier can resupply a linked vehicle without a picker. Keep
+/// explicit Supply available for other types and hand-picked serials.
+pub(super) fn for_recipient<'a>(carrier: &'a Unit, gunner: &Unit) -> Option<&'a Item> {
+    if carrier.body.id == gunner.body.id
+        || carrier.body.side != gunner.body.side
+        || carrier.body.weapon.is_some()
+        || carrier.cargo.is_empty()
+        || !carrier.linked
+        || !gunner.linked
+        || !carrier.online()
+        || carrier.body.riding != 0
+        || gunner.body.riding != 0
+        || gunner.body.lift > 100
+        || !empty(gunner)
+    {
+        return None;
+    }
+    let was = gunner.parts.iter().find(|k| k.id == gunner.mag)?.kind;
+    carrier
+        .cargo
+        .iter()
+        .filter(|m| m.kind.ammo() && carrying::field_stock(carrier, gunner, m.id).is_ok())
+        .max_by_key(|m| (m.kind == was, m.rounds, m.condition, std::cmp::Reverse(m.id)))
+}

@@ -218,6 +218,12 @@ impl Battle {
                     Do(Attack)
                 } else if scan {
                     Do(Scan)
+                } else if self.selection.len() == 1
+                    && self
+                        .lead(v)
+                        .is_some_and(|u| u.cargo.iter().any(|k| k.kind.ammo() && k.acceptable()))
+                {
+                    Do(Supply)
                 } else {
                     Do(Patrol)
                 },
@@ -622,6 +628,9 @@ impl Battle {
                             "Место сбора новых машин · или выберите центр и укажите точку ПКМ".into()
                         }
                         Tool::Command(Repeat) => "Повторять рейсы до исчерпания кучи".into(),
+                        Tool::Command(Supply) => {
+                            "Выбрать магазин в кузове для другой машины с пустым магазином".into()
+                        }
                         Tool::Command(Stock) => "Забрать в кузов один магазин или запас со склада".into(),
                         Tool::Command(Salvo) => {
                             "Один залп по точке под наблюдением локатора · 36–106 м".into()

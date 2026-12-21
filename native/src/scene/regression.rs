@@ -1,5 +1,7 @@
 //! Offline renderer regression test using recorded, fully unpacked player
 //! views. Only compiled in the Rust test target. No in-game camera mode.
+mod measure;
+
 use super::{Display, Quality, Renderer, camera::Camera, frame::Sample};
 use egui_wgpu::{RenderState, RendererOptions, WgpuSetup};
 use serde::Deserialize;

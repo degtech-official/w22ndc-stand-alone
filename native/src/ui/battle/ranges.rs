@@ -24,7 +24,7 @@ fn band(weapon: Weapon, reach: i64, d2: i64, target_radius: i64) -> Band {
     }
 }
 
-fn metres(mm: i64) -> String {
+pub(super) fn metres(mm: i64) -> String {
     let tenths = (mm + 99) / 100;
     if tenths % 10 == 0 {
         format!("{} м", tenths / 10)

@@ -170,6 +170,15 @@ impl Battle {
             Op::Pursue
         }
     }
+    pub(super) fn quick_stock<'a>(&self, v: &'a View, id: Id) -> Option<&'a w22_protocol::catalog::Item> {
+        if self.selection.len() != 1 || self.mode.is_some() || self.custom.is_some() {
+            return None;
+        }
+        let car = self.lead(v)?;
+        let gunner = v.unit(id)?;
+        ammunition::for_recipient(car, gunner)
+    }
+
     pub(super) fn context(&self, v: &View, hover: Option<Focus>) -> Op {
         if let Some(op) = self.mode {
             return op;
@@ -189,6 +198,7 @@ impl Battle {
             }
             Some(Focus::Workshop | Focus::Center) => Op::Return,
             Some(Focus::Unit(id)) if !self.selection.contains(&id) && self.any(v, Op::Attack) => Op::Guard,
+            Some(Focus::Unit(id)) if self.quick_stock(v, id).is_some() => Op::Supply,
             Some(Focus::Contact(id)) if self.any(v, Op::Attack) && self.observed(v, id) => Op::Attack,
             Some(Focus::Contact(id))
                 if self.any(v, Op::Salvo) && v.contact(id).is_some_and(|c| c.visible) =>
@@ -389,7 +399,12 @@ impl Battle {
                 }
             }
             at = Self::where_is(v, hover).unwrap_or(at);
-            if matches!(
+            if op == Op::Supply && self.mode.is_none() {
+                let Some(mag) = self.quick_stock(v, entity) else {
+                    return;
+                };
+                order.item = mag.id;
+            } else if matches!(
                 op,
                 Op::Supply | Op::Repair | Op::Refit | Op::Handoff | Op::PassRaw
             ) || matches!(self.special, Mode::Component | Mode::Serial)

@@ -473,7 +473,12 @@ impl Runtime {
             }
             let delay = match &self.game {
                 Activity::Home => Duration::from_millis(250),
-                Activity::Online(_) => Duration::from_millis(4),
+                Activity::Online(n) => {
+                    if !n.wait_for_input(&rx, now()) {
+                        continue;
+                    }
+                    Duration::ZERO
+                }
                 Activity::Local(t)
                     if !t.paused && t.game.as_ref().is_some_and(|g| g.w.finished.is_none()) =>
                 {

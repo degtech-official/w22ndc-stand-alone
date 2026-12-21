@@ -6,6 +6,7 @@ mod equipment;
 mod hud;
 mod input;
 mod labels;
+mod links;
 mod march;
 mod march_ui;
 mod orders;
@@ -529,6 +530,9 @@ impl Client {
         }
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+pub(in crate::ui) use links::check as check_links;
 
 // Exercise the client's group picker on two copies of an observed fighter.
 // No sample object or order is ever sent to the running game.

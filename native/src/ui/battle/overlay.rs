@@ -522,6 +522,13 @@ impl Battle {
                 }
             }
         }
+        let escort = if self.selection.len() == 1 {
+            self.lead(v)
+                .and_then(|u| links::escort(v, u))
+                .filter(|b| !b.center)
+        } else {
+            None
+        };
         for a in &frame.actors {
             let b = a.body;
             if !cam.contains(b.at, 23900) {
@@ -535,7 +542,12 @@ impl Battle {
                 });
             let ink = TEAM[b.side];
             let ally = a.unit();
-            let mark = ally.map_or(if b.air { "ship" } else { "attack" }, icon);
+            let guarded = escort.as_ref().is_some_and(|x| x.id == b.id);
+            let mark = if guarded {
+                "guard"
+            } else {
+                ally.map_or(if b.air { "ship" } else { "attack" }, icon)
+            };
             let at = cam.project(b.at, b.lift + b.height / 2);
             let eye = cam.project(b.at, b.lift);
             let radius = (b.radius as f32 * cam.scale * 1.12).max(10. * s);
@@ -562,7 +574,7 @@ impl Battle {
                 if ally.is_some() { GREEN } else { RED },
             );
             captions.unit(top, radius, eye);
-            if selected || labels || ally.is_some() && frame.actors.len() <= 6 {
+            if selected || guarded || labels || ally.is_some() && frame.actors.len() <= 6 {
                 let name = ally
                     .map(|u| u.name.clone())
                     .unwrap_or_else(|| format!("Контакт · {}", b.id));
@@ -570,8 +582,8 @@ impl Battle {
                     top - vec2(0., 14. * s),
                     mark,
                     &name,
-                    ink,
-                    if selected {
+                    if guarded { GREEN } else { ink },
+                    if selected || guarded {
                         Priority::Selected
                     } else {
                         Priority::Nearby
@@ -664,6 +676,12 @@ impl Battle {
                             _ => "",
                         }
                         .into()
+                    } else if op == Op::Supply
+                        && let Some(Focus::Unit(id)) = self.hover
+                        && let Some(item) = self.quick_stock(v, id)
+                    {
+                        ink = GREEN;
+                        format!("Снарядить · №{}", item.id)
                     } else if count > 0 && count < self.selection.len() {
                         format!("{} · {}/{}", order_name(op), count, self.selection.len())
                     } else {

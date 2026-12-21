@@ -144,4 +144,85 @@ pub(super) fn exercise(s: &mut Session) {
         id,
         g.cargo.iter().map(|k| k.rounds).sum::<i64>()
     );
+    field_supply(s, worker, id, goal);
+}
+
+fn field_supply(s: &mut Session, worker: Id, id: Id, goal: Pos) {
+    use w22_protocol::state::TaskKind;
+    let v = s.app.view.as_deref().unwrap();
+    let post = on_field(v.home.sx, v.home.sy, 30, 27);
+    let spare_ids: Vec<_> = v.unit(id).unwrap().cargo.iter().map(|k| k.id).collect();
+    for &serial in &spare_ids {
+        s.app.order(Order {
+            item: serial,
+            ..Order::new(Op::Handoff).one(id).target(worker)
+        });
+        s.wait("hand over spare to carrier", |c| {
+            let v = c.view.as_ref().unwrap();
+            v.unit(id).unwrap().idle() && v.unit(worker).unwrap().cargo.iter().any(|k| k.id == serial)
+        });
+    }
+    let next = s
+        .app
+        .view
+        .as_ref()
+        .unwrap()
+        .unit(worker)
+        .unwrap()
+        .cargo
+        .iter()
+        .filter(|m| spare_ids.contains(&m.id))
+        .max_by_key(|m| (m.rounds, m.condition, std::cmp::Reverse(m.id)))
+        .unwrap()
+        .id;
+    // The line from the workshop crosses the stopped carrier. The order
+    // must pass it on its own, without a test-only intermediate waypoint.
+    let begin = s.app.view.as_ref().unwrap().tick;
+    s.app.order(Order::new(Op::Move).one(id).at(post));
+    s.wait("set up firing position", |c| {
+        let u = c.view.as_ref().unwrap().unit(id).unwrap();
+        assert!(
+            c.view.as_ref().unwrap().tick - begin < 3600,
+            "gun at {:?}, waiting {:?}, queue {:?}",
+            u.body.at,
+            u.blocked,
+            u.queue
+        );
+        u.idle() && u.body.at.dist(post) < 2600
+    });
+    for shot in 2..=6 {
+        s.app.order(Order::new(Op::Salvo).one(id).at(goal));
+        s.wait("empty mounted magazine", |c| {
+            let u = c.view.as_ref().unwrap().unit(id).unwrap();
+            u.shot == shot && !u.has(TaskKind::Salvo)
+        });
+    }
+    s.key(Key::Num3, false);
+    s.key(Key::Space, false);
+    s.key(Key::Num1, false);
+    s.idle();
+    let b = s.app.battle.as_ref().unwrap();
+    assert_eq!(b.selection, [worker]);
+    let gun = s.app.view.as_ref().unwrap().unit(id).unwrap();
+    assert_eq!(gun.rounds(), 0);
+    let aim = b.cam.project(gun.body.at, gun.body.height / 2);
+    s.frame(vec![Event::PointerMoved(aim)]);
+    s.capture("74-supply");
+    s.at(aim, PointerButton::Secondary);
+    assert_eq!(s.app.battle.as_ref().unwrap().target.unwrap().2, Op::Supply);
+    s.wait("fit chosen magazine", |c| {
+        let u = c.view.as_ref().unwrap().unit(id).unwrap();
+        u.rounds() == 6 && u.mag == next
+    });
+    let v = s.app.view.as_ref().unwrap();
+    let worker = v.unit(worker).unwrap();
+    assert_eq!(worker.cargo.len(), 1);
+    assert!(spare_ids.contains(&worker.cargo[0].id) && worker.cargo[0].id != next);
+    assert!(!v.warehouse.iter().any(|k| spare_ids.contains(&k.id)));
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [worker.body.id]);
+    eprintln!("fitted {} by right click · reserve {}", next, worker.cargo[0].id);
+    s.key(Key::Num3, false);
+    s.key(Key::Space, false);
+    s.idle();
+    s.capture("75-resupplied");
 }

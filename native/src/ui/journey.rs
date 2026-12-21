@@ -1179,6 +1179,14 @@ fn protect_supply(s: &mut Session, id: Id) {
             .unit(fighter)
             .is_some_and(|u| u.guard == id && u.auto_fire && u.rounds() > 0)
     });
+    let current = s.app.view.as_deref().unwrap();
+    battle::check_links(current, current.unit(fighter).unwrap());
+    s.click(("guard-focus", fighter, id));
+    let now = s.app.view.as_deref().unwrap();
+    let b = s.app.battle.as_ref().unwrap();
+    assert_eq!(b.selection, [fighter]);
+    assert_eq!(b.cam.at, now.unit(id).unwrap().body.at);
+    assert_eq!(now.unit(fighter).unwrap().guard, id);
     let before = s.app.view.as_ref().unwrap().unit(fighter).unwrap().body.travel;
     collect(s, "Ангар");
     s.key(Key::Num3, false);

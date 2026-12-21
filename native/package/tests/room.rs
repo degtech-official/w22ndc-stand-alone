@@ -149,6 +149,18 @@ impl Drop for Client {
 }
 
 fn start_room(path: &Path, count: usize, seed: &str) -> Result<Vec<Client>> {
+    start_routed(path, count, seed, Ok)
+}
+
+#[path = "room/delayed.rs"]
+mod delayed;
+
+fn start_routed(
+    path: &Path,
+    count: usize,
+    seed: &str,
+    mut connect: impl FnMut(std::net::SocketAddr) -> Result<std::net::SocketAddr>,
+) -> Result<Vec<Client>> {
     let mut peers = (0..count)
         .map(|id| Client::new(path, id))
         .collect::<Result<Vec<_>>>()?;
@@ -163,7 +175,7 @@ fn start_room(path: &Path, count: usize, seed: &str) -> Result<Vec<Client>> {
     for side in 1..count {
         peers[side].send(Request::Join {
             name: format!("Сторона {}", side + 1),
-            address,
+            address: connect(address)?,
         })?;
         peers[0].room(|r| r.members.len() == side + 1)?;
     }
