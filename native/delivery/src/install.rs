@@ -216,8 +216,12 @@ pub fn activate() -> Result<()> {
         "SWITCH"
     );
     validate(&root, &p)?;
-    if let Ok((old, _, _)) = ticket(&state, "active.json") {
-        super::write(&state, "previous.json", &serde_json::to_vec(&old)?)?
+    // The old release is normally older than VERSION. Never authorize a
+    // downgrade here, just preserve its original signed receipt for recovery.
+    if let Ok(current) = limited(&state.join("active.json"), 512 * 1024)
+        && a.previous(&current)
+    {
+        super::write(&state, "previous.json", &current)?
     }
     super::write(&state, "active.json", &serde_json::to_vec(&a)?)?;
     fs::remove_file(state.join("pending.json"))?;

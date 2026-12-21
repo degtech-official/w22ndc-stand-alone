@@ -143,12 +143,23 @@ pub struct Approval {
     pub signature: String,
 }
 impl Approval {
-    pub fn verify(&self) -> Result<Package> {
+    fn signed(&self) -> Result<()> {
         ensure!(
             self.document.len() < 512 * 1024 && self.signature.len() <= 128,
             "LENGTH"
         );
-        verify_document(self.document.as_bytes(), &self.signature).context("SIGNATURE")?;
+        verify_document(self.document.as_bytes(), &self.signature).context("SIGNATURE")
+    }
+
+    // Only keep the previous receipt. A future launch must re-check the entire
+    // package against the launcher's version floor before using it.
+    pub(super) fn previous(&self, bytes: &[u8]) -> bool {
+        serde_json::from_slice::<Approval>(bytes)
+            .is_ok_and(|old| old.document != self.document && old.signed().is_ok())
+    }
+
+    pub fn verify(&self) -> Result<Package> {
+        self.signed()?;
         let pack: Package = serde_json::from_str(&self.document)?;
         pack.validate()?;
         Ok(pack)
@@ -176,7 +187,10 @@ pub fn verify(bytes: &[u8], state: &Path) -> Result<Verified> {
     ensure!(bytes.len() as u64 <= INDEX_LIMIT, "LENGTH");
     let envelope: Envelope = serde_json::from_slice(bytes)?;
     ensure!((3..=35).contains(&envelope.metadata.len()), "METADATA");
-    fs::create_dir_all(state)?;
+    // The local repository persists the trusted versions across separate checks.
+    let trusted = state.join("Trusted");
+    fs::create_dir_all(&trusted)?;
+    ensure!(fs::symlink_metadata(&trusted)?.file_type().is_dir(), "LINK");
     let dir = tempfile::Builder::new().prefix("catalog-").tempdir_in(state)?;
     for (name, data) in envelope.metadata {
         ensure!(recognized(&name), "METADATA");
@@ -185,7 +199,7 @@ pub fn verify(bytes: &[u8], state: &Path) -> Result<Verified> {
     let base = Url::from_directory_path(dir.path()).ok().context("FILE_URL")?;
     let task = RepositoryLoader::new(&ROOT, base.clone(), base)
         .transport(FilesystemTransport)
-        .datastore(state.join("Trusted"))
+        .datastore(trusted)
         .limits(tough::Limits {
             max_root_updates: 32,
             max_targets_size: INDEX_LIMIT,
@@ -277,7 +291,9 @@ mod tests {
     fn empty_and_corrupt_metadata_are_not_trusted() {
         let dir = tempfile::tempdir().unwrap();
         let data = br#"{"metadata":{"targets.json":"{}","timestamp.json":"{}","snapshot.json":"{}"}}"#;
-        assert!(verify(data, dir.path()).is_err());
+        let state = dir.path().join("Updates");
+        assert!(verify(data, &state).is_err());
+        assert!(state.join("Trusted/latest_known_time.json").is_file());
         assert!(
             Approval {
                 document: "{}".into(),

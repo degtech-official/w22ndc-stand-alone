@@ -67,6 +67,7 @@ jobs:
       - name: Check the native UI and decode every frame at both sizes
         working-directory: native
         run: |
+          cargo test --locked --release -p w22-delivery --lib
           cargo test --locked --release -p w22ndc --bin w22ndc -- --test-threads=2
           cargo test --locked --release -p w22ndc --bin w22ndc film::tests::check_studio_frames -- --ignored --nocapture
       - name: Check signature, engine hash, MCP and application
