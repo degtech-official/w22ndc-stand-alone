@@ -88,7 +88,35 @@ impl Stamp {
         }
     }
 }
-type Votes = [Option<Proof>; 4];
+type Votes = [Option<Proof>; SEATS];
+
+#[derive(Default, serde::Serialize)]
+pub struct SignedBatch {
+    pub orders: Vec<Vec<Order>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub collection: Vec<(usize, Vec<(w22_protocol::math::Id, bool)>)>,
+    pub departing: Mask,
+}
+
+/// A side owns one vote, divided equally among its remaining commanders.
+/// 27 720 is divisible by 1 through 12, so halves never depend on rounding.
+/// Two disjoint groups cannot both hold strictly more than half the weight.
+fn majority(teams: &[Mask; 4], live: Mask, present: Mask) -> bool {
+    const ONE: u32 = 27_720;
+    const {
+        assert!(SEATS == 12);
+    }
+    let mut total = 0;
+    let mut sum = 0;
+    for &team in teams {
+        let n = (team & live).count_ones();
+        if n > 0 {
+            total += ONE;
+            sum += (team & live & present).count_ones() * (ONE / n);
+        }
+    }
+    sum * 2 > total
+}
 fn put(slot: &mut Option<Proof>, value: &Proof) -> Check<bool> {
     if let Some(old) = slot {
         return if old.ballot == value.ballot {
@@ -107,13 +135,23 @@ pub struct Bundle {
     changes: Votes,
 }
 impl Bundle {
-    fn batch(&self, live: u8) -> Option<Vec<Vec<Order>>> {
-        let mut batch = vec![vec![]; 4];
-        for i in sides(live) {
-            let Claim::Input { commands } = &self.inputs[i].as_ref()?.ballot.claim else {
-                return None;
-            };
-            batch[i] = commands.clone();
+    fn batch(&self, live: Mask) -> Option<SignedBatch> {
+        let mut batch = SignedBatch {
+            orders: vec![vec![]; SEATS],
+            departing: 0,
+            collection: Vec::new(),
+        };
+        for i in seats(live) {
+            match &self.inputs[i].as_ref()?.ballot.claim {
+                Claim::Input { commands, collection } => {
+                    batch.orders[i] = commands.clone();
+                    if !collection.is_empty() {
+                        batch.collection.push((i, collection.clone()));
+                    }
+                }
+                Claim::Depart => batch.departing |= bit(i),
+                _ => return None,
+            }
         }
         Some(batch)
     }
@@ -124,13 +162,13 @@ impl Bundle {
             .chain(&self.changes)
             .flatten()
     }
-    fn missing(&self, live: u8) -> u8 {
-        let need = if self.batch(live).is_none() {
+    fn missing(&self, live: Mask) -> Mask {
+        let need = if seats(live).any(|s| self.inputs[s].is_none()) {
             &self.inputs
         } else {
             &self.seals
         };
-        sides(live)
+        seats(live)
             .filter(|&i| need[i].is_none())
             .fold(0, |mask, i| mask | bit(i))
     }
@@ -141,7 +179,9 @@ pub struct Ledger {
     pub epoch: u32,
     pub start: i64,
     pub chain: String,
-    pub live: u8,
+    pub live: Mask,
+    pub teams: [Mask; 4],
+    pub signers: Mask,
     pub me: usize,
     pending: BTreeMap<i64, Bundle>,
     history: VecDeque<(u32, i64, Bundle)>,
@@ -158,7 +198,9 @@ impl Ledger {
             epoch: 0,
             start: 0,
             chain: session,
-            live: everyone(roster.members.len()),
+            live: roster.electorate(),
+            signers: roster.electorate(),
+            teams: roster.teams(),
             me,
             pending: BTreeMap::new(),
             history: VecDeque::new(),
@@ -183,22 +225,39 @@ impl Ledger {
                 .get(&self.start)
                 .is_none_or(|b| b.inputs[self.me].is_none())
     }
-    pub fn missing(&self) -> u8 {
+    pub fn majority(&self, present: Mask) -> bool {
+        majority(&self.teams, self.live, present)
+    }
+    pub fn team(&self, seat: usize) -> Option<usize> {
+        self.teams.iter().position(|t| t & bit(seat) != 0)
+    }
+    pub fn missing(&self) -> Mask {
         self.pending
             .get(&self.start)
             .map_or(self.live, |b| b.missing(self.live))
     }
-    pub fn packet(&self, id: &Identity, batch: Vec<Order>) -> Check<Proof> {
+    pub fn packet(
+        &self,
+        id: &Identity,
+        batch: Vec<Order>,
+        collection: Vec<(w22_protocol::math::Id, bool)>,
+    ) -> Check<Proof> {
         if !self.needs_input() || !valid_batch(&batch) {
             return Err("WINDOW");
         }
-        Ok(self.vote(id, Claim::Input { commands: batch }))
+        Ok(self.vote(
+            id,
+            Claim::Input {
+                commands: batch,
+                collection,
+            },
+        ))
     }
 
     pub fn receive(&mut self, room: &Roster, p: &Proof) -> Check<bool> {
         let b = &p.ballot;
         if b.session != self.session
-            || b.side >= room.members.len()
+            || b.seat >= room.members.len()
             || b.epoch != self.epoch
             || b.start > self.start + 2 * BATCH
             || b.start < self.start - 120
@@ -208,17 +267,17 @@ impl Ledger {
         if p.verify(room, &self.session).is_err() {
             return Err("INVALID_PACKET");
         }
-        let i = b.side;
+        let i = b.seat;
         let result = match &b.claim {
             Claim::Check { .. } => put(&mut self.stamps.entry(b.start).or_default()[i], p),
             Claim::End { .. } if b.start >= self.start => put(&mut self.ends[i], p),
-            Claim::Input { .. } | Claim::Confirm { .. } | Claim::Reduce { .. } => {
+            Claim::Input { .. } | Claim::Depart | Claim::Confirm { .. } | Claim::Reduce { .. } => {
                 if b.start < self.start || self.live & bit(i) == 0 {
                     return Ok(false);
                 }
                 let group = self.pending.entry(b.start).or_default();
                 match &b.claim {
-                    Claim::Input { .. } => put(&mut group.inputs[i], p),
+                    Claim::Input { .. } | Claim::Depart => put(&mut group.inputs[i], p),
                     Claim::Confirm { .. } => put(&mut group.seals[i], p),
                     Claim::Reduce { chain, keep }
                         if b.start == self.start
@@ -226,7 +285,7 @@ impl Ledger {
                             && *keep & !self.live == 0
                             && *keep & bit(i) != 0
                             && *keep != self.live
-                            && keep.count_ones() * 2 > self.live.count_ones() =>
+                            && majority(&self.teams, self.live, *keep) =>
                     {
                         put(&mut group.changes[i], p)
                     }
@@ -240,7 +299,7 @@ impl Ledger {
         }
         result
     }
-    fn inputs(&self) -> Option<(Vec<Vec<Order>>, String)> {
+    fn inputs(&self) -> Option<(SignedBatch, String)> {
         let batch = self.pending.get(&self.start)?.batch(self.live)?;
         let chain = digest(&("order", self.epoch, &self.chain, self.start, self.live, &batch));
         Some((batch, chain))
@@ -259,13 +318,13 @@ impl Ledger {
 
     // The forwarding participant cannot fill a teammate's silence with a no-op.
     // All seats have to sign the same predecessor and the same sequence of orders.
-    pub fn commit(&mut self) -> Option<Vec<Vec<Order>>> {
+    pub fn commit(&mut self) -> Option<SignedBatch> {
         if self.conflict.is_some() || self.stopped {
             return None;
         }
         let (batch, chain) = self.inputs()?;
         let group = self.pending.get(&self.start)?;
-        for i in sides(self.live) {
+        for i in seats(self.live) {
             let Claim::Confirm { chain: expected } = &group.seals[i].as_ref()?.ballot.claim else {
                 return None;
             };
@@ -275,6 +334,7 @@ impl Ledger {
             }
         }
         self.remember();
+        self.signers = self.live;
         self.chain = chain;
         self.start += BATCH;
         self.stamps.retain(|t, _| *t >= self.start - 120);
@@ -302,23 +362,22 @@ impl Ledger {
         b.into_iter().flat_map(Bundle::iter).cloned().collect()
     }
     pub fn surviving(&mut self, w: &World) {
-        let after = w
-            .players
-            .iter()
-            .filter(|p| !p.eliminated)
-            .fold(0, |mask, p| mask | bit(p.side));
-        self.live &= after;
+        for p in &w.players {
+            if p.eliminated {
+                self.live &= !self.teams[p.side]
+            }
+        }
     }
 
     // The local clock never advances the world. The old electorate may only
     // replace itself once, at a shared confirmed prefix, by a strict majority.
-    pub fn reduce(&mut self, id: &Identity, keep: u8) -> Option<Proof> {
+    pub fn reduce(&mut self, id: &Identity, keep: Mask) -> Option<Proof> {
         if self.stopped
             || self.conflict.is_some()
             || keep & bit(self.me) == 0
             || keep == self.live
             || keep & !self.live != 0
-            || 2 * keep.count_ones() <= self.live.count_ones()
+            || !self.majority(keep)
         {
             return None;
         }
@@ -331,7 +390,7 @@ impl Ledger {
             },
         ))
     }
-    pub fn change(&mut self) -> Option<u8> {
+    pub fn change(&mut self) -> Option<Mask> {
         if self.conflict.is_some() {
             return None;
         }
@@ -341,14 +400,10 @@ impl Ledger {
             let Claim::Reduce { ref chain, keep } = proof.ballot.claim else {
                 continue;
             };
-            if chain != &self.chain
-                || keep == self.live
-                || keep & !self.live != 0
-                || 2 * keep.count_ones() <= self.live.count_ones()
-            {
+            if chain != &self.chain || keep == self.live || keep & !self.live != 0 || !self.majority(keep) {
                 continue;
             }
-            if sides(keep).all(|i| {
+            if seats(keep).all(|i| {
                 votes[i]
                     .as_ref()
                     .is_some_and(|p| p.ballot.claim == proof.ballot.claim)
@@ -363,6 +418,7 @@ impl Ledger {
         self.chain = digest(&("roster", self.epoch, &self.chain, self.start, self.live, keep));
         self.epoch += 1;
         self.live = keep;
+        self.signers = keep;
         self.stopped = false;
         self.pending.clear();
         self.stamps.clear();
@@ -396,6 +452,8 @@ mod tests {
         };
         for k in &members {
             r.members.push(Seat {
+                team: r.members.len(),
+                observer: false,
                 card: k.card.clone(),
                 address: ([127, 0, 0, 1], k.card.port).into(),
             })
@@ -405,13 +463,126 @@ mod tests {
     }
 
     #[test]
+    fn compatible_orders_share_a_window_conflicts_rotate_and_recovery_matches() {
+        use crate::command::Party;
+        use w22_protocol::orders::Op;
+        let (_, mut roster) = room(3);
+        roster.members[2].team = 0;
+        roster.capacity = 2;
+        roster.initial = start_hash(&roster.seed, 2).unwrap();
+        let mut book = Ledger::new(&roster, 0);
+        let mut w = World::new(0, 2).unwrap();
+        let mut replay = w.clone();
+        let mut party = Party::default();
+        let id = w.view(0).units[1].body.id;
+        let truck = w.view(0).units[0].body.id;
+        let other = w.view(1).units[0].body.id;
+        assert_eq!(party.switch(&w, 0, &[other], false), Err("OWNERSHIP"));
+        party.switch(&w, 0, &[truck], false).unwrap();
+        let hold = Order::new(Op::Hold).one(id);
+        let scan = Order::new(Op::Scan).one(id);
+        let mut batch = SignedBatch {
+            orders: vec![vec![hold.clone()], vec![], vec![scan, hold.clone()]],
+            departing: 0,
+            collection: vec![
+                (0, party.settings()),
+                (1, vec![(truck, true)]),
+                (2, vec![(truck, true), (other, false)]),
+            ],
+        };
+        let (commands, receipts) = party.apply(&mut w, &mut book, &roster, batch);
+        assert_eq!(receipts, ["OK"]);
+        assert_eq!(commands[0].len(), 2);
+        assert!(party.settings().is_empty());
+        assert_eq!(party.changes.len(), 1);
+        assert_eq!(party.changes.remove(&truck), Some(false));
+        assert_eq!(
+            party.view(&roster, &book, |_| None).last(id).unwrap().op,
+            Op::Scan
+        );
+        replay.advance(&commands);
+        book.start += BATCH;
+        batch = SignedBatch {
+            orders: vec![vec![hold.clone()], vec![], vec![hold]],
+            departing: 0,
+            collection: vec![(0, vec![(truck, false)]), (2, vec![(truck, true)])],
+        };
+        let (commands, receipts) = party.apply(&mut w, &mut book, &roster, batch);
+        assert_eq!(receipts, ["COMMAND_CONFLICT"]);
+        assert_eq!(party.changes.remove(&truck), Some(true));
+        assert_eq!(party.view(&roster, &book, |_| None).last(id).unwrap().seat, 2);
+        replay.advance(&commands);
+        assert_eq!(w.digest(), replay.digest());
+        let vote = Order::new(Op::Resign);
+        let mut run = |m: Vec<Order>, n: Vec<Order>| {
+            book.start += BATCH;
+            let batch = SignedBatch {
+                orders: vec![m, vec![], n],
+                departing: 0,
+                collection: Vec::new(),
+            };
+            let (commands, _) = party.apply(&mut w, &mut book, &roster, batch);
+            replay.advance(&commands);
+            assert_eq!(w.digest(), replay.digest());
+            (
+                party.view(&roster, &book, |_| None).votes(),
+                w.players[0].eliminated,
+            )
+        };
+        assert_eq!(run(vec![vote.clone()], vec![]), (1, false));
+        assert_eq!(run(vec![], vec![vote]), (0, true));
+    }
+
+    #[test]
+    fn teams_share_one_vote_each_and_spectators_cannot_sign_input() {
+        let (identities, mut r) = room(4);
+        r.members[2].team = 0;
+        r.members[3].team = 0;
+        r.members[3].observer = true;
+        r.capacity = 2;
+        r.initial = start_hash(&r.seed, 2).unwrap();
+        r.check(&identities[3].card).unwrap();
+        let mut book = Ledger::new(&r, 0);
+        assert_eq!(book.live, 0b111);
+        assert!(!book.majority(0b101));
+        assert!(!book.majority(0b010));
+        assert!(book.majority(0b110));
+        assert!(!Ledger::new(&r, 3).needs_input());
+        let observer = identities[3].vote(
+            &book.session,
+            3,
+            0,
+            0,
+            Claim::Input {
+                commands: vec![],
+                collection: vec![],
+            },
+        );
+        assert_eq!(book.receive(&r, &observer), Err("INVALID_PACKET"));
+        assert_eq!(book.missing(), 0b111);
+        assert!(book.conflict.is_none());
+        for selected in 1..=0b111 {
+            assert!(!book.majority(selected) || !book.majority(book.live & !selected));
+        }
+    }
+
+    #[test]
     fn no_forgery_duplicate_or_replay_changes_the_next_window() {
         let (members, r) = room(2);
         let mut a = Ledger::new(&r, 0);
-        let one = a.packet(&members[0], vec![]).unwrap();
-        let other = members[1].vote(&a.session, 1, 0, 0, Claim::Input { commands: vec![] });
+        let one = a.packet(&members[0], vec![], vec![]).unwrap();
+        let other = members[1].vote(
+            &a.session,
+            1,
+            0,
+            0,
+            Claim::Input {
+                commands: vec![],
+                collection: vec![],
+            },
+        );
         let mut fake = one.clone();
-        fake.ballot.side = 1;
+        fake.ballot.seat = 1;
         assert!(a.receive(&r, &fake).is_err());
         assert_eq!(a.receive(&r, &other), Ok(true));
         assert_eq!(a.receive(&r, &one), Ok(true));
@@ -431,10 +602,20 @@ mod tests {
     fn conflicting_signed_orders_freeze_but_invalid_signatures_cannot_accuse() {
         let (members, r) = room(3);
         let mut a = Ledger::new(&r, 0);
-        let first = members[2].vote(&a.session, 2, 0, 0, Claim::Input { commands: vec![] });
+        let first = members[2].vote(
+            &a.session,
+            2,
+            0,
+            0,
+            Claim::Input {
+                commands: vec![],
+                collection: vec![],
+            },
+        );
         a.receive(&r, &first).unwrap();
         let illegal = Claim::Input {
             commands: vec![Order::new(w22_protocol::orders::Op::Resign)],
+            collection: vec![],
         };
         let fake = members[1].vote(&a.session, 2, 0, 0, illegal.clone());
         assert!(a.receive(&r, &fake).is_err());

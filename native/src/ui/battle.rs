@@ -3,6 +3,7 @@ mod ammunition;
 mod arrival;
 mod commands;
 mod equipment;
+use w22_orders::harvest;
 mod hud;
 mod input;
 mod labels;
@@ -42,6 +43,7 @@ enum Action {
     Open(Page),
     WorkshopProject,
     Tip(&'static str),
+    Harvest(Vec<Id>, bool),
     Request(Request),
 }
 use crate::scene::{
@@ -88,6 +90,9 @@ fn ready_for_orders(u: &Unit) -> bool {
 
 pub(super) struct Battle {
     pending: outbox::Outbox,
+    pub(super) harvest: harvest::Harvest,
+    #[cfg(all(test, debug_assertions))]
+    pub(super) spawn: Vec<Body>,
     march: march::March,
     watch: stock_watch::Watch,
     arrival: Vec<(Id, Pos)>,
@@ -96,6 +101,8 @@ pub(super) struct Battle {
     pub cam: Camera,
     pub selection: Vec<Id>,
     selected_rows: Vec<usize>,
+    presets: std::collections::BTreeMap<Id, Vec<Part>>,
+    last_clicked: Option<Id>,
     pub focus: Option<Focus>,
     pub last_group: Option<(usize, Instant)>,
     pub groups: [Vec<Id>; 10],
@@ -161,12 +168,56 @@ impl Battle {
                 ids.clear();
             }
         }
+        // Record the build before any field replacements. Neither serial numbers,
+        // wear, ammunition nor cargo identify a preset.
+        self.presets.retain(|&id, _| lookup(id).is_some());
         for u in &v.units {
+            self.presets.entry(u.body.id).or_insert_with(|| {
+                let mut kinds: Vec<_> = u.parts.iter().map(|p| p.kind).collect();
+                kinds.sort_unstable();
+                kinds
+            });
             let n = role(u);
             if n > 0 && !self.fixed[n] {
                 self.groups[n].push(u.body.id);
             }
         }
+    }
+    pub(super) fn sync_harvest(&mut self, settings: &[(Id, bool)]) {
+        for &(id, on) in settings {
+            self.harvest.toggle(&[id], on);
+        }
+    }
+    pub(super) fn defer_harvest(&mut self, order: &Order, tick: i64) {
+        if outbox::route(order.op) || matches!(order.op, Op::Stop | Op::Cancel | Op::Repeat | Op::Filter) {
+            self.harvest.manual(order, tick);
+        }
+    }
+    pub(super) fn gather(&mut self, v: &View, allowed: impl Fn(Id) -> bool) -> Vec<Order> {
+        let reserved = self
+            .pending
+            .entries
+            .iter()
+            .flat_map(|o| o.units.iter().copied())
+            .collect();
+        self.harvest.step(v, &reserved, allowed)
+    }
+    fn toggle_harvest(&mut self, v: &View, out: &mut Vec<Action>) {
+        if v.eliminated {
+            return;
+        }
+        let ids = self.eligible(v, Op::Collect);
+        if ids.is_empty() {
+            return;
+        }
+        let enable = !self
+            .units(v)
+            .filter(|u| usable(u, Op::Collect))
+            .all(|u| self.harvest.enabled(u));
+        self.mode = None;
+        self.custom = None;
+        self.special = Mode::Normal;
+        out.push(Action::Harvest(ids, enable));
     }
     pub(super) fn release(&mut self, v: &View, previous: Option<&View>) -> Vec<Order> {
         self.listen_for_attacks(v, previous);
@@ -185,6 +236,9 @@ impl Battle {
         let id = view.units.first().map(|u| u.body.id);
         let mut result = Self {
             pending: outbox::Outbox::default(),
+            harvest: Default::default(),
+            #[cfg(all(test, debug_assertions))]
+            spawn: view.units.iter().map(|u| u.body).collect(),
             march: march::March::default(),
             watch: Default::default(),
             arrival: vec![],
@@ -193,6 +247,8 @@ impl Battle {
             cam,
             selection: id.into_iter().collect(),
             selected_rows: Vec::new(),
+            presets: Default::default(),
+            last_clicked: None,
             focus: id.map(Focus::Unit),
             groups: Default::default(),
             fixed: std::array::from_fn(|n| !(1..=3).contains(&n)),
@@ -326,9 +382,33 @@ impl Frames {
 }
 
 impl Client {
+    // All clients display the winning setting from the signed input window.
+    // Avoid starting a local trip from a switch a teammate may override.
+    pub(super) fn set_harvest(&mut self, ids: Vec<Id>, enabled: bool) -> w22_protocol::fitting::Check<bool> {
+        if self.read_only() {
+            return Err("OBSERVER");
+        }
+        let v = self.view.as_ref().ok_or("NO_MATCH")?;
+        if v.eliminated || v.finished.is_some() {
+            return Err("READ_ONLY");
+        }
+        if v.crew.is_some() {
+            return self
+                .request(Request::Collection { ids, enabled })
+                .then_some(true)
+                .ok_or("CONNECTION");
+        }
+        self.battle
+            .as_mut()
+            .ok_or("NO_MATCH")?
+            .harvest
+            .toggle(&ids, enabled);
+        Ok(false)
+    }
+
     pub(super) fn battlefield(&mut self, ui: &mut Ui, pen: &Pen<'_>) {
         let Some(v) = self.view.as_deref() else { return };
-        let replay = self.is_replay();
+        let replay = self.read_only();
         let frames = Frames::new(pen);
         let fps = self.fps();
         let state = self.battle.get_or_insert_with(|| Battle::new(v));
@@ -391,7 +471,7 @@ impl Client {
             Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             egui::Color32::WHITE,
         );
-        state.overlay(ui, v, pen, &sample, frames, replay);
+        state.overlay(ui, v, pen, &sample, frames, replay, &scene.waiting_units);
         if !replay {
             state.personal_overlay(ui, v, pen, frames, &self.ai.state)
         }
@@ -518,6 +598,32 @@ impl Client {
                 }
                 Action::Open(page) => self.push(page),
                 Action::Tip(t) => self.report(t, false),
+                Action::Harvest(ids, enabled) => {
+                    let claim = self.ai.state.role == w22_companion::session::Role::Pilot;
+                    if claim {
+                        self.ai.state.manual.extend(&ids);
+                    }
+                    match self.set_harvest(ids, enabled) {
+                        Ok(true) => self.report(
+                            if enabled {
+                                "Включаем автосбор"
+                            } else {
+                                "Выключаем автосбор"
+                            },
+                            false,
+                        ),
+                        Ok(false) => self.report(
+                            if enabled {
+                                "Автосбор включён"
+                            } else {
+                                "Автосбор выключен"
+                            },
+                            false,
+                        ),
+                        Err("CONNECTION") => (),
+                        Err(_) => self.report("Автосбор недоступен", true),
+                    }
+                }
                 Action::Request(r) => {
                     self.request(r);
                 }
@@ -526,6 +632,8 @@ impl Client {
     }
 }
 
+#[cfg(all(test, debug_assertions))]
+pub(in crate::ui) use input::check_selection;
 #[cfg(all(test, debug_assertions))]
 pub(in crate::ui) use links::check as check_links;
 

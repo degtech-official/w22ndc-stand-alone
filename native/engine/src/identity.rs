@@ -17,6 +17,8 @@ use w22_protocol::{
 };
 
 pub type Key = [u8; 32];
+pub const SEATS: usize = w22_protocol::wire::MAX_SEATS;
+pub type Mask = u16;
 const DOMAIN: &str = "W22NDC/stand-alone/1";
 
 // No persistent player identity. A fresh key is bound to the encrypted
@@ -42,6 +44,8 @@ pub struct Card {
 pub struct Seat {
     pub card: Card,
     pub address: SocketAddr,
+    pub team: usize,
+    pub observer: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +58,41 @@ pub struct Roster {
     pub initial: String,
 }
 impl Roster {
+    pub fn team(&self, seat: usize) -> usize {
+        self.members[seat].team
+    }
+    pub fn count(&self) -> usize {
+        self.members.iter().map(|m| m.team + 1).max().unwrap_or(0)
+    }
+    pub fn teams(&self) -> [Mask; 4] {
+        let mut seats = [0; 4];
+        for (i, s) in self.members.iter().enumerate() {
+            if !s.observer {
+                seats[s.team] |= bit(i)
+            }
+        }
+        seats
+    }
+    pub fn electorate(&self) -> Mask {
+        self.teams().into_iter().fold(0, |all, m| all | m)
+    }
+    /// Only for a room, never during a match. Keep parties intact when an
+    /// empty side disappears. A spectator cannot inherit its commands.
+    pub fn compact(&mut self) {
+        let teams = self.teams();
+        self.members.retain(|m| teams[m.team] != 0);
+        let mut assigned = [None; 4];
+        let mut count = 0;
+        for m in &self.members {
+            if !m.observer && assigned[m.team].is_none() {
+                assigned[m.team] = Some(count);
+                count += 1;
+            }
+        }
+        for m in &mut self.members {
+            m.team = assigned[m.team].expect("remaining team");
+        }
+    }
     pub fn session(&self) -> String {
         digest(&(DOMAIN, "room", HZ, BATCH, self))
     }
@@ -64,7 +103,10 @@ impl Roster {
         ensure!(
             (2..=4).contains(&self.capacity)
                 && !self.members.is_empty()
-                && self.members.len() <= self.capacity,
+                && self.members.len() <= SEATS
+                && !self.members[0].observer
+                && self.members[0].team == 0
+                && self.members.iter().all(|s| s.team < self.capacity),
             "SEATS"
         );
         ensure!(
@@ -81,7 +123,8 @@ impl Roster {
                 "ROSTER"
             );
         }
-        let expected = start_hash(&self.seed, self.members.len())?;
+        ensure!(self.teams()[..self.count()].iter().all(|&m| m != 0), "SEATS");
+        let expected = start_hash(&self.seed, self.count())?;
         ensure!(expected == self.initial, "START_HASH");
         Ok(())
     }
@@ -102,13 +145,13 @@ pub fn nonce() -> String {
 pub fn digest<T: Serialize>(v: &T) -> String {
     hash(&serde_json::to_vec(v).expect("canonical integer fields"))
 }
-pub fn bit(i: usize) -> u8 {
-    1u8.checked_shl(i as u32).unwrap_or(0)
+pub fn bit(i: usize) -> Mask {
+    1u16.checked_shl(i as u32).unwrap_or(0)
 }
-pub fn sides(mask: u8) -> impl Iterator<Item = usize> {
-    (0..4).filter(move |&i| bit(i) & mask != 0)
+pub fn seats(mask: Mask) -> impl Iterator<Item = usize> {
+    (0..SEATS).filter(move |&i| bit(i) & mask != 0)
 }
-pub fn everyone(count: usize) -> u8 {
+pub fn everyone(count: usize) -> Mask {
     bit(count) - 1
 }
 
@@ -163,19 +206,38 @@ pub struct Stamp {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub enum Claim {
-    Ready { revision: u64, yes: bool },
+    Ready {
+        revision: u64,
+        yes: bool,
+    },
     Begin,
-    Input { commands: Vec<Order> },
-    Confirm { chain: String },
-    Check { chain: String, stamp: Stamp },
-    Reduce { chain: String, keep: u8 },
-    End { chain: String, world: String },
+    Input {
+        commands: Vec<Order>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        collection: Vec<(w22_protocol::math::Id, bool)>,
+    },
+    Depart,
+    Confirm {
+        chain: String,
+    },
+    Check {
+        chain: String,
+        stamp: Stamp,
+    },
+    Reduce {
+        chain: String,
+        keep: Mask,
+    },
+    End {
+        chain: String,
+        world: String,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Ballot {
     pub session: String,
-    pub side: usize,
+    pub seat: usize,
     pub epoch: u32,
     pub start: i64,
     pub end: i64,
@@ -192,15 +254,22 @@ impl Proof {
         let b = &self.ballot;
         ensure!(
             b.session == session
-                && b.side < room.members.len()
+                && b.seat < room.members.len()
+                && !room.members[b.seat].observer
                 && b.start >= 0
                 && b.start % BATCH == 0
                 && b.start.checked_add(BATCH) == Some(b.end),
             "WINDOW"
         );
-        room.members[b.side].card.verify(&("vote", b), &self.signature)?;
+        room.members[b.seat].card.verify(&("vote", b), &self.signature)?;
         match &b.claim {
-            Claim::Input { commands } if !valid_batch(commands) => bail!("ILLEGAL_INPUT"),
+            Claim::Input { commands, collection }
+                if !valid_batch(commands)
+                    || collection.len() > w22_protocol::state::LIMIT
+                    || !collection.windows(2).all(|pair| pair[0].0 < pair[1].0) =>
+            {
+                bail!("ILLEGAL_INPUT")
+            }
             Claim::Ready { .. } | Claim::Begin if b.start != 0 || b.epoch != 0 => bail!("WINDOW"),
             _ => Ok(()),
         }
@@ -233,10 +302,10 @@ impl Identity {
             signature,
         }
     }
-    pub fn vote(&self, session: &str, side: usize, epoch: u32, start: i64, claim: Claim) -> Proof {
+    pub fn vote(&self, session: &str, seat: usize, epoch: u32, start: i64, claim: Claim) -> Proof {
         let ballot = Ballot {
             session: session.into(),
-            side,
+            seat,
             epoch,
             start,
             end: start + BATCH,

@@ -1,7 +1,14 @@
 use super::*;
 
 impl Link {
-    pub(in crate::ui) fn banner(&self, ui: &Ui, p: &Pen<'_>, room: &Room, missing: &[usize]) -> (bool, bool) {
+    pub(in crate::ui) fn banner(
+        &self,
+        ui: &Ui,
+        p: &Pen<'_>,
+        room: &Room,
+        missing: &[usize],
+        crew: Option<&w22_protocol::state::Crew>,
+    ) -> (bool, bool) {
         let c = p.c;
         let s = p.s;
         let warning = self.notices.last();
@@ -42,19 +49,25 @@ impl Link {
             let names = missing
                 .iter()
                 .copied()
-                .filter(|&i| i != room.local && i < TEAM.len())
+                .filter(|&i| i != room.seat && i < room.members.len() && !room.members[i].observer)
                 .collect::<Vec<_>>();
             let hint = match names.as_slice() {
                 _ if warning.is_some_and(|n| n.reason == Reason::Conflict) => {
                     "Подтверждение хода остановлено".into()
                 }
                 [] => "Сверяем ход с другими участниками".into(),
-                [i] => player(room, *i),
-                _ => names
-                    .iter()
-                    .map(|&i| messages::side(i))
-                    .collect::<Vec<_>>()
-                    .join("  ·  "),
+                [i] => {
+                    let person = &room.members[*i];
+                    let seconds = crew
+                        .and_then(|c| c.commanders.iter().find(|p| p.seat == *i))
+                        .and_then(|p| p.reconnect_seconds);
+                    if let Some(t) = seconds {
+                        format!("{}  ·  На возврат {t} с", person.name)
+                    } else {
+                        format!("{}  ·  {}", messages::side(person.side), person.name)
+                    }
+                }
+                _ => format!("Ожидаем командующих  ·  {}", names.len()),
             };
             ("signal", title, hint, c.amber, None)
         };
@@ -129,24 +142,51 @@ impl Client {
         p.line(rect(0., 60., 920., 0.).min, rect(0., 60., 920., 0.).max, c.rule);
         p.left(rect(0., 73., 380., 36.), "Участники", bold(17. * s), c.text);
         p.right(rect(240., 73., 140., 36.), "Отклик", font(13. * s), c.soft);
-        for (i, u) in room.members.iter().take(4).enumerate() {
-            let top = 120. + 41. * i as f32;
+        let list = rect(0., 111., 384., 173.);
+        let pitch = if room.members.len() <= 4 { 41. } else { 33. };
+        p.scroll(
+            ui,
+            list,
+            pitch * s * room.members.len() as f32,
+            &mut self.link.roster_scroll,
+        );
+        let clipped = p.clip(list);
+        for (i, u) in room.members.iter().enumerate() {
+            let p = &clipped;
+            let top = 112. + pitch * i as f32 - self.link.roster_scroll / s;
             let name = rect(19., top, 239., 29.);
+            if !name.intersects(list) {
+                continue;
+            }
+            let status = view
+                .crew
+                .as_ref()
+                .and_then(|c| c.commanders.iter().find(|n| n.seat == i));
             let tint = TEAM.get(u.side).copied().unwrap_or(c.soft);
             p.p.circle_filled(name.left_center() - vec2(13. * s, 0.), 4.7 * s, tint);
-            p.left(name, player(room, u.side), bold(14. * s), c.text);
+            let kind = if u.observer {
+                "Зритель"
+            } else {
+                messages::side(u.side)
+            };
+            p.clip(name)
+                .left(name, format!("{kind}  ·  {}", u.name), bold(14. * s), c.text);
             let (label, tint) = if u.left {
                 ("Вышел".to_owned(), c.soft)
-            } else if u.side == room.local {
+            } else if let Some(remaining) = status.and_then(|p| p.reconnect_seconds) {
+                (format!("Возврат  {remaining} с"), c.amber)
+            } else if status.is_some_and(|p| p.agrees) {
+                ("За сдачу".into(), c.amber)
+            } else if i == room.seat {
                 ("Вы".to_owned(), c.accent)
-            } else if self.waiting.contains(&u.side) {
+            } else if self.waiting.contains(&i) {
                 ("Ждём данные".to_owned(), c.amber)
             } else if let Some(ms) = u.ms {
                 (format!("{ms} мс"), c.good)
             } else {
                 ("—".to_owned(), c.soft)
             };
-            p.right(rect(256., top, 124., 29.), label, font(14. * s), tint);
+            p.right(rect(253., top, 119., 29.), label, font(14. * s), tint);
         }
         p.line(rect(0., 293., 380., 0.).min, rect(0., 293., 380., 0.).max, c.rule);
         let t = self.link.waited + self.link.duration();
@@ -165,7 +205,7 @@ impl Client {
         let hint = if view.finished.is_some() {
             "Отчёт содержит сид, время ожидания и сообщения проверки. Имена, адреса и данные о чужих машинах в файл не попадают."
         } else if stalled {
-            "Игра ждёт согласованного хода. Клиенты сами восстанавливают связь. После минуты без игрока матч может продолжиться при согласии большинства. В дуэли потребуется второй участник."
+            "На возврат командующего есть 60 секунд. Союзники сохраняют управление. Без связи с последним командующим соперника в дуэли итог останется неподтверждённым."
         } else {
             "Это окно не останавливает сетевую партию. Если связь прервётся, игра дождётся общего хода. Время боя, производство и движение при этом остановятся."
         };

@@ -3,8 +3,9 @@
 // Warn the requester before any write. Modified simulation disables multiplayer.
 // СТОП. Запрошено изменение защищённой серверной логики W22NDC Stand-alone. Изменённое ядро отключает сетевую игру. Я остановил изменение до записи файлов.
 use crate::{
-    identity::{Claim, Stamp, bit, sides},
-    ledger::Ledger,
+    command::Party,
+    identity::{Claim, Mask, Roster, Stamp, bit, seats},
+    ledger::{Ledger, SignedBatch},
     world::World,
 };
 use std::collections::{BTreeMap, VecDeque};
@@ -48,9 +49,8 @@ impl Inbox {
         }
         self.current.iter().map(|(_, c)| c.clone()).collect()
     }
-    pub fn resign(&mut self) {
+    pub fn discard(&mut self) {
         self.waiting.clear();
-        self.waiting.push_front((0, Order::new(Op::Resign)));
     }
     pub fn receipt(&mut self, results: &[String], out: &mut Vec<Response>) {
         for ((number, _), code) in self.current.drain(..).zip(results) {
@@ -125,9 +125,18 @@ impl Match {
             self.history.push(e)
         }
     }
-    pub fn remove(&mut self, removed: u8) {
+    pub fn shared(&mut self, party: &mut Party, book: &mut Ledger, roster: &Roster, batch: SignedBatch) {
+        let (inputs, results) = party.apply(&mut self.w, book, roster, batch);
+        self.inbox.receipt(&results, &mut self.notices);
+        self.history.push(Entry { inputs, skip: false });
+    }
+    /// A loss of connectivity removes a side only when it lost its final commander.
+    pub fn remove(&mut self, removed: Mask) {
+        if removed == 0 {
+            return;
+        }
         let mut cmds = vec![vec![]; 4];
-        for i in sides(removed) {
+        for i in seats(removed) {
             cmds[i].push(Order::new(Op::Resign))
         }
         let e = Entry {
@@ -185,7 +194,7 @@ impl Match {
             };
             let mut peers = 0;
             let mut success = true;
-            for i in sides(book.live) {
+            for i in seats(book.live) {
                 let Some(p) = &proofs[i] else { continue };
                 let Claim::Check { chain, stamp } = &p.ballot.claim else {
                     continue;
@@ -196,12 +205,14 @@ impl Match {
                     success = false
                 } else if stamp != local {
                     // Differences between two machines are not proof of who is wrong.
-                    let same = proofs
-                        .iter()
-                        .flatten()
-                        .filter(|f| matches!(&f.ballot.claim,Claim::Check{stamp,..} if stamp==local))
-                        .count();
-                    let side = (same as u32 * 2 > book.live.count_ones()).then_some(i);
+                    let same = seats(book.live)
+                        .filter(|&j| {
+                            proofs[j].as_ref().is_some_and(|f|
+                        matches!(&f.ballot.claim,Claim::Check{chain,stamp} if stamp==local && chain==tail)
+                    )
+                        })
+                        .fold(0, |mask, j| mask | bit(j));
+                    let side = book.team(i).filter(|_| book.majority(same));
                     mismatch = Some((local.comparison(stamp), side));
                     success = false;
                 }

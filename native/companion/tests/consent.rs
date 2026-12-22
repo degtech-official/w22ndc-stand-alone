@@ -27,6 +27,7 @@ fn ctx<'a>(v: &'a View, map: &'a Map) -> Context<'a> {
         keys: &[],
         selected: &[],
         groups: None,
+        harvest: None,
     }
 }
 fn data(s: &mut Session, c: &Context<'_>, name: &str, args: Value) -> Value {
@@ -37,6 +38,162 @@ fn data(s: &mut Session, c: &Context<'_>, name: &str, args: Value) -> Value {
 }
 fn denied(s: &mut Session, c: &Context<'_>, name: &str, args: Value) -> &'static str {
     s.call(&call(name, args), c).err().unwrap()
+}
+#[test]
+fn crew_observation_never_grants_a_spectator_control() {
+    use w22_protocol::state::{Commander, Crew, Directive};
+    let w = World::new(482731, 2).unwrap();
+    let mut v = w.view(0);
+    let id = v.units[1].body.id;
+    v.crew = Some(Crew {
+        observer: true,
+        seat: 2,
+        commanders: vec![
+            Commander {
+                seat: 0,
+                name: "Север".into(),
+                agrees: true,
+                reconnect_seconds: None,
+            },
+            Commander {
+                seat: 1,
+                name: "Альтаир".into(),
+                agrees: false,
+                reconnect_seconds: Some(42),
+            },
+        ],
+        orders: vec![Directive {
+            seat: 0,
+            name: "Север".into(),
+            unit: id,
+            op: Op::Scan,
+            tick: 0,
+        }],
+        vote_seconds: 28,
+    });
+    let c = ctx(&v, &w.field.map);
+    let mut s = Session::default();
+    s.role = Role::Pilot;
+    let summary = data(&mut s, &c, "observe_side", json!({}));
+    let observation = &summary["side"]["crew"];
+    assert_eq!(observation["observer"], true);
+    assert_eq!(observation["commanders"][1]["reconnectSeconds"], 42);
+    assert_eq!(observation["orders"][0]["unit"], id);
+    assert_eq!(observation["orders"][0]["name"], "Север");
+    assert_eq!(observation["voteSeconds"], 28);
+    assert_eq!(observation, &data(&mut s, &c, "order_status", json!({}))["crew"]);
+    assert!(!summary.to_string().contains("invitation"));
+    assert_eq!(
+        denied(
+            &mut s,
+            &c,
+            "set_auto_collect",
+            json!({"units":[v.units[0].body.id],"enabled":false,"tick":v.tick})
+        ),
+        "OBSERVER"
+    );
+    let scan = Order::new(Op::Scan).one(id);
+    assert_eq!(
+        denied(&mut s, &c, "send_orders", json!({"orders":[scan],"tick":0})),
+        "OBSERVER"
+    );
+    assert_eq!(
+        denied(
+            &mut s,
+            &c,
+            "suggest",
+            json!({"message":"Разведка","orders":[scan],"points":[]})
+        ),
+        "OBSERVER"
+    );
+}
+
+#[test]
+fn shared_collection_is_visible_and_only_full_control_can_switch_owned_collectors() {
+    use w22_orders::harvest::Harvest;
+    let w = World::new(482731, 2).unwrap();
+    let v = w.view(0);
+    let id = v.units[0].body.id;
+    let other = v.units[1].body.id;
+    let map = &w.field.map;
+    let mut h = Harvest::default();
+    let mut s = Session::default();
+    let c = Context {
+        harvest: Some(&h),
+        ..ctx(&v, map)
+    };
+    let tool = "set_auto_collect";
+    let args = json!({"units":[id],"enabled":false,"tick":v.tick});
+    assert_eq!(denied(&mut s, &c, tool, args.clone()), "ROLE");
+    s.role = Role::Advisor;
+    let screen = data(&mut s, &c, "observe_side", json!({}));
+    assert_eq!(screen["side"]["units"][0]["autoCollect"], true);
+    assert!(screen["side"]["units"][1]["autoCollect"].is_null());
+    assert_eq!(denied(&mut s, &c, tool, args.clone()), "ROLE");
+    s.role = Role::Pilot;
+    assert_eq!(
+        denied(
+            &mut s,
+            &Context {
+                paused: true,
+                ..ctx(&v, map)
+            },
+            tool,
+            args.clone()
+        ),
+        "READ_ONLY"
+    );
+    assert_eq!(
+        denied(
+            &mut s,
+            &c,
+            tool,
+            json!({"units":[id],"enabled":true,"tick":v.tick+1})
+        ),
+        "STALE"
+    );
+    for invalid in [
+        json!({"units":[],"enabled":true,"tick":0}),
+        json!({"units":[id],"enabled":"on","tick":0}),
+        json!({"units":[id],"enabled":false,"tick":0,"side":0}),
+    ] {
+        assert_eq!(denied(&mut s, &c, tool, invalid), "SCHEMA");
+    }
+    for (bad, reason) in [
+        (id, "INTENT"),
+        (other, "INTENT"),
+        (w.view(1).units[0].body.id, "OWNERSHIP"),
+    ] {
+        assert_eq!(
+            denied(
+                &mut s,
+                &c,
+                tool,
+                json!({"units":[id,bad],"enabled":false,"tick":v.tick})
+            ),
+            reason
+        );
+    }
+    s.manual.insert(id);
+    assert_eq!(denied(&mut s, &c, tool, args.clone()), "MANUAL");
+    s.manual.clear();
+    let Effect::Collection(ids, on) = s.call(&call(tool, args.clone()), &c).unwrap() else {
+        panic!()
+    };
+    assert_eq!(ids, vec![id]);
+    assert!(!on);
+    assert_eq!(denied(&mut s, &c, tool, args), "RATE");
+    h.toggle(&ids, on);
+    let c = Context {
+        harvest: Some(&h),
+        ..ctx(&v, map)
+    };
+    let summary = data(&mut s, &c, "observe_side", json!({}));
+    assert_eq!(summary["side"]["units"][0]["autoCollect"], false);
+    let page = data(&mut s, &c, "observe_units", json!({"limit":1}));
+    assert_eq!(page["result"]["rows"][0]["autoCollect"], false);
+    let scout = data(&mut s, &c, "observe_units", json!({"offset":1,"limit":1}));
+    assert!(scout["result"]["rows"][0]["autoCollect"].is_null());
 }
 #[test]
 fn permissions_manual_override_receipts_and_no_quitting() {

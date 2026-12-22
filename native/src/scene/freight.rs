@@ -13,13 +13,45 @@ use std::f32::consts::FRAC_PI_2;
 use w22_protocol::catalog::{Item, Part};
 
 #[derive(Clone, Copy)]
-struct Pack {
-    kind: Option<Part>,
-    turn: bool,
-    size: Vec3,
+pub(super) struct Pack {
+    pub kind: Option<Part>,
+    pub turn: bool,
+    pub size: Vec3,
 }
 
+impl Pack {
+    pub fn seat(self, hold: Hold, lane: usize) -> Vec3 {
+        let d = hold.style.size();
+        let mut at = hold.start(if lane % hold.style.lanes() == 0 { -1. } else { 1. });
+        at.x = if hold.feed() {
+            (hold.front.x - self.size.x * 0.5).min(at.x)
+        } else {
+            hold.front.x - (d.length - 0.53 * d.gauge) * 0.5
+        };
+        at
+    }
+    pub fn angle(self) -> f32 {
+        if self.turn { FRAC_PI_2 } else { 0. }
+    }
+    pub fn draw(self, g: &mut Gpu, frame: Mat4, color: Vec3, detailed: bool, ppm: f32) {
+        if let Some(kind) = self.kind {
+            let lod = u8::from(detailed && ppm * self.size.max_element() > 39.);
+            g.draw(&Key::model(kind.key(), lod), frame, Vec3::ONE, 0., 1.);
+        } else {
+            g.draw(
+                &Key::Case(detailed),
+                frame * Mat4::from_scale(self.size),
+                color,
+                0.,
+                1.,
+            );
+        }
+    }
+}
 impl Hold {
+    pub(super) fn package(self, book: &Catalog, kind: Part) -> Pack {
+        self.pack(Some((kind, Vec3::from(book.envelopes[kind.key()]))))
+    }
     fn pack(self, item: Option<(Part, Vec3)>) -> Pack {
         let d = self.style.size();
         let width = d.width / self.style.lanes() as f32 - 3.1 * d.gauge;
@@ -117,8 +149,6 @@ impl Freight<'_> {
     fn lane(&self, g: &mut Gpu, lane: usize) {
         let Self { hold, world, ppm, .. } = *self;
         let d = hold.style.size();
-        let side = if lane == 0 { -1. } else { 1. };
-        let line = hold.start(side);
         let gap = 2.49 * d.gauge;
         let mut previous: Option<(f32, f32, f32)> = None;
         let layers = self
@@ -130,17 +160,13 @@ impl Freight<'_> {
             .map(|(_, e)| Some((e.id, e.kind)));
         let raw = (lane == 0 && (self.raw[0] > 0 || self.raw[1] > 0)).then_some(None);
         for item in layers.chain(raw) {
-            let contents = item.map(|(_, k)| (k, Vec3::from(self.book.envelopes[k.key()])));
-            let pack = hold.pack(contents);
+            let pack = item.map_or_else(|| hold.pack(None), |(_, kind)| hold.package(self.book, kind));
+            let line = pack.seat(hold, lane);
             let half = pack.size.x * 0.5;
             // Roll the preceding row back while the wrist swings in.
             // At the hand-off tick its position coincides with the entry
             // socket and the previously seated item has already cleared it.
-            let entry = if hold.feed() {
-                (hold.front.x - half).min(line.x)
-            } else {
-                hold.front.x - (d.length - 0.53 * d.gauge) * 0.5
-            };
+            let entry = line.x;
             let center = if let Some((x, h, shift)) = previous {
                 entry + (x - h - gap - half - entry) * shift
             } else {
@@ -149,13 +175,7 @@ impl Freight<'_> {
             if center - half < hold.front.x - d.length + 1.01 * d.gauge {
                 break;
             }
-            let held = item.and_then(|(id, kind)| {
-                self.grips.iter().flatten().find(|hand| {
-                    hand.item == id
-                        && hold.feed()
-                        && salvage::fits(Vec3::from(self.book.envelopes[kind.key()]), kind)
-                })
-            });
+            let held = item.and_then(|(id, _)| self.grips.iter().flatten().find(|hand| hand.item == id));
             let advance = held.map_or(1., |hand| {
                 let p = ((hand.elapsed - 8.) / 25.).clamp(0., 1.);
                 p * p * (3. - 2. * p)
@@ -190,32 +210,18 @@ impl Freight<'_> {
                     g.draw(&Key::Cube, pad, Vec3::new(0.76, 0.316, 0.044), 6., 1.);
                 }
             }
-            if let Some(kind) = pack.kind {
-                let lod = if self.detailed && ppm * pack.size.max_element() > 39. {
-                    1
-                } else {
-                    0
-                };
-                let rotate = if pack.turn {
-                    Mat4::from_rotation_y(FRAC_PI_2)
-                } else {
-                    Mat4::IDENTITY
-                };
-                g.draw(&Key::model(kind.key(), lod), m * rotate, Vec3::ONE, 0., 1.);
+            let color = if item.is_none() && self.raw[0] > 0 {
+                Vec3::new(0.84, 0.294, 0.046)
             } else {
-                let color = if item.is_none() && self.raw[0] > 0 {
-                    Vec3::new(0.84, 0.294, 0.046)
-                } else {
-                    paint(self.color)
-                };
-                g.draw(
-                    &Key::Case(self.detailed),
-                    m * Mat4::from_scale(pack.size),
-                    color,
-                    0.,
-                    1.,
-                );
-            }
+                paint(self.color)
+            };
+            pack.draw(
+                g,
+                m * Mat4::from_rotation_y(pack.angle()),
+                color,
+                self.detailed,
+                ppm,
+            );
         }
     }
 }

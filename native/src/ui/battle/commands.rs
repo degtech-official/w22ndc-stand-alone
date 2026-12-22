@@ -167,13 +167,6 @@ impl Battle {
     pub(super) fn any(&self, v: &View, op: Op) -> bool {
         self.units(v).any(|u| usable(u, op))
     }
-    pub(super) fn automatic(&self, v: &View) -> Op {
-        if self.any(v, Op::Repeat) {
-            Op::Repeat
-        } else {
-            Op::Pursue
-        }
-    }
     pub(super) fn quick_stock<'a>(&self, v: &'a View, id: Id) -> Option<&'a w22_protocol::catalog::Item> {
         if self.selection.len() != 1 || self.mode.is_some() || self.custom.is_some() {
             return None;

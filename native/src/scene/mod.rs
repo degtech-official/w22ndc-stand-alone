@@ -21,6 +21,7 @@ mod regression;
 // teardown separate in headless tests, even with multiple test threads.
 #[cfg(test)]
 pub(crate) static GRAPHICS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+mod levels;
 mod salvage;
 mod terrain;
 mod textures;
@@ -56,6 +57,7 @@ pub type Warmup = std::thread::JoinHandle<Renderer>;
 pub struct Renderer {
     gpu: gpu::Gpu,
     rigs: Rigs,
+    pub(crate) waiting_units: std::collections::BTreeSet<w22_protocol::math::Id>,
     halls: [workshop::Hall; 4],
     payloads: effects::Payloads,
     salvage: salvage::Salvage,
@@ -111,6 +113,7 @@ impl Renderer {
         Self {
             gpu,
             rigs,
+            waiting_units: Default::default(),
             halls: Default::default(),
             payloads: Default::default(),
             salvage: Default::default(),

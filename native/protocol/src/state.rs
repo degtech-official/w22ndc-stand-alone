@@ -368,6 +368,9 @@ pub struct Program {
     pub target: Id,
     pub stage: Stage,
     pub repeat: bool,
+    /// Set only for a single trip started by the collection assistant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assisted: bool,
     pub item: Id,
     pub kind: Option<Part>,
     pub a: Pos,
@@ -383,6 +386,7 @@ impl Program {
             work: Work::default(),
             target: 0,
             repeat: false,
+            assisted: false,
             item: 0,
             kind: None,
             a: Pos::default(),
@@ -587,6 +591,9 @@ pub struct Survey {
     pub zone: Zone,
     pub front: Pos,
     pub seen: i64,
+    /// Sensor coverage now. A gripper can update `seen` behind a ridge.
+    #[serde(default)]
+    pub visible: bool,
     pub ground: i64,
     pub top: Option<Item>,
     pub items: Vec<Item>,
@@ -667,12 +674,54 @@ pub struct Effect {
     pub weapon: Option<Weapon>,
 }
 
+/// Personal presence and decisions are visible only to this side.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Commander {
+    pub seat: usize,
+    pub name: String,
+    pub agrees: bool,
+    pub reconnect_seconds: Option<u64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Directive {
+    pub tick: i64,
+    pub seat: usize,
+    pub name: String,
+    /// Zero denotes the workshop.
+    pub unit: Id,
+    pub op: Op,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Crew {
+    pub seat: usize,
+    pub observer: bool,
+    pub commanders: Vec<Commander>,
+    pub orders: Vec<Directive>,
+    pub vote_seconds: i64,
+}
+impl Crew {
+    pub fn votes(&self) -> usize {
+        self.commanders.iter().filter(|p| p.agrees).count()
+    }
+    pub fn voted(&self) -> bool {
+        self.commanders.iter().any(|p| p.seat == self.seat && p.agrees)
+    }
+    pub fn last(&self, unit: Id) -> Option<&Directive> {
+        self.orders.iter().rev().find(|d| d.unit == unit)
+    }
+}
+
 // Only this projection can leave the simulation process. It contains the
 // current player's inventories and observations, never a remote player's state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prior: Option<crate::snapshot::Prior>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<Crew>,
     pub tick: i64,
     pub seed: String,
     pub participants: usize,

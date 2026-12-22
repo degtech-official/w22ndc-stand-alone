@@ -147,6 +147,7 @@ impl Renderer {
         g.clip_terrain(cam);
         g.draw(&Key::Terrain, Mat4::IDENTITY, Vec3::ONE, 1., 1.);
         let mut sources = BTreeMap::new();
+        self.waiting_units.clear();
         self.payloads.sync(v);
         self.salvage.sync(v);
         if q.effects > 0 {
@@ -358,6 +359,7 @@ impl Renderer {
                     continue;
                 }
                 let Some(rig) = self.rigs.fit(actor.parts(&mut parts)) else {
+                    self.waiting_units.insert(b.id);
                     continue;
                 };
                 let size = rig.bounds.size();
@@ -394,9 +396,11 @@ impl Renderer {
                         pose.fold = 0.61;
                     }
                 }
-                if let Some(muzzle) =
-                    motion::unit(g, &self.rigs.book, &rig, world, paint(b.paint), tier, ppm, pose)
-                {
+                let drawn = motion::unit(g, &self.rigs.book, &rig, world, paint(b.paint), tier, ppm, pose);
+                if !drawn.frame {
+                    self.waiting_units.insert(b.id);
+                }
+                if let Some(muzzle) = drawn.muzzle {
                     sources.insert(b.id, muzzle);
                 }
                 if b.side == v.side

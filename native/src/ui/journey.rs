@@ -13,6 +13,7 @@ use w22_protocol::{
 mod ammunition;
 mod controller;
 mod duel;
+mod party;
 
 // A packaged adapter ignores developer overrides. Give both processes
 // the same OS-specific profile under a temporary home.
@@ -298,6 +299,9 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_PARTY").is_some() {
+        return party::exercise(&mut s);
+    }
     if env::var_os("W22_CONTROL_DUEL").is_some() {
         return duel::exercise(&mut s);
     }
@@ -316,7 +320,7 @@ fn run(approved: bool) {
     if env::var_os("W22_CONTROL_CRANE").is_some() {
         return hauling(&mut s);
     }
-    s.wait("movie", |c| c.reel.as_ref().is_some_and(|r| r.texture.is_some()));
+    s.wait("movie", |c| c.reel.as_ref().is_some_and(|r| r.ready()));
     s.click("play-film");
     assert!(s.app.cinema);
     s.key(Key::Escape, false);
@@ -370,15 +374,37 @@ fn run(approved: bool) {
     s.click("start");
     s.page(Page::Battle);
     s.wait("terrain", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
-    let initial_machines = s
-        .app
-        .view
-        .as_deref()
-        .unwrap()
-        .units
-        .iter()
-        .map(|u| u.body)
-        .collect::<Vec<_>>();
+    let initial_machines = s.app.battle.as_ref().unwrap().spawn.clone();
+    let worker = initial_machines[0].id;
+    battle::check_selection(s.app.view.as_deref().unwrap());
+    s.wait("automatic collection", |c| {
+        c.view
+            .as_ref()
+            .and_then(|v| v.unit(worker))
+            .is_some_and(|u| u.program.is_some_and(|p| p.op == Op::Collect && !p.repeat))
+    });
+    let enabled = |c: &Client| {
+        let u = c.view.as_ref().unwrap().unit(worker).unwrap();
+        c.battle.as_ref().unwrap().harvest.enabled(u)
+    };
+    assert!(enabled(&s.app));
+    s.capture("00-harvest-on");
+    s.click(("act", 6usize));
+    s.wait("automatic collection disabled", |c| {
+        !enabled(c)
+            && c.view
+                .as_ref()
+                .and_then(|v| v.unit(worker))
+                .is_some_and(|u| u.program.is_none())
+    });
+    s.capture("00-harvest-off");
+    s.key(Key::G, false);
+    assert!(enabled(&s.app));
+    s.key(Key::G, false);
+    assert!(!enabled(&s.app));
+    s.wait("outbound interrupted", |c| {
+        c.view.as_ref().unwrap().unit(worker).unwrap().program.is_none()
+    });
     // The latency exercise moves the scout. Keep the original spawn for the rematch.
     if let Ok(repetitions) = env::var("W22_CONTROL_SAMPLES") {
         measure_input(&mut s, repetitions.parse::<usize>().unwrap().clamp(1, 100))
@@ -521,9 +547,7 @@ fn run(approved: bool) {
     assert_eq!(Profile::load().projects, saved.projects);
     let outcome = if env::var_os("W22_FULL_MATCH").is_some() {
         let result = full_game(&mut s);
-        s.wait("result film", |c| {
-            c.reel.as_ref().is_some_and(|r| r.texture.is_some())
-        });
+        s.wait("result film", |c| c.reel.as_ref().is_some_and(|r| r.ready()));
         s.capture("11-results");
         s.click("result-sides");
         s.wait("standings", |c| c.sessions.show_report && c.reel.is_none());
@@ -1069,8 +1093,12 @@ fn rematch(s: &mut Session, seed: &str, initial: &[w22_protocol::state::Body]) {
     assert_eq!(v.units.len(), 2);
     assert_eq!(v.lines.len(), 1);
     assert_eq!(v.center.hp, v.center.max_hp);
-    for (u, b) in v.units.iter().zip(initial) {
-        assert_eq!((u.body.id, u.body.at, u.body.hull), (b.id, b.at, b.hull));
+    let spawn = &s.app.battle.as_ref().unwrap().spawn;
+    assert_eq!(spawn.len(), initial.len());
+    for (u, b) in spawn.iter().zip(initial) {
+        assert_eq!((u.id, u.at, u.hull), (b.id, b.at, b.hull));
+    }
+    for u in &v.units {
         assert!(u.filter.is_empty());
     }
     assert!(s.app.battle.as_ref().unwrap().groups[8].is_empty());

@@ -28,6 +28,10 @@ type Cipher = Arc<Mutex<TransportState>>;
 #[serde(deny_unknown_fields)]
 pub enum Message {
     Roster(Roster),
+    Invitations {
+        session: String,
+        codes: w22_protocol::wire::Invitations,
+    },
     Proof(Proof),
     Rematch {
         session: String,
@@ -39,7 +43,7 @@ pub enum Message {
     Ping {
         sent: u64,
         session: String,
-        live: u8,
+        live: crate::identity::Mask,
         tick: i64,
         epoch: u32,
     },

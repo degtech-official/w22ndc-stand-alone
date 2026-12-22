@@ -11,8 +11,16 @@ pub(super) fn available(result: &ResultView, side: usize, count: usize) -> bool 
 }
 
 pub(super) fn player(room: Option<&Room>, side: usize) -> String {
-    room.and_then(|room| room.members.iter().find(|row| row.side == side))
-        .map_or_else(|| format!("Игрок {}", side + 1), |p| p.name.clone())
+    let members = room
+        .into_iter()
+        .flat_map(|r| &r.members)
+        .filter(|m| m.side == side && !m.observer)
+        .collect::<Vec<_>>();
+    match members.as_slice() {
+        [] => format!("Сторона {}", side + 1),
+        [p] => p.name.clone(),
+        many => format!("{}  ·  {}", messages::side(side), many.len()),
+    }
 }
 
 pub(super) fn draw(ui: &Ui, p: &Pen, rect: Rect, room: Option<&Room>, result: &ResultView, me: usize) {
@@ -30,7 +38,7 @@ pub(super) fn draw(ui: &Ui, p: &Pen, rect: Rect, room: Option<&Room>, result: &R
     let start = inner.left() + 6. * s;
     p.left(
         box_at(start, inner.top(), step, header),
-        "Игрок",
+        "Сторона",
         font(14. * s),
         c.soft,
     );

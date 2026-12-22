@@ -55,17 +55,41 @@ pub(super) fn board(ctx: &Context, seed: u64) -> TextureHandle {
 }
 
 impl Client {
+    fn accept_invitation(&mut self, raw: &str) -> bool {
+        let mut words = raw.split_whitespace();
+        let Some(first) = words.next() else {
+            return false;
+        };
+        let (address, code) = if Invitations::observer(first).is_some() {
+            if words.next().is_some() {
+                return false;
+            }
+            (None, first)
+        } else {
+            let Some(addr) = parse_address(first, &self.connect.port) else {
+                return false;
+            };
+            (Some(addr), words.next().unwrap_or_default())
+        };
+        if words.next().is_some() || !code.is_empty() && Invitations::observer(code).is_none() {
+            return false;
+        }
+        if let Some(addr) = address {
+            self.connect.ip = addr.ip().to_string();
+            self.connect.port = addr.port().to_string();
+        }
+        self.connect.invitation = code.to_owned();
+        self.connect.issue = None;
+        true
+    }
     fn clipboard(&mut self) {
         if let Ok(mut clipboard) = arboard::Clipboard::new()
             && let Ok(raw) = clipboard.get_text()
-            && let Some(addr) = parse_address(&raw, &self.connect.port)
+            && self.accept_invitation(&raw)
         {
-            self.connect.issue = None;
-            self.connect.ip = addr.ip().to_string();
-            self.connect.port = addr.port().to_string();
             return;
         }
-        self.report("В буфере обмена нет IP-адреса", true)
+        self.report("В буфере обмена нет адреса или приглашения", true)
     }
     fn enter(&mut self, open: bool) {
         if self.connect.busy {
@@ -92,7 +116,19 @@ impl Client {
                 self.report("Проверьте IP-адрес и порт", true);
                 return;
             };
-            Request::Join { name, address }
+            let invitation = self.connect.invitation.trim().to_owned();
+            if invitation.is_empty() {
+                Request::Join { name, address }
+            } else if Invitations::observer(&invitation).is_some() {
+                Request::JoinTeam {
+                    name,
+                    address,
+                    invitation,
+                }
+            } else {
+                self.connect.issue = Some("Проверьте код приглашения или оставьте поле пустым.");
+                return;
+            }
         } else if self.connect.local {
             Request::Local {
                 name,
@@ -169,7 +205,7 @@ impl Client {
             ) {
                 self.connect.local = choice == 1
             }
-            prompt(pos2(x1, card.top() + 82. * s), "Участники");
+            prompt(pos2(x1, card.top() + 82. * s), "Стороны");
             let count = Rect::from_min_max(
                 pos2(card.right() - 196. * s, card.top() + 65. * s),
                 pos2(card.right() - 18. * s, card.top() + 100. * s),
@@ -220,68 +256,78 @@ impl Client {
             }
         } else {
             let ipw = available * 0.69;
-            prompt(pos2(x1, card.top() + 30. * s), "IP-адрес");
-            prompt(pos2(x1 + ipw + 12. * s, card.top() + 30. * s), "Порт");
+            let top = |y: f32| card.top() + y * s;
+            let field = |y: f32, w: f32| box_at(x1, top(y), w, 32. * s);
+            prompt(pos2(x1, top(18.)), "IP-адрес");
+            prompt(pos2(x1 + ipw + 12. * s, top(18.)), "Порт");
             let ip = pen.edit(
                 ui,
                 "peer",
-                box_at(x1, card.top() + 44. * s, ipw, 39. * s),
+                field(30., ipw),
                 &mut self.connect.ip,
                 "192.168.1.27",
-                mono(15. * s),
-                69,
+                mono(14. * s),
+                96,
             );
             let port = pen.edit(
                 ui,
                 "remote",
-                box_at(
-                    x1 + ipw + 12. * s,
-                    card.top() + 44. * s,
-                    available - ipw - 12. * s,
-                    39. * s,
-                ),
+                box_at(x1 + ipw + 12. * s, top(30.), available - ipw - 12. * s, 32. * s),
                 &mut self.connect.port,
                 "22022",
-                mono(15. * s),
+                mono(14. * s),
                 5,
             );
-            prompt(pos2(x1, card.top() + 105. * s), "Имя в матче");
+            prompt(pos2(x1, top(81.)), "Имя в матче");
             let name = pen.edit(
                 ui,
                 "guest",
-                box_at(x1, card.top() + 120. * s, available, 37. * s),
+                field(93., available),
                 &mut self.connect.guest,
                 "Как вас называть",
-                bold(15. * s),
+                bold(14. * s),
                 24,
             );
-            submit = (ip.lost_focus() || port.lost_focus() || name.lost_focus())
-                && ui.input(|i| i.key_pressed(Key::Enter));
-            if ip.changed() || port.changed() || name.changed() {
-                self.connect.issue = None
-            }
-            if ip.changed()
-                && self.connect.ip.contains(':')
-                && let Ok(full) = self.connect.ip.trim().parse::<std::net::SocketAddr>()
-            {
-                self.connect.ip = full.ip().to_string();
-                self.connect.port = full.port().to_string()
-            }
+            prompt(pos2(x1, top(144.)), "Код стороны");
             if pen.button(
                 ui,
                 "paste",
-                box_at(x1, card.top() + 172. * s, 173. * s, 32. * s),
+                box_at(x1 + available - 189. * s, top(130.), 189. * s, 24. * s),
                 "copy",
-                "Вставить адрес",
-                Kind::Normal,
+                "Вставить приглашение",
+                Kind::Quiet,
             ) {
-                self.clipboard()
+                self.clipboard();
             }
-            pen.line(
-                pos2(x1, card.top() + 219. * s),
-                pos2(x1 + available, card.top() + 219. * s),
-                c.rule,
+            let code = pen.edit(
+                ui,
+                "invitation",
+                field(158., available),
+                &mut self.connect.invitation,
+                "Без кода — новая сторона",
+                mono(13. * s),
+                34,
             );
+            submit = (ip.lost_focus() || port.lost_focus() || name.lost_focus() || code.lost_focus())
+                && ui.input(|i| i.key_pressed(Key::Enter));
+            if ip.changed() || port.changed() || name.changed() || code.changed() {
+                self.connect.issue = None;
+            }
+            if ip.changed() && (self.connect.ip.contains(':') || self.connect.ip.contains(' ')) {
+                let raw = self.connect.ip.clone();
+                if raw.contains(' ') || raw.parse::<std::net::SocketAddr>().is_ok() {
+                    self.accept_invitation(&raw);
+                }
+            }
+            let (role, tint) = match Invitations::observer(self.connect.invitation.trim()) {
+                Some(true) => ("Наблюдатель  ·  Только обзор своей стороны", c.accent),
+                Some(false) => ("Командующий  ·  Совместное управление", c.good),
+                None if self.connect.invitation.trim().is_empty() => {
+                    ("Командующий  ·  Новая сторона", c.soft)
+                }
+                None => ("Неполный код приглашения", c.amber),
+            };
+            pen.left(field(193., available), role, font(13. * s), tint);
         }
         let allowed = self.online || create && self.connect.local;
         let button = box_at(x1, card.bottom() - 55. * s, available * 0.55, 38. * s);
@@ -433,127 +479,181 @@ impl Client {
         let left = card.left() + 21. * s;
         let width = card.width() - 42. * s;
         let row = |y: f32, h: f32| box_at(left, card.top() + y * s, width, h * s);
-        pen.left(row(15., 32.), "Участники", bold(18. * s), c.text);
-        let ready = room.members.iter().filter(|v| v.ready).count();
-        let badge = box_at(left + width - 120. * s, card.top() + 18. * s, 120. * s, 25. * s);
-        pen.label(
-            badge,
-            &format!("{ready} из {} готовы", room.members.len()),
-            if ready == room.members.len() {
-                c.good
-            } else {
-                c.accent
-            },
+        let ready = room.members.iter().filter(|v| !v.observer && v.ready).count();
+        let count = room.members.iter().filter(|v| !v.observer).count();
+        let role = if room.mode == Mode::Local {
+            "Участники"
+        } else if room.observer() {
+            "Вы наблюдаете"
+        } else {
+            "Вы командуете"
+        };
+        pen.left(row(12., 32.), role, bold(18. * s), c.text);
+        pen.right(
+            row(12., 32.),
+            format!(
+                "Стороны  {} / {}     ·     Готовы  {ready} / {count}",
+                room.sides(),
+                room.capacity
+            ),
+            bold(14. * s),
+            if ready == count { c.good } else { c.soft },
         );
-        pen.left(row(56., 28.), "Игрок", bold(12. * s), c.muted);
-        pen.text(
-            pos2(left + width * 0.7, row(56., 28.).center().y),
-            Align2::CENTER_CENTER,
-            "Задержка",
-            bold(12. * s),
-            c.muted,
-        );
-        pen.right(row(56., 28.), "Статус", bold(12. * s), c.muted);
-        for i in 0..4 {
-            let area = row(91. + 45. * i as f32, 40.);
-            if i >= room.capacity {
-                continue;
-            }
-            let Some(seat) = room.members.get(i) else {
-                pen.icon("people", area.left_center() + vec2(16. * s, 0.), 17. * s, c.muted);
+        let mut members = room.members.iter().enumerate().collect::<Vec<_>>();
+        members.sort_by_key(|(i, m)| (m.side, m.observer, *i));
+        let total =
+            (members.len() + room.capacity.saturating_sub(room.sides())).min(w22_protocol::wire::MAX_SEATS);
+        let columns = if total > 6 { 2 } else { 1 };
+        let gap = 16. * s;
+        let w = (width - gap * (columns - 1) as f32) / columns as f32;
+        let pitch = if total <= 4 { 46. } else { 36. };
+        let start = if total <= 4 { 65. } else { 52. };
+        for n in 0..total {
+            let area = box_at(
+                left + (n / 6) as f32 * (w + gap),
+                card.top() + (start + pitch * (n % 6) as f32) * s,
+                w,
+                (pitch - 3.) * s,
+            );
+            let Some(&(i, seat)) = members.get(n) else {
+                pen.icon("plus", area.left_center() + vec2(13. * s, 0.), 13. * s, c.muted);
                 pen.text(
-                    area.left_center() + vec2(38. * s, 0.),
+                    area.left_center() + vec2(32. * s, 0.),
                     Align2::LEFT_CENTER,
-                    "Свободное место",
-                    font(14. * s),
+                    "Свободная сторона",
+                    font(13. * s),
                     c.muted,
                 );
                 continue;
             };
-            let own = seat.side == room.local;
+            let own = i == room.seat;
             if own {
                 pen.p
-                    .rect_filled(area.expand2(vec2(8. * s, 0.)), 8. * s, c.focused);
+                    .rect_filled(area.expand2(vec2(5. * s, 0.)), 6. * s, c.focused);
             }
             let color = TEAM[seat.side];
-            let spot = area.left_center() + vec2(13. * s, 0.);
+            let spot = area.left_center() + vec2(12. * s, 0.);
             pen.p
-                .circle(spot, 11. * s, color.gamma_multiply(0.13), Stroke::new(s, color));
-            pen.icon(["plus", "x", "box", "flag"][seat.side], spot, 12. * s, color);
-            let name = if own {
-                format!("{}  ·  Вы", seat.name)
-            } else {
-                seat.name.clone()
-            };
-            pen.left(
-                box_at(left + 35. * s, area.top(), width * 0.56, area.height()),
+                .circle(spot, 10. * s, color.gamma_multiply(0.13), Stroke::new(s, color));
+            pen.icon(["plus", "x", "box", "flag"][seat.side], spot, 11. * s, color);
+            let local = if own { "Вы  ·  " } else { "" };
+            let name = box_at(
+                area.left() + 32. * s,
+                area.top(),
+                w * if columns == 1 { 0.49 } else { 0.68 } - 36. * s,
+                area.height(),
+            );
+            pen.clip(name).left(
                 name,
-                bold(15. * s),
+                format!("{local}{}", seat.name),
+                bold(if columns == 1 { 15. } else { 13. } * s),
                 c.text,
             );
-            let ping = if own {
-                "—".to_string()
+            let role = if seat.observer {
+                "Наблюдатель"
+            } else if room.mode == Mode::Local && !own {
+                "Автомат"
             } else {
-                seat.ms.map_or("—".into(), |ms| format!("{ms} мс"))
+                "Командующий"
             };
-            pen.text(
-                pos2(left + width * 0.7, area.center().y),
-                Align2::CENTER_CENTER,
-                ping,
-                font(13. * s),
-                c.soft,
-            );
-            pen.right(
-                area,
-                if seat.ready {
-                    "Готов"
-                } else {
-                    "Ожидание"
-                },
-                bold(13. * s),
-                if seat.ready { c.good } else { c.muted },
-            );
-            if seat.ready {
-                pen.icon("ok", area.right_center() - vec2(54. * s, 0.), 14. * s, c.good)
+            let ping = if own {
+                String::new()
+            } else {
+                seat.ms.map_or(String::new(), |ms| format!("{ms} мс"))
+            };
+            if columns == 1 {
+                pen.left(
+                    box_at(area.left() + w * 0.49, area.top(), w * 0.24, area.height()),
+                    role,
+                    font(13. * s),
+                    c.soft,
+                );
+                pen.right(
+                    box_at(area.left() + w * 0.71, area.top(), w * 0.105, area.height()),
+                    &ping,
+                    mono(12. * s),
+                    c.muted,
+                );
             }
+            let (label, tint) = if seat.observer {
+                ("Зритель", c.accent)
+            } else if seat.ready {
+                ("Готов", c.good)
+            } else {
+                ("Ожидание", c.muted)
+            };
+            pen.right(area, label, bold(13. * s), tint);
+            pen.hit(ui, ("row-member", i), area, false).on_hover_text(format!(
+                "{}  ·  {role}  ·  {}  {ping}",
+                seat.name,
+                messages::side(seat.side)
+            ));
         }
+        pen.line(row(277., 1.).left_center(), row(277., 1.).right_center(), c.rule);
         let status = if room.mode == Mode::Local {
-            "Тренировка с компьютером"
+            "Все атаки доступны с начала игры"
+        } else if room.observer() {
+            "Стартуют командующие. Вы увидите поле своей стороны"
         } else if room.checked {
-            "Правила совпадают · Старт проверен"
+            "Правила совпадают  ·  Старт проверен"
         } else {
-            "Ожидаем подключения"
+            "Ожидаем вторую сторону"
         };
-        pen.line(row(288., 1.).left_center(), row(288., 1.).right_center(), c.rule);
         pen.icon(
             "guard",
-            row(304., 36.).left_center() + vec2(11. * s, 0.),
-            22. * s,
+            row(286., 29.).left_center() + vec2(10. * s, 0.),
+            18. * s,
             c.accent,
         );
         pen.text(
-            row(308., 20.).left_center() + vec2(33. * s, 0.),
+            row(286., 29.).left_center() + vec2(28. * s, 0.),
             Align2::LEFT_CENTER,
             status,
-            bold(14. * s),
+            bold(13.5 * s),
             c.text,
         );
-        let extra = if room.mode == Mode::Local {
-            "Все атаки доступны с начала игры".into()
+        if let Some(keys) = room.invitations.as_ref() {
+            let y = card.top() + 322. * s;
+            pen.left(row(322., 34.), "В свою сторону", bold(13.5 * s), c.soft);
+            for (i, (label, code)) in [("Командующего", &keys.command), ("Наблюдателя", &keys.watch)]
+                .into_iter()
+                .enumerate()
+            {
+                if pen.button(
+                    ui,
+                    ("invite", i),
+                    box_at(left + (142. + i as f32 * 235.) * s, y, 225. * s, 34. * s),
+                    "copy",
+                    label,
+                    if !w22_protocol::wire::party_space(room.members.len(), room.sides()) {
+                        Kind::Disabled
+                    } else {
+                        Kind::Normal
+                    },
+                ) {
+                    let addr = room
+                        .address
+                        .or_else(|| parse_address(&self.connect.ip, &self.connect.port));
+                    ui.ctx()
+                        .copy_text(addr.map_or_else(|| code.clone(), |ip| format!("{ip} {code}")));
+                    self.report(
+                        if i == 0 {
+                            "Скопировано приглашение командующего"
+                        } else {
+                            "Скопировано приглашение наблюдателя"
+                        },
+                        false,
+                    );
+                }
+            }
         } else {
-            format!(
-                "Код комнаты  {}    ·    Ядро  {}",
-                room.code,
-                w22_protocol::VERSION
-            )
-        };
-        pen.text(
-            row(330., 18.).left_center() + vec2(33. * s, 0.),
-            Align2::LEFT_CENTER,
-            extra,
-            font(12. * s),
-            c.soft,
-        );
+            pen.left(
+                row(322., 34.),
+                format!("Ядро  {}", w22_protocol::VERSION),
+                mono(13. * s),
+                c.muted,
+            );
+        }
         pen.text(
             map.min + vec2(21., 30.) * s,
             Align2::LEFT_CENTER,
@@ -630,7 +730,7 @@ impl Client {
         pen.text(
             goal,
             Align2::LEFT_CENTER,
-            "Побеждает владелец последнего уцелевшего центра.",
+            "Побеждает сторона с последним уцелевшим центром.",
             bold(13.5 * s),
             c.text,
         );
@@ -641,9 +741,11 @@ impl Client {
             font(13. * s),
             c.muted,
         );
-        let own = room.members[room.local].ready;
+        let own = room.members[room.seat].ready;
         let btn = box_at(b.right() - 193. * s, bottom + 7. * s, 193. * s, 45. * s);
-        if room.mode == Mode::Local || room.mode == Mode::Host && own {
+        if room.observer() {
+            pen.right(btn, "Наблюдение", bold(16. * s), c.accent);
+        } else if room.mode == Mode::Local || room.mode == Mode::Host && own {
             let can = room.can_start && room.seed == self.connect.seed;
             if pen.button(
                 ui,

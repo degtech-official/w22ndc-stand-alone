@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
 use w22_protocol::{
-    catalog::Blueprint,
+    catalog::{Blueprint, Part},
     fitting::Check,
     math::{HZ, Id, Pos, pt},
     orders::{Op, Order},
@@ -60,6 +60,7 @@ pub struct Session {
     pub calls: u64,
     pub last_call: String,
     last_sent: Option<i64>,
+    last_switch: Option<i64>,
 }
 pub struct Context<'a> {
     pub view: Option<&'a View>,
@@ -69,11 +70,13 @@ pub struct Context<'a> {
     pub keys: &'a [String],
     pub selected: &'a [Id],
     pub groups: Option<&'a [Vec<Id>; 10]>,
+    pub harvest: Option<&'a w22_orders::harvest::Harvest>,
 }
 pub enum Effect {
     Data(Value),
     Submit(Vec<Order>),
     Group(usize, Vec<Id>),
+    Collection(Vec<Id>, bool),
     Revised,
     Proposed,
 }
@@ -117,6 +120,9 @@ pub fn allowed(order: &Order, v: &View) -> Check {
 }
 fn actionable(ctx: &Context<'_>) -> Check {
     let v = ctx.view.ok_or("NO_MATCH")?;
+    if v.crew.as_ref().is_some_and(|c| c.observer) {
+        return Err("OBSERVER");
+    }
     if ctx.paused || v.eliminated || v.finished.is_some() {
         return Err("READ_ONLY");
     }
@@ -256,19 +262,39 @@ impl Session {
                 return Ok(Effect::Revised);
             }
             "observe_side" => {
-                json!({"role":role,"edit":self.edit,"side":ctx.view.map(observe::scene),"manual":self.manual,
+                json!({"role":role,"edit":self.edit,"side":ctx.view.map(|v|observe::scene(v, ctx.harvest)),"manual":self.manual,
                     "selected":ctx.selected,"paused":ctx.paused,"groups":ctx.groups})
             }
             _ => {
                 let v = ctx.view.ok_or("NO_MATCH")?;
                 match name {
-                    "send_orders" => {
+                    "send_orders" | "set_auto_collect" => {
                         if self.role != Role::Pilot {
                             return Err("ROLE");
                         }
                         actionable(ctx)?;
                         if !(v.tick - 10 * HZ..=v.tick).contains(&a["tick"].as_i64().ok_or("STALE")?) {
                             return Err("STALE");
+                        }
+                        if name == "set_auto_collect" {
+                            if self.last_switch == Some(v.tick) {
+                                return Err("RATE");
+                            }
+                            let ids: Vec<Id> =
+                                serde_json::from_value(a["units"].clone()).map_err(|_| "SCHEMA")?;
+                            let enabled = a["enabled"].as_bool().ok_or("SCHEMA")?;
+                            let mut seen = BTreeSet::new();
+                            for &id in &ids {
+                                let u = v.unit(id).ok_or("OWNERSHIP")?;
+                                if !seen.insert(id) || !u.component(Part::Manipulator) {
+                                    return Err("INTENT");
+                                }
+                                if self.manual.contains(&id) {
+                                    return Err("MANUAL");
+                                }
+                            }
+                            self.last_switch = Some(v.tick);
+                            return Ok(Effect::Collection(ids, enabled));
                         }
                         if self.last_sent == Some(v.tick) {
                             return Err("RATE");
@@ -300,6 +326,9 @@ impl Session {
                         return Ok(Effect::Group(a["slot"].as_u64().ok_or("SCHEMA")? as usize, rows));
                     }
                     "suggest" => {
+                        if v.crew.as_ref().is_some_and(|c| c.observer) {
+                            return Err("OBSERVER");
+                        }
                         if self.offer.is_some() {
                             return Err("PENDING");
                         }
@@ -310,9 +339,9 @@ impl Session {
                         return Ok(Effect::Proposed);
                     }
                     "order_status" => {
-                        json!({"receipts":self.receipts,"tick":v.tick,"events":v.log,"pendingSuggestion":self.offer.is_some()})
+                        json!({"crew":v.crew,"receipts":self.receipts,"tick":v.tick,"events":v.log,"pendingSuggestion":self.offer.is_some()})
                     }
-                    _ => json!({"tick":v.tick,"result":observe::query(name,a,v,ctx.map)?}),
+                    _ => json!({"tick":v.tick,"result":observe::query(name,a,v,ctx.map,ctx.harvest)?}),
                 }
             }
         };
@@ -320,7 +349,7 @@ impl Session {
     }
     pub fn accept(&mut self, v: &View) -> Check<Vec<Order>> {
         let proposal = self.offer.take().ok_or("EMPTY")?;
-        if v.eliminated || v.finished.is_some() {
+        if v.eliminated || v.finished.is_some() || v.crew.as_ref().is_some_and(|c| c.observer) {
             return Err("READ_ONLY");
         }
         if v.tick - proposal.tick > 90 * HZ {

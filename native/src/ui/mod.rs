@@ -69,6 +69,7 @@ struct Connect {
     busy: bool,
     name: String,
     guest: String,
+    invitation: String,
     issue: Option<&'static str>,
     map: Option<(String, TextureHandle)>,
 }
@@ -83,6 +84,7 @@ impl Connect {
             busy: false,
             name: profile.name.clone(),
             guest: lobby::suggested_name(&profile.name),
+            invitation: String::new(),
             issue: None,
             map: None,
         }
@@ -319,14 +321,34 @@ impl Client {
                     }
                     self.goto(Page::Lobby);
                 }
+                self.connect.invitation.clear();
                 self.room = Some(room);
                 self.connect.busy = false;
             }
+            Response::Collection { settings } => {
+                if let Some(battle) = &mut self.battle {
+                    battle.sync_harvest(&settings);
+                }
+            }
             Response::Frame { view } => {
+                self.battle.get_or_insert_with(|| battle::Battle::new(&view));
                 self.listen(&view);
                 if let Some(battle) = &mut self.battle {
                     for order in battle.release(&view, self.view.as_deref()) {
                         self.local_input(order)
+                    }
+                }
+                if !self.read_only()
+                    && !self.is_replay()
+                    && !self.paused
+                    && self.waiting.is_empty()
+                    && let Some(battle) = &mut self.battle
+                {
+                    // Collection is shared even with a pilot attached. A local
+                    // escort already owns its route between formation legs.
+                    let escort = self.ai.state.escort.as_ref();
+                    for trip in battle.gather(&view, |id| !escort.is_some_and(|e| e.ids.contains(&id))) {
+                        self.submit_local(trip);
                     }
                 }
                 if view.finished.is_some() {
@@ -369,9 +391,14 @@ impl Client {
                 }
             }
             Response::Alert { code, side } => {
+                if code == "REMATCH_CLOSED" {
+                    self.sessions.rematch_closed = true;
+                }
                 self.connect.busy = false;
                 if self.page == Page::Connect && self.room.is_none() {
                     self.connect.issue = match code.as_str() {
+                        "INVITATION" => Some("Код не подходит. Скопируйте новое приглашение у командующего."),
+                        "FULL" => Some("Нет свободной стороны. Для совместной игры нужен код участника."),
                         "NAME" => Some("Такое имя уже занято. Измените имя в матче и подключитесь снова."),
                         "RULES" | "WIRE" | "START_HASH" => Some(
                             "Версии не совпадают. Сверьте номер ядра с друзьями и откройте «Обновления».",
@@ -410,8 +437,11 @@ impl Client {
         self.report("Нет связи с ядром игры", true);
         false
     }
+    fn read_only(&self) -> bool {
+        self.room.as_ref().is_some_and(Room::observer)
+    }
     fn order(&mut self, order: Order) {
-        if self.is_replay() {
+        if self.read_only() {
             return;
         }
         self.ai.state.override_orders(&order);
@@ -505,10 +535,7 @@ impl Client {
             && self.testing.is_empty()
             && self.age.elapsed().as_millis() > delay
             && (!drawn || self.scene.as_ref().is_none_or(|s| !s.busy()))
-            && self
-                .reel
-                .as_ref()
-                .is_none_or(|r| r.texture.is_some() || r.error.is_some())
+            && self.reel.as_ref().is_none_or(|r| r.ready() || r.error.is_some())
     }
     pub fn frame_time(&mut self, cpu: Duration, interval: Duration) {
         if self.page != Page::Battle {
@@ -542,7 +569,12 @@ impl Client {
         if self.view.is_some() || self.page == Page::Presets {
             crate::adaptive::display_limit(self.profile.fps, self.display_millihertz)
         } else if self.reel.is_some() && (self.cinema || !self.profile.reduced) {
-            48
+            let desired = if self.reel.as_ref().is_some_and(|r| r.name == crate::film::NIGHT) {
+                crate::film::NIGHT_FPS as u16
+            } else {
+                48
+            };
+            crate::adaptive::display_limit(desired, self.display_millihertz)
         } else {
             30
         }
@@ -609,6 +641,7 @@ impl Client {
             self.reel = wanted.and_then(|key| Reel::open(&self.assets, key).ok());
         }
         let still = self.profile.reduced && !self.cinema;
+        let refresh = self.fps();
         if let Some(r) = &mut self.reel {
             let scale = if self.cinema { 1. } else { 0.705 };
             let target =
@@ -617,6 +650,7 @@ impl Client {
                 ui.ctx(),
                 still,
                 target <= if r.name == crate::film::NIGHT { 960. } else { 864. },
+                refresh,
             );
             if r.name == crate::film::NIGHT && r.error.is_some() {
                 self.night_unavailable = true;
@@ -663,7 +697,13 @@ impl Client {
         let (large, open) = if self.page == Page::Battle
             && let Some(room) = &self.room
         {
-            self.link.banner(ui, &pen, room, &self.waiting)
+            self.link.banner(
+                ui,
+                &pen,
+                room,
+                &self.waiting,
+                self.view.as_ref().and_then(|v| v.crew.as_ref()),
+            )
         } else {
             (false, false)
         };

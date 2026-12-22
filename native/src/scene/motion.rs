@@ -285,6 +285,10 @@ fn actuator(k: &str, node: &str, pose: Pose) -> Mat4 {
 }
 const NORMAL: Vec4 = Vec4::new(0., 1., 0., 0.);
 
+pub struct DrawnUnit {
+    pub frame: bool,
+    pub muzzle: Option<Vec3>,
+}
 pub fn unit(
     g: &mut Gpu,
     book: &Catalog,
@@ -294,8 +298,9 @@ pub fn unit(
     lod: u8,
     ppm: f32,
     pose: Pose,
-) -> Option<Vec3> {
+) -> DrawnUnit {
     let mut arm = 0usize;
+    let mut frame = false;
     let mut muzzle = None;
     if rig.walker {
         stride::animate(g, world, tint, lod > 0 && ppm > 105., &pose);
@@ -321,12 +326,14 @@ pub fn unit(
             continue;
         }
         let k = p.key.as_str();
-        let asset = Key::model(k, lod);
+        let (asset, lod) = g.mounted(k, lod);
         if let Some(i) = p.f {
             g.draw(&Key::Support(i, lod > 0), world, tint, 0., 1.);
         }
         let mut matrix = world * p.matrix();
-        if p.slot == "turret"
+        if p.slot == "frame" {
+            frame = g.articulate(&asset, matrix, tint, NORMAL, |n| n.local);
+        } else if p.slot == "turret"
             && let Some(gun) = book.weapons.get(k)
         {
             let base = world * p.turret(pose.turn, gun.pivot);
@@ -368,7 +375,10 @@ pub fn unit(
                 .get(arm)
                 .copied()
                 .flatten()
-                .map(|grip| grip.draw(g, book, p, matrix, lod, ppm, rig.hold));
+                .map(|grip| grip.draw(g, book, p, matrix, lod, ppm, rig.hold, tint));
+            if let Some(hand) = &moving {
+                matrix *= Mat4::from_translation(hand.slide);
+            }
             g.articulate(&asset, matrix, tint, NORMAL, |n| {
                 n.local
                     * moving
@@ -424,7 +434,7 @@ pub fn unit(
             g.draw(&asset, matrix, tint, 0., 1.);
         }
     }
-    muzzle
+    DrawnUnit { frame, muzzle }
 }
 
 #[cfg(test)]

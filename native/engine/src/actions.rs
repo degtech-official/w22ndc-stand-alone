@@ -80,6 +80,7 @@ fn act(
         Repeat => {
             let b = u.program.as_mut().filter(|b| b.op == Collect).ok_or("NO_CYCLE")?;
             b.repeat = c.on.ok_or("INTENT")?;
+            b.assisted = false;
         }
         Pursue | AutoFire => {
             let on = c.on.ok_or("INTENT")?;
@@ -305,6 +306,15 @@ fn act(
         }
         Collect | Inspect => {
             let pile = p.survey.get(&target).filter(|p| !p.empty).ok_or("PILE")?;
+            if c.assisted {
+                if !pile.visible {
+                    return Err("PILE");
+                }
+                // A manual route may have arrived after the planner's last view.
+                if u.program.is_some() || u.guard != 0 || !u.queue.is_empty() || u.body.riding != 0 {
+                    return Err("BUSY");
+                }
+            }
             if c.item != 0 && !pile.items.iter().any(|t| t.id == c.item) {
                 return Err("UNKNOWN_PART");
             }
@@ -315,6 +325,7 @@ fn act(
             u.program = Some(Program {
                 target,
                 repeat: c.repeat.unwrap_or(true),
+                assisted: c.assisted,
                 item: c.item,
                 ..Program::new(kind, Stage::Out)
             });
@@ -326,11 +337,17 @@ fn act(
 
 impl World {
     pub fn submit(&mut self, side: usize, c: &Order) -> Check {
+        self.submit_to(side, c, |_| {})
+    }
+    fn submit_to(&mut self, side: usize, c: &Order, mut accepted: impl FnMut(Id)) -> Check {
         if self.finished.is_some() || self.players.get(side).is_none_or(|p| p.eliminated) {
             return Err("ENDED");
         }
         c.check()?;
         if c.op == Op::Resign {
+            if c.on == Some(false) {
+                return Err("INTENT");
+            }
             self.players[side].center.hp = 0;
             return Ok(());
         }
@@ -401,7 +418,10 @@ impl World {
                 )
             };
             match result {
-                Ok(()) => applied = true,
+                Ok(()) => {
+                    applied = true;
+                    accepted(self.units[index].body.id);
+                }
                 Err(err) => reason = err,
             }
         }
@@ -413,18 +433,22 @@ impl World {
         }
     }
 
+    pub(crate) fn execute(&mut self, side: usize, cmd: &Order, accepted: impl FnMut(Id)) -> &'static str {
+        if let Err(e) = self.submit_to(side, cmd, accepted) {
+            self.players[side].note(self.tick, "REJECTED", 0, 0, e);
+            e
+        } else {
+            "OK"
+        }
+    }
+
     pub fn input(&mut self, inputs: &[Vec<Order>]) -> Vec<Vec<String>> {
         let mut receipts = Vec::with_capacity(self.players.len());
         for side in 0..self.players.len() {
             let mut row = vec![];
             if let Some(cmds) = inputs.get(side) {
                 for cmd in cmds {
-                    if let Err(e) = self.submit(side, cmd) {
-                        self.players[side].note(self.tick, "REJECTED", 0, 0, e);
-                        row.push(e.to_owned())
-                    } else {
-                        row.push("OK".into())
-                    }
+                    row.push(self.execute(side, cmd, |_| {}).to_owned())
                 }
             }
             receipts.push(row)

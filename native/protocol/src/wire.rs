@@ -6,6 +6,18 @@ use crate::{orders::Order, state::View};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
+pub const MAX_SEATS: usize = 12;
+/// Reserve a place for an opponent until a second side joins the game.
+pub fn party_space(members: usize, sides: usize) -> bool {
+    members < MAX_SEATS - usize::from(sides < 2)
+}
+#[test]
+fn the_last_seat_can_always_go_to_a_second_side() {
+    assert!(!party_space(MAX_SEATS - 1, 1));
+    assert!(party_space(MAX_SEATS - 1, 2));
+    assert!(!party_space(MAX_SEATS, 2));
+}
+
 pub const MAX_ORDERS: usize = 32;
 pub const MAX_COMMAND: usize = 12 * 1024;
 pub const MAX_REQUEST: u64 = 24 * 1024;
@@ -25,6 +37,7 @@ pub enum Mode {
 #[serde(deny_unknown_fields)]
 pub struct PlayerRow {
     pub side: usize,
+    pub observer: bool,
     pub name: String,
     pub ms: Option<u32>,
     pub ready: bool,
@@ -32,9 +45,19 @@ pub struct PlayerRow {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct Invitations {
+    pub command: String,
+    pub watch: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Room {
     pub mode: Mode,
+    /// Simulation side and personal seat are distinct in a shared room.
     pub local: usize,
+    pub seat: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitations: Option<Invitations>,
     pub seed: String,
     pub members: Vec<PlayerRow>,
     pub capacity: usize,
@@ -42,6 +65,38 @@ pub struct Room {
     pub can_start: bool,
     pub address: Option<SocketAddr>,
     pub checked: bool,
+}
+impl Invitations {
+    pub fn observer(code: &str) -> Option<bool> {
+        let (prefix, token) = code.split_once('-')?;
+        if token.len() != 32 || !token.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        match prefix {
+            "C" => Some(false),
+            "V" => Some(true),
+            _ => None,
+        }
+    }
+}
+impl Room {
+    pub fn sides(&self) -> usize {
+        self.members.iter().map(|m| m.side + 1).max().unwrap_or(0)
+    }
+    pub fn observer(&self) -> bool {
+        self.mode == Mode::Replay || self.members.get(self.seat).is_none_or(|m| m.observer)
+    }
+    pub fn names(&self) -> Vec<String> {
+        (0..self.sides())
+            .map(|i| {
+                self.members
+                    .iter()
+                    .find(|m| m.side == i && !m.observer)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "request", rename_all = "camelCase")]
@@ -61,6 +116,11 @@ pub enum Request {
         name: String,
         address: SocketAddr,
     },
+    JoinTeam {
+        name: String,
+        address: SocketAddr,
+        invitation: String,
+    },
     Edit {
         seed: String,
         capacity: usize,
@@ -69,6 +129,11 @@ pub enum Request {
         yes: bool,
     },
     Start,
+    /// Private desktop preference. Never a simulation order.
+    Collection {
+        ids: Vec<crate::math::Id>,
+        enabled: bool,
+    },
     Input {
         number: u64,
         order: Box<Order>,
@@ -107,6 +172,9 @@ pub enum Response {
     },
     Room {
         room: Room,
+    },
+    Collection {
+        settings: Vec<(crate::math::Id, bool)>,
     },
     Frame {
         view: Box<View>,

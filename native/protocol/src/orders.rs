@@ -181,6 +181,8 @@ pub struct Order {
     pub filter: Option<Vec<Part>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<bool>,
+    #[serde(default, skip_serializing_if = "no")]
+    pub assisted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,6 +226,7 @@ impl Order {
             job: 0,
             filter: None,
             repeat: None,
+            assisted: false,
             on: None,
             kind: None,
             items: vec![],
@@ -313,7 +316,13 @@ impl Order {
             && (k == Move || !self.append)
             && (self.limit == 0 || k == Move && (1..=8000).contains(&self.limit))
             && (k == Collect || self.repeat.is_none())
-            && matches!(k, Repeat | AutoFire | Pursue) == self.on.is_some()
+            && (!self.assisted
+                || (k == Collect
+                    && self.units.len() == 1
+                    && self.item == 0
+                    && self.filter.is_none()
+                    && self.repeat == Some(false)))
+            && (k == Resign || matches!(k, Repeat | AutoFire | Pursue) == self.on.is_some())
             && matches!(k, Stock | Make) == self.kind.is_some()
             && match &self.filter {
                 Some(f) => matches!(k, Filter | Collect) && f.len() <= 42 && unique(f),

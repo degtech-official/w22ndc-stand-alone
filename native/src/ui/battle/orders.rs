@@ -4,6 +4,7 @@ use w22_protocol::orders::Op::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Command(Op),
+    Harvest,
     Personal(usize),
     Presets,
     Settings,
@@ -29,6 +30,7 @@ impl Tool {
     fn properties(self) -> (&'static str, &'static str, &'static str) {
         let key = match self {
             Self::Command(op) => op,
+            Self::Harvest => return ("loop", "Автосбор", "auto"),
             Self::Personal(_) => return ("spark", "Мой приказ", ""),
             Self::Presets => return ("grid", "Пресеты", ""),
             Self::Settings => return ("gear", "Настройки", ""),
@@ -61,7 +63,7 @@ impl Tool {
             Filter => ("filter", "filter"),
             Pursue => ("focus", "auto"),
             AutoFire => ("attack", ""),
-            Repeat => ("loop", "auto"),
+            Repeat => ("route", ""),
             Stop => ("stop", "stop"),
             Hold => ("hold", "hold"),
             Scan => ("scan", "scan"),
@@ -214,7 +216,7 @@ impl Battle {
                 Do(Filter),
                 Do(Deliver),
                 Do(Stop),
-                Do(Repeat),
+                Tool::Harvest,
                 if gun {
                     Do(Attack)
                 } else if scan {
@@ -376,17 +378,21 @@ impl Battle {
         if !self.selection.is_empty() && !layout.buttons.is_empty() {
             tools[11] = Tool::Personal(0)
         }
+        let alternate = if self.any(v, Collect) && !tools.contains(&Tool::Harvest) {
+            Some(std::mem::replace(&mut tools[6], Tool::Harvest))
+        } else {
+            None
+        };
         let displaced = if self.selection.len() > 1 {
             Some(std::mem::replace(&mut tools[9], Tool::Command(Formation)))
         } else {
             None
         };
         let mut items = self.extras(v, layout, &tools);
-        if let Some(old) = displaced
-            && !items.contains(&old)
-            && !tools.contains(&old)
-        {
-            items.insert(0, old)
+        for old in [alternate, displaced].into_iter().flatten() {
+            if !items.contains(&old) && !tools.contains(&old) {
+                items.insert(0, old)
+            }
         }
         // Keep a single overflow action in the last slot. Longer lists
         // are split into balanced groups, keeping Stop on those pages.
@@ -485,6 +491,54 @@ impl Battle {
             );
             return;
         }
+        if let Some(crew) = v.crew.as_ref().filter(|c| c.observer) {
+            let at = |y: f32, h: f32| {
+                box_at(
+                    area.left() + 10. * s,
+                    area.top() + y * s,
+                    area.width() - 20. * s,
+                    h * s,
+                )
+            };
+            p.left(at(0., 25.), "Наблюдение", bold(14.5 * s), c.accent);
+            p.right(
+                at(0., 25.),
+                format!("Командующих  {}", crew.commanders.len()),
+                font(12. * s),
+                c.soft,
+            );
+            if crew.orders.is_empty() {
+                p.paragraph(
+                    at(38., 64.),
+                    "Видны поле, склад и приказы вашей стороны. Выберите дрон, чтобы изучить его задачи.",
+                    font(13. * s),
+                    c.soft,
+                );
+            }
+            for (i, d) in crew.orders.iter().rev().take(4).enumerate() {
+                let r = at(28. + i as f32 * 23., 22.);
+                let object = if d.unit == 0 {
+                    "Цех".into()
+                } else {
+                    format!("№ {}", d.unit)
+                };
+                let name = box_at(r.left(), r.top(), r.width() * 0.43, r.height());
+                p.clip(name).left(name, &d.name, bold(12.5 * s), c.text);
+                let label = box_at(
+                    name.right() + 3. * s,
+                    r.top(),
+                    r.width() * 0.57 - 3. * s,
+                    r.height(),
+                );
+                p.clip(label).right(
+                    label,
+                    format!("{object}  ·  {}", order_name(d.op)),
+                    font(12. * s),
+                    c.soft,
+                );
+            }
+            return;
+        }
         if self.mode == Some(Formation) {
             self.march_palette(ui, p, area, s, enabled);
             return;
@@ -498,7 +552,9 @@ impl Battle {
                 continue;
             }
             let (ic, label, key) = tool.properties();
-            let key = if tool == Tool::Command(Salvo) && !self.any(v, Attack) {
+            let key = if tool == Tool::Command(Pursue) && self.any(v, Collect) {
+                ""
+            } else if tool == Tool::Command(Salvo) && !self.any(v, Attack) {
                 "attack"
             } else {
                 key
@@ -525,9 +581,18 @@ impl Battle {
                 height - pad,
             );
             let mut active = false;
+            let mut automatic = 0;
             let mut disabled = v.eliminated;
             let mut count = 0;
             match tool {
+                Tool::Harvest => {
+                    for u in self.units(v).filter(|u| usable(u, Collect)) {
+                        count += 1;
+                        automatic += usize::from(self.harvest.enabled(u));
+                    }
+                    active = automatic > 0 && automatic == count;
+                    disabled |= count == 0;
+                }
                 Tool::Command(op) => {
                     count = self.units(v).filter(|u| usable(u, op)).count();
                     disabled |= op.unit() && count == 0 || op == Formation && self.selection.len() < 2;
@@ -567,7 +632,10 @@ impl Battle {
             let hit = p.hit(ui, ("act", i), rect, enabled && !disabled);
             let hot = enabled && !disabled && hit.hovered();
             let dangerous = tool == Tool::Command(Stop);
-            let strong = if dangerous {
+            let mixed = automatic > 0 && automatic < count;
+            let strong = if mixed {
+                c.amber
+            } else if dangerous {
                 c.red
             } else if active {
                 c.good
@@ -578,7 +646,7 @@ impl Battle {
                 c.text
             } else if disabled {
                 c.rule
-            } else if dangerous || active {
+            } else if dangerous || active || mixed {
                 strong
             } else {
                 c.border
@@ -587,6 +655,8 @@ impl Battle {
                 c.raised
             } else if disabled {
                 c.panel
+            } else if tool == Tool::Harvest && (active || mixed) {
+                strong.gamma_multiply(0.20)
             } else if active {
                 c.focused
             } else if dangerous {
@@ -596,7 +666,7 @@ impl Battle {
             };
             let ink = if disabled {
                 c.muted.gamma_multiply(0.52)
-            } else if dangerous || active {
+            } else if dangerous || active || mixed {
                 strong
             } else {
                 c.text
@@ -622,6 +692,25 @@ impl Battle {
                     ink,
                 )
             }
+            if tool == Tool::Harvest {
+                // A tick, dash, or hollow ring stays legible without colour.
+                let at = rect.left_top() + vec2(9., 9.) * s;
+                let mark = if disabled || automatic == 0 {
+                    c.muted
+                } else {
+                    strong
+                };
+                let dot = Stroke::new(1.45 * s, mark);
+                p.p.circle_stroke(at, 4.65 * s, dot);
+                if active {
+                    let bend = at + vec2(-0.55, 1.63) * s;
+                    p.p.line_segment([at - vec2(2.42, 0.41) * s, bend], dot);
+                    p.p.line_segment([bend, at + vec2(2.4, -1.68) * s], dot);
+                } else if mixed {
+                    let r = vec2(2.41 * s, 0.);
+                    p.p.line_segment([at - r, at + r], dot);
+                }
+            }
             let scale = if name.chars().count() > 9 { 10.1 } else { 11.3 };
             let face = bold(scale * s);
             let measure = p.p.layout_no_wrap(name.into(), face, ink);
@@ -643,7 +732,15 @@ impl Battle {
                 );
             }
             if hot {
-                let desc = if count > 0 && self.selection.len() > count {
+                let desc = if tool == Tool::Harvest {
+                    if mixed {
+                        format!("Автосбор у {automatic} из {count} сборщиков. Включить для всех выбранных")
+                    } else if active {
+                        "Автосбор включён. Сборщики сами выбирают ближайшую видимую кучу с подходящим грузом. Нажмите, чтобы выключить.".into()
+                    } else {
+                        "Включить автосбор. Сборщики ищут ближайшую доступную кучу в поле зрения локаторов и учитывают фильтр.".into()
+                    }
+                } else if count > 0 && self.selection.len() > count {
                     format!("{}  ·  {} из {}", name, count, self.selection.len())
                 } else if let Some(b) = custom {
                     b.hint.clone()
@@ -689,6 +786,7 @@ impl Battle {
             }
             if enabled && !disabled && hit.clicked() {
                 match tool {
+                    Tool::Harvest => self.toggle_harvest(v, out),
                     Tool::Command(op) => self.arm(v, op, out),
                     Tool::Personal(n) => self.personal(v, layout, n, out),
                     Tool::Settings => out.push(Action::Open(Page::Settings)),

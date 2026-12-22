@@ -3,7 +3,7 @@
 use super::*;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 
-fn type_into(s: &mut Session, key: &str, value: &str) {
+pub(super) fn type_into(s: &mut Session, key: &str, value: &str) {
     s.click(("text", key));
     s.key(Key::A, true);
     s.frame(vec![Event::Text(value.to_owned())]);
@@ -35,9 +35,7 @@ fn fill_address(s: &mut Session, port: u16) {
     assert_eq!(s.app.connect.port, port.to_string());
     assert_eq!(s.app.connect.guest, name);
     s.wait("orbit frame", |c| {
-        c.reel
-            .as_ref()
-            .is_some_and(|r| r.name == "orbit" && r.texture.is_some())
+        c.reel.as_ref().is_some_and(|r| r.name == "orbit" && r.ready())
     });
     s.capture("61-connect");
 }

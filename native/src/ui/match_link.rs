@@ -118,7 +118,16 @@ impl Notice {
 
 fn player(room: &Room, side: usize) -> String {
     let color = messages::side(side);
-    let Some(row) = room.members.iter().find(|r| r.side == side) else {
+    if room
+        .members
+        .iter()
+        .filter(|r| r.side == side && !r.observer)
+        .count()
+        > 1
+    {
+        return format!("Сторона  ·  {color}");
+    }
+    let Some(row) = room.members.iter().find(|r| r.side == side && !r.observer) else {
         return color.into();
     };
     format!("{color}  ·  {}", row.name)
@@ -136,6 +145,7 @@ pub(super) struct Link {
     pauses: u32,
     waited: Duration,
     scroll: f32,
+    roster_scroll: f32,
     path: Option<PathBuf>,
 }
 

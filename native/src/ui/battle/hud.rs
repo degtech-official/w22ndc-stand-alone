@@ -284,7 +284,7 @@ fn next_action(u: &Unit) -> (&'static str, &'static str) {
     } else if !u.cargo.is_empty() || u.systems.metal + u.systems.electronics > 0 && usable(u, UnloadRaw) {
         ("ПКМ по цеху", "Сдать груз на склад")
     } else if usable(u, Collect) {
-        ("ПКМ по куче деталей", "Рейсы повторяются")
+        ("ПКМ по куче деталей", "Ехать к этой куче")
     } else if u.body.air {
         (
             "ПКМ по карте — лететь",
@@ -378,7 +378,7 @@ impl Battle {
             rect
         };
         let name = room
-            .and_then(|m| m.members.iter().find(|row| row.side == v.side))
+            .and_then(|m| m.members.get(m.seat))
             .map_or("Игрок", |m| m.name.as_str());
         let mark = cell(6., 95.);
         p.icon(
@@ -389,18 +389,53 @@ impl Battle {
         );
         let text = cut(mark, 23. * s, 71. * s);
         p.clip(text).left(text, name, bold(12.5 * s), c.text);
-        item(
+        let watching = room.is_some_and(|r| r.mode == w22_protocol::wire::Mode::Replay);
+        let mut team = "Полное уничтожение".to_owned();
+        let mut ballot = false;
+        if watching {
+            team = "Повтор".into()
+        } else if let Some(crew) = &v.crew {
+            if crew.observer {
+                team = format!("Зритель  ·  {}", messages::side(v.side))
+            } else if crew.votes() > 0 {
+                ballot = true;
+                team = format!(
+                    "Сдача  {}/{}  ·  {} с",
+                    crew.votes(),
+                    crew.commanders.len(),
+                    crew.vote_seconds
+                );
+            } else if crew.commanders.len() > 1 {
+                team = format!("Командующих  {}", crew.commanders.len());
+            }
+        }
+        let block = item(
             100.,
             180.,
             "flag",
-            if replay {
-                "Повтор"
-            } else {
-                "Полное уничтожение"
-            },
+            &team,
             String::new(),
-            c.accent,
+            if ballot { c.amber } else { c.accent },
         );
+        if let Some(crew) = v.crew.as_ref().filter(|_| !watching) {
+            let hit = p.hit(ui, "team-hud", block, enabled);
+            if hit.clicked() && enabled {
+                out.push(Action::Open(if ballot {
+                    Page::Pause
+                } else {
+                    Page::MatchNetwork
+                }));
+            }
+            let mut list = crew
+                .commanders
+                .iter()
+                .map(|q| format!("{}{}", q.name, if q.agrees { "  ·  за сдачу" } else { "" }))
+                .collect::<Vec<_>>();
+            if ballot {
+                list.push("Открыть голосование".into())
+            }
+            hit.on_hover_text(list.join("\n"));
+        }
         let center = item(
             280.,
             183.,
@@ -476,7 +511,7 @@ impl Battle {
             )
         });
         let status = cell(1331., w - 1498.);
-        let latency = if replay {
+        let latency = if watching {
             "Запись".into()
         } else if !network {
             "Локально".into()
@@ -486,7 +521,7 @@ impl Battle {
             room.and_then(|m| {
                 m.members
                     .iter()
-                    .filter(|row| !row.left && row.side != m.local)
+                    .filter(|row| !row.left && !row.observer)
                     .filter_map(|row| row.ms)
                     .max()
             })
@@ -851,7 +886,11 @@ impl Battle {
             p.left(h, "Управление", bold(13.9 * s), c.text);
             p.paragraph(
                 Rect::from_min_max(row(r, s, 1).min, r.max),
-                "Выберите машину или обведите отряд рамкой. Правая кнопка мыши задаёт приказ.",
+                if replay {
+                    "Выберите машину, чтобы посмотреть её состояние и приказы."
+                } else {
+                    "Выберите машину или обведите отряд рамкой. Правая кнопка мыши задаёт приказ."
+                },
                 font(12.1 * s),
                 c.soft,
             );
@@ -959,7 +998,8 @@ impl Battle {
             "Удержание"
         } else {
             match u.program {
-                Some(program) if program.op == Collect && program.repeat => "Автосбор",
+                Some(program) if program.assisted => "Автосбор",
+                Some(program) if program.op == Collect && program.repeat => "По маршруту",
                 Some(program) => order_name(program.op),
                 None => "Сейчас",
             }
@@ -1484,6 +1524,31 @@ impl Battle {
                 s,
             )
         };
+        let subject = match self.focus {
+            Some(Focus::Unit(id)) if self.selection.len() == 1 => Some(id),
+            Some(Focus::Workshop) => Some(0),
+            _ => None,
+        };
+        if let Some(crew) = v.crew.as_ref()
+            && let Some(d) = subject.and_then(|id| crew.last(id))
+            && (crew.observer || crew.commanders.len() > 1 || d.seat != crew.seat)
+        {
+            let box_ = box_at(area.left(), f.bottom.top() - 29. * s, 315. * s, 25. * s);
+            p.p.rect_filled(box_, 4. * s, c.panel);
+            p.icon("user", box_.left_center() + vec2(13. * s, 0.), 13. * s, c.accent);
+            let name = if d.seat == crew.seat {
+                "Вы"
+            } else {
+                d.name.as_str()
+            };
+            let line = cut(box_, 25. * s, box_.width() - 30. * s);
+            p.clip(line).left(
+                line,
+                format!("{name}  ·  {}  ·  {}", order_name(d.op), clock(d.tick)),
+                bold(12. * s),
+                c.text,
+            );
+        }
         self.selection_panel(ui, p, panel(0., 0., -13.), s, v, enabled);
         self.task_panel(ui, p, panel(1., -13., -2.), s, v, enabled, replay, out);
         self.industry(
@@ -1501,7 +1566,18 @@ impl Battle {
         }
         let commands = Rect::from_min_max(pos2(right, area.top()), area.max);
         self.orders(
-            ui, p, commands, s, v, profile, layout, enabled, replay, paused, rate, out,
+            ui,
+            p,
+            commands,
+            s,
+            v,
+            profile,
+            layout,
+            enabled,
+            room.is_some_and(|r| r.mode == w22_protocol::wire::Mode::Replay),
+            paused,
+            rate,
+            out,
         );
     }
 }

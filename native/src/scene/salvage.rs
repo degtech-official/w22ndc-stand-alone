@@ -1,6 +1,7 @@
 //! Client-side animation of an observed transfer. The filtered view is
 //! authoritative: an approach can close the fingers, never take the item.
 use super::{
+    freight::Pack,
     gpu::Gpu,
     layout::{Catalog, Hold, Mount},
     mesh::Key,
@@ -186,7 +187,12 @@ impl Salvage {
                 let Some(t) = slot else { continue };
                 if !active {
                     *slot = None;
-                } else if u.cargo.iter().any(|c| c.id == t.item) {
+                } else if let Some(index) = u.cargo.iter().position(|c| c.id == t.item) {
+                    if u.cargo[index].tow {
+                        *slot = None;
+                        continue;
+                    }
+                    t.lane = index;
                     t.confirm(tick, prev);
                     if t.received.is_some_and(|n| tick - n > 86 + BATCH) {
                         *slot = None
@@ -243,7 +249,10 @@ impl Salvage {
                     .into_iter()
                     .flatten()
                     .flatten()
-                    .find(|t| !t.kind.spec().tow && t.received.is_some_and(|step| step >= prev));
+                    .find(|t| {
+                        t.received.is_some_and(|step| step >= prev)
+                            && u.cargo.iter().any(|e| e.id == t.item && !e.tow)
+                    });
                 let off = (!active)
                     .then(|| {
                         view.log
@@ -289,6 +298,10 @@ impl Salvage {
             let Some(item) = pile.top.iter().chain(&pile.items).find(|e| e.id == task.pick) else {
                 continue;
             };
+            // A wagon is animated by the hitch. Never show a second copy in a claw.
+            if w22_protocol::carrying::load(u, *item) == Some(true) {
+                continue;
+            }
             let arms = enabled(u);
             if !arms.contains(&true) {
                 continue;
@@ -355,6 +368,7 @@ pub(super) struct Arm {
     roll: f32,
     close: f32,
     socket: Mat4,
+    pub slide: Vec3,
 }
 
 fn solve(at: Vec3, pitch: f32, last: f32) -> [f32; 4] {
@@ -376,7 +390,36 @@ fn solve(at: Vec3, pitch: f32, last: f32) -> [f32; 4] {
 }
 
 impl Arm {
+    #[cfg(test)]
     fn new(g: Grip, side: f32, bottom: f32, dock: Option<Vec3>) -> Self {
+        Self::pose(
+            g,
+            side,
+            bottom,
+            dock.unwrap_or(Vec3::new(-1.78, -0.5, -side)),
+            START,
+            FRAC_PI_2,
+        )
+    }
+    fn place(g: Grip, mount: &Mount, bottom: f32, hold: Hold, pack: Pack) -> (Self, Vec3) {
+        let target = pack.seat(hold, g.lane) + Vec3::Y * bottom;
+        let end = mount.matrix().inverse().transform_point3(target) - SOCKET;
+        // A short arm rides on a telescopic guide to reach the rear drawer.
+        // Leave elbow travel for a vertical descent onto the actual floor.
+        let mut dock = end;
+        let reach = (2.095_f32.powi(2) - end.z * end.z).max(0.).sqrt();
+        dock.x = dock.x.clamp(-reach, reach);
+        dock.y = dock.y.clamp(-1.43, 0.21);
+        let mut start = START;
+        start.y = start
+            .y
+            .max((bottom + 0.12 * mount.scale - mount.at[1]) / mount.scale - SOCKET.y);
+        let mut arm = Self::pose(g, mount.at[2].signum(), bottom, dock, start, pack.angle());
+        let rail = ease(g.elapsed, 13., 32.) - ease(g.elapsed, 57., 76.);
+        arm.slide = (end - dock) * rail;
+        (arm, start)
+    }
+    fn pose(g: Grip, side: f32, bottom: f32, end: Vec3, start: Vec3, orientation: f32) -> Self {
         // Swing around the outside of each track. Crossing the centre line
         // before clearing the hull would pass through the other shoulder.
         let t = g.elapsed;
@@ -385,19 +428,14 @@ impl Arm {
         let lower = ease(t, 33., 43.) - ease(t, 50., 60.);
         let high = lift - lower;
         let turn = ease(t, 8., 34.) - ease(t, 59., 79.);
-        let (end, angle, twist) = if let Some(at) = dock {
-            let angle = -side * (side * at.z).atan2(at.x).rem_euclid(TAU);
-            let turn_back = if side > 0. { TAU } else { 0. };
-            (at, angle, FRAC_PI_2 - angle - turn_back)
-        } else {
-            (Vec3::new(1.09, -0.15 + bottom / 0.858, 0.), side * 0.95, 0.)
-        };
+        let angle = -side * (side * end.z).atan2(end.x).rem_euclid(TAU);
+        let twist = (orientation - angle + TAU * 0.5).rem_euclid(TAU) - TAU * 0.5;
         let yaw = angle * turn;
         let roll = twist * turn;
         let pitch = -0.11 * high * (1. - turn);
         let last = -0.805 * (1. - lift) + (-0.095 + 0.55 * extend) * high - 0.44 * lower;
-        let radius = START.x * (1. - lift) + 1.33 * (lift - extend) + end.x.hypot(end.z) * extend;
-        let vertical = START.y * (1. - lift) + (0.26 + 0.38 * bottom) * high + end.y * lower;
+        let radius = start.x * (1. - lift) + 1.33 * (lift - extend) + end.x.hypot(end.z) * extend;
+        let vertical = start.y * (1. - lift) + (0.26 + 0.38 * bottom) * high + end.y * lower;
         let point = Vec3::new(radius * yaw.cos(), vertical, -radius * yaw.sin());
         let angles = solve(point, pitch, last);
         let folded = [0.26 * 0.61, -0.66 * 0.61, 0.21 * 0.61, 0.19 * 0.61];
@@ -406,6 +444,7 @@ impl Arm {
             yaw: yaw * g.reach,
             roll: roll * g.reach,
             close: g.close,
+            slide: Vec3::ZERO,
             socket: Mat4::from_translation(point)
                 * Mat4::from_rotation_y(yaw)
                 * Mat4::from_rotation_z(pitch)
@@ -462,6 +501,7 @@ pub fn fits(size: Vec3, kind: Part) -> bool {
     size.x <= 0.89 && size.z <= 0.432 && size.y <= 0.46 && !kind.spec().tow
 }
 
+#[cfg(test)]
 fn berth(m: &Mount, bottom: f32, hold: Hold, side: f32) -> Vec3 {
     m.matrix()
         .inverse()
@@ -479,23 +519,38 @@ impl Grip {
         lod: u8,
         ppm: f32,
         hold: Hold,
+        tint: Vec3,
     ) -> Arm {
-        let key = self.kind.key();
-        let size = Vec3::from(book.envelopes[key]);
+        let pack = hold.package(book, self.kind);
+        let size = if pack.turn {
+            Vec3::new(pack.size.z, pack.size.y, pack.size.x)
+        } else {
+            pack.size
+        };
         let ratio = mount.scale / 0.858;
-        let cpu = self.kind == Part::Cpu && (ratio - 1.).abs() < 0.01;
-        // The bare processor fits the jaws. Other small parts travel below
-        // a lifting eye. Heavy loads stay with the vehicle's observed tow rig.
-        let base = if cpu { 0.022 } else { 0.097 * ratio + size.y };
-        let portable = fits(size, self.kind) && hold.feed() && mount.slot.starts_with("shoulder");
-        let bottom = if portable { base } else { 0.022 };
-        let dock = portable.then(|| berth(mount, bottom, hold, if self.lane == 0 { -1. } else { 1. }));
-        let arm = Arm::new(self, mount.at[2].signum(), bottom, dock);
-        if ppm * mount.scale < 16. || mount.scale < 0.44 || !portable {
+        let cpu = pack.kind == Some(Part::Cpu) && (ratio - 1.).abs() < 0.01;
+        let bottom = if cpu { 0.022 } else { 0.097 * ratio + size.y };
+        let (arm, start) = Arm::place(self, mount, bottom, hold, pack);
+        let root = matrix * Mat4::from_translation(SOCKET);
+        let carriage = root * Mat4::from_translation(arm.slide);
+        if arm.slide.length_squared() > 0.0001 {
+            let from = root.transform_point3(Vec3::ZERO);
+            let to = carriage.transform_point3(Vec3::ZERO);
+            super::motion::bar(gpu, from, to, 0.083 * mount.scale, Vec3::splat(0.25), 1., false);
+            super::motion::bar(
+                gpu,
+                from,
+                from.lerp(to, 0.52),
+                0.122 * mount.scale,
+                tint,
+                1.,
+                false,
+            );
+        }
+        if ppm * hold.style.size().width < 12. {
             return arm;
         }
-        let root = matrix * Mat4::from_translation(SOCKET);
-        let part = root * arm.socket * Mat4::from_scale(Vec3::splat(1. / mount.scale));
+        let part = carriage * arm.socket * Mat4::from_scale(Vec3::splat(1. / mount.scale));
         let translate = |x, y, z| Mat4::from_translation(Vec3::new(x, y, z));
         let steel = Vec3::new(0.255, 0.276, 0.326);
         let ochre = Vec3::new(0.87, 0.45, 0.092);
@@ -512,9 +567,9 @@ impl Grip {
         // for the pads. Their reference is fixed while the wrist rises.
         if self.elapsed < 12. {
             let level = 1. - ease(self.elapsed, 5., 12.);
-            let extent = size.x * 0.64 + 0.97;
-            let edge = root * Mat4::from_translation(START) * Mat4::from_scale(Vec3::splat(1. / mount.scale));
-            let ground = -0.67;
+            let extent = size.x * 0.64 + 0.97 * ratio;
+            let edge = root * Mat4::from_translation(start) * Mat4::from_scale(Vec3::splat(1. / mount.scale));
+            let ground = -mount.matrix().transform_point3(start + SOCKET).y;
             let top = ground + (-bottom - ground) * level;
             for sign in [-1., 1.] {
                 let z = sign * size.z * 0.245;
@@ -526,11 +581,16 @@ impl Grip {
                     steel,
                 );
             }
-            let support = edge * translate(0.244, ground - 0.105, 0.);
+            let support = edge * translate(0.244 * ratio, ground - 0.105 * ratio, 0.);
             let pile = Key::model("pile-1", 0);
             gpu.draw(
                 &pile,
-                support * Mat4::from_scale(Vec3::new(0.28, (top - ground + 0.09) / 1.49, 0.177)),
+                support
+                    * Mat4::from_scale(Vec3::new(
+                        0.28 * ratio,
+                        (top - ground + 0.09 * ratio) / 1.49,
+                        0.177 * ratio,
+                    )),
                 Vec3::ONE,
                 0.,
                 1.,
@@ -565,12 +625,12 @@ impl Grip {
                     );
                 }
             }
-            gpu.draw(
-                &Key::model(key, if ppm * size.x > 40. { lod.min(1) } else { 0 }),
+            pack.draw(
+                gpu,
                 holder * translate(0., -bottom, 0.),
-                Vec3::ONE,
-                0.,
-                1.,
+                tint,
+                lod > 0 && ppm >= 30.,
+                ppm,
             );
         }
         arm
@@ -580,6 +640,89 @@ impl Grip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_grippers_deliver_to_the_actual_slot_for_every_bed_and_part() {
+        use w22_protocol::catalog::{PARTS, Part::*};
+        let catalog = Catalog::read();
+        let mut count = 0;
+        for frame in [HullXs, HullS, HullM, HullL] {
+            for armed in [false, true] {
+                if armed && matches!(frame, HullXs | HullS) {
+                    continue;
+                }
+                let mut parts = vec![frame, Cpu, Wave, Manipulator, Manipulator, Cell];
+                if armed {
+                    parts.extend([GunMedium, AmmoMedium]);
+                }
+                let rig = catalog.assemble(&parts).unwrap();
+                let hold = rig.hold;
+                let d = hold.style.size();
+                let arms: Vec<_> = rig.stations.iter().filter(|m| m.key == "manipulator").collect();
+                assert_eq!(arms.len(), 2);
+                for mount in arms {
+                    for lane in 0..hold.style.lanes() {
+                        for kind in PARTS {
+                            let package = hold.package(&catalog, kind);
+                            let at = package.seat(hold, lane);
+                            let half = package.size * 0.5;
+                            let ratio = mount.scale / 0.858;
+                            let base = if package.kind == Some(Cpu) && (ratio - 1.).abs() < 0.01 {
+                                0.022
+                            } else {
+                                0.097 * ratio + package.size.y
+                            };
+                            assert!(
+                                at.x + half.x <= hold.front.x + 0.0001
+                                    && at.x - half.x >= hold.front.x - d.length
+                            );
+                            assert!(at.z.abs() + half.z <= d.width * 0.5);
+                            let expected =
+                                Mat4::from_translation(at) * Mat4::from_rotation_y(package.angle());
+                            for elapsed in [
+                                0., 8., 13., 18., 23., 28., 33., 36., 39., 41., 42., 43., 49., 50., 52., 55.,
+                                58.,
+                            ] {
+                                let g = Grip {
+                                    elapsed,
+                                    lane,
+                                    item: 1,
+                                    kind,
+                                    close: 1.,
+                                    reach: 1.,
+                                };
+                                let (arm, _) = Arm::place(g, mount, base, hold, package);
+                                let mut tip = arm.joint("Link 1");
+                                for i in 0..3 {
+                                    tip =
+                                        tip * Mat4::from_translation(
+                                            (LENGTH[i] * Vec2::from_angle(HOME[i])).extend(0.),
+                                        ) * arm.joint(["Link 2", "Link 3", "Wrist"][i]);
+                                }
+                                let end = tip.transform_point3((PALM * Vec2::from_angle(HOME[3])).extend(0.));
+                                assert!(
+                                    end.distance(arm.socket.transform_point3(Vec3::ZERO)) < 0.00005,
+                                    "unreachable {frame:?} {armed} {kind:?} {lane} {elapsed}"
+                                );
+                                if (43.0..=50.).contains(&elapsed) {
+                                    let cargo = mount.matrix()
+                                        * Mat4::from_translation(arm.slide + SOCKET)
+                                        * arm.socket
+                                        * Mat4::from_scale(Vec3::splat(1. / mount.scale))
+                                        * Mat4::from_translation(-Vec3::Y * base);
+                                    assert!(
+                                        cargo.abs_diff_eq(expected, 0.00002),
+                                        "{frame:?} {armed} {kind:?} {lane}"
+                                    );
+                                }
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 7 * 2 * PARTS.len());
+    }
     #[test]
     fn floor_holds_its_current_position_when_a_transfer_reverses() {
         let mut d = Deployment::initial(false);

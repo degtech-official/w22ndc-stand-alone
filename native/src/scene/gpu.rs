@@ -36,6 +36,7 @@ struct Model {
     parts: Vec<Batch>,
     origin: Mat4,
     last_used: u64,
+    last_drawn: u64,
 }
 
 impl Model {
@@ -81,6 +82,7 @@ impl Model {
             parts,
             origin: src.origin,
             last_used: 0,
+            last_drawn: 0,
         })
     }
     fn issue_links(&self, pass: &mut RenderPass<'_>, links: &Range<u32>) {
@@ -374,6 +376,19 @@ impl Gpu {
         }
         false
     }
+    fn fallback(&self, key: &Key) -> Option<Key> {
+        key.substitute(|candidate| self.geometry.get(candidate).map(|m| m.last_drawn))
+    }
+    // Animation must use the node hierarchy of the mesh we actually draw.
+    pub(super) fn mounted(&mut self, name: &str, lod: u8) -> (Key, u8) {
+        let key = Key::model(name, lod);
+        if !self.ready(&key)
+            && let Some(other @ Key::Model(_, actual)) = self.fallback(&key)
+        {
+            return (other, actual);
+        }
+        (key, lod)
+    }
     pub fn draw(&mut self, k: &Key, world: Mat4, tint: Vec3, kind: f32, alpha: f32) {
         self.articulate(k, world, tint, Vec4::new(kind, alpha, 0., 0.), |n| n.local);
     }
@@ -385,24 +400,18 @@ impl Gpu {
         flags: Vec4,
         mut pose: impl FnMut(&Node) -> Mat4,
     ) -> bool {
-        let fallback;
+        let alternate;
         let key = if self.ready(key) {
             key
-        } else if let Key::Model(name, lod) = key
-            && *lod > 0
-        {
-            fallback = Key::model(name, 0);
-            if self.geometry.contains_key(&fallback) {
-                &fallback
-            } else {
-                self.incomplete |= !self.missing.contains(key);
-                return false;
-            }
+        } else if let Some(resident) = self.fallback(key) {
+            alternate = resident;
+            &alternate
         } else {
             self.incomplete |= matches!(key, Key::Model(..)) && !self.missing.contains(key);
             return false;
         };
         let m = self.geometry.get_mut(key).unwrap();
+        m.last_drawn = self.serial;
         m.last_used = self.serial;
         let alpha = (flags.y < 0.999 || (2.5..5.5).contains(&flags.x)) as usize;
         let root = world * m.origin;

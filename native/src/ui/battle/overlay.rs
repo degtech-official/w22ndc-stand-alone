@@ -257,7 +257,16 @@ impl Battle {
             }
         }
     }
-    pub(super) fn overlay(&self, ui: &Ui, v: &View, pen: &Pen<'_>, frame: &Sample, r: Frames, replay: bool) {
+    pub(super) fn overlay(
+        &self,
+        ui: &Ui,
+        v: &View,
+        pen: &Pen<'_>,
+        frame: &Sample,
+        r: Frames,
+        replay: bool,
+        loading: &std::collections::BTreeSet<Id>,
+    ) {
         let s = r.s;
         let p = &pen.clip(r.area);
         let cam = &self.cam;
@@ -592,7 +601,7 @@ impl Battle {
             let at = cam.project(b.at, b.lift + b.height / 2);
             let eye = cam.project(b.at, b.lift);
             let radius = (b.radius as f32 * cam.scale * 1.12).max(10. * s);
-            if cam.icons {
+            if cam.icons || loading.contains(&b.id) {
                 symbol(p, at, mark, 10. * s, ink, selected);
                 continue;
             }

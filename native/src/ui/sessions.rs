@@ -8,7 +8,9 @@ pub(super) struct Sessions {
     pub resume: bool,
     pub(super) show_report: bool,
     confirm_leave: bool,
+    confirm_surrender: bool,
     requested: bool,
+    pub(super) rematch_closed: bool,
     pub saved: Option<String>,
     index: usize,
     offset: f32,
@@ -25,6 +27,7 @@ fn number(n: i64) -> String {
 impl Client {
     pub(super) fn pause_game(&mut self) {
         self.sessions.confirm_leave = false;
+        self.sessions.confirm_surrender = false;
         self.sessions.resume = self
             .room
             .as_ref()
@@ -35,7 +38,9 @@ impl Client {
         }
     }
     pub(super) fn unpause(&mut self) -> bool {
-        if std::mem::take(&mut self.sessions.confirm_leave) {
+        if std::mem::take(&mut self.sessions.confirm_leave)
+            || std::mem::take(&mut self.sessions.confirm_surrender)
+        {
             return false;
         }
         if std::mem::take(&mut self.sessions.resume) {
@@ -48,7 +53,21 @@ impl Client {
         let replay = room.mode == Mode::Replay;
         let online = matches!(room.mode, Mode::Join | Mode::Host);
         let seed = room.seed.clone();
-        let confirm = self.sessions.confirm_leave;
+        let crew = self.view.as_ref().and_then(|v| v.crew.as_ref());
+        let observer = room.observer();
+        let count = crew.map_or(0, |c| c.commanders.len());
+        let votes = crew.map_or(0, |c| c.votes());
+        let seconds = crew.map_or(0, |c| c.vote_seconds);
+        let voted = crew.is_some_and(|c| c.voted());
+        let may_vote = online
+            && !observer
+            && count > 0
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.eliminated && v.finished.is_none());
+        let surrender = self.sessions.confirm_surrender && may_vote;
+        let confirm = self.sessions.confirm_leave || surrender;
         let (c, s) = (p.c, p.s);
         let card = p.page(520., if confirm { 270. } else { 480. });
         p.card(card);
@@ -57,7 +76,13 @@ impl Client {
         if confirm {
             p.left(
                 row(0., 42.),
-                if online {
+                if surrender {
+                    if count > 1 {
+                        "Голосовать за сдачу?"
+                    } else {
+                        "Сдаться?"
+                    }
+                } else if online {
                     "Покинуть матч?"
                 } else {
                     "Завершить тренировку?"
@@ -65,8 +90,18 @@ impl Client {
                 title(28. * s),
                 c.text,
             );
-            let note = if online {
-                "Ваша сторона выйдет из игры. Остальные участники смогут продолжить матч. Локальная запись останется в повторах."
+            let note = if surrender {
+                if count > 1 {
+                    "Сторона сдастся, если за 30 секунд согласятся все её командующие. До этого вы можете отозвать голос."
+                } else {
+                    "Вы единственный командующий. Ваша сторона сразу проиграет."
+                }
+            } else if online && (observer || count == 0) {
+                "Вы завершите просмотр. Остальные участники продолжат матч."
+            } else if online && count > 1 {
+                "Вы покинете матч. Союзники продолжат управлять всеми дронами и цехом."
+            } else if online {
+                "Вы последний командующий. При выходе ваша сторона проиграет, даже если с ней остались наблюдатели."
             } else {
                 "Тренировка закончится. Её можно будет посмотреть в повторах или заново начать партию с тем же сидом."
             };
@@ -81,17 +116,33 @@ impl Client {
                 "Остаться",
                 Kind::Primary,
             ) {
-                self.sessions.confirm_leave = false
+                self.sessions.confirm_leave = false;
+                self.sessions.confirm_surrender = false;
             }
             if p.button(
                 ui,
                 "confirm-leave",
                 box_at(rect.right() - half, rect.top(), half, rect.height()),
                 "power",
-                "Завершить",
-                Kind::Danger,
+                if surrender && count > 1 {
+                    "Голосовать"
+                } else if surrender {
+                    "Сдаться"
+                } else {
+                    "Выйти"
+                },
+                if surrender && self.link.is_waiting() {
+                    Kind::Disabled
+                } else {
+                    Kind::Danger
+                },
             ) {
-                self.request(Request::Leave);
+                if surrender {
+                    self.local_input(Order::new(Op::Resign));
+                    self.sessions.confirm_surrender = false;
+                } else {
+                    self.request(Request::Leave);
+                }
             }
             return;
         }
@@ -184,6 +235,48 @@ impl Client {
                 self.rate.ilog2() as usize,
             ) {
                 self.request(Request::Speed { rate: 1 << i });
+            }
+        } else if may_vote {
+            let at = row(158., 40.);
+            let half = at.width() / 2. - 5. * s;
+            if p.button(
+                ui,
+                "assistant",
+                box_at(at.left(), at.top(), half, at.height()),
+                "ai",
+                "Нейросеть",
+                Kind::Normal,
+            ) {
+                self.push(Page::Assistant)
+            }
+            let label = if voted {
+                format!("Отозвать  {votes}/{count}  ·  {seconds} с")
+            } else if votes > 0 {
+                format!("За сдачу  {votes}/{count}  ·  {seconds} с")
+            } else if count > 1 {
+                "Голосовать за сдачу".into()
+            } else {
+                "Сдаться".into()
+            };
+            if p.button(
+                ui,
+                "surrender",
+                box_at(at.right() - half, at.top(), half, at.height()),
+                "flag",
+                &label,
+                if self.link.is_waiting() {
+                    Kind::Disabled
+                } else if votes > 0 {
+                    Kind::Active
+                } else {
+                    Kind::Normal
+                },
+            ) {
+                if voted {
+                    self.local_input(Order::new(Op::Resign).toggle(false))
+                } else {
+                    self.sessions.confirm_surrender = true
+                }
             }
         } else if p.button(ui, "assistant", row(158., 40.), "ai", "Нейросеть", Kind::Normal) {
             self.push(Page::Assistant)
@@ -430,7 +523,9 @@ impl Client {
         }
         let a = col(494., 45.);
         let again = box_at(x, a.top(), 225. * s, a.height());
-        let next = if self.sessions.requested {
+        let next = if self.sessions.rematch_closed {
+            "Комната закрыта"
+        } else if self.sessions.requested {
             "Ждём участников"
         } else if replay {
             "Смотреть снова"
@@ -443,7 +538,7 @@ impl Client {
             again,
             "redo",
             next,
-            if self.sessions.requested {
+            if self.sessions.requested || self.sessions.rematch_closed {
                 Kind::Disabled
             } else {
                 Kind::Primary
@@ -466,7 +561,14 @@ impl Client {
             self.sessions.open_library = replay;
             self.request(Request::Leave);
         }
-        if self.sessions.requested {
+        if self.sessions.rematch_closed {
+            p.left(
+                col(555., 33.),
+                "Чтобы посмотреть новую партию, запросите новое приглашение.",
+                font(13. * s),
+                c.soft,
+            );
+        } else if self.sessions.requested {
             p.left(
                 col(555., 33.),
                 "Новый матч начнётся после подтверждения готовности.",

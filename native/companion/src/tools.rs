@@ -124,13 +124,13 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "observe_side",
-            "Current role, side, tick, controls, resources, own units, observed objects, visible aim circles and local air-defense locks. Missing contacts are not tracked.",
+            "Current role, side, tick, controls, resources, own units (autoCollect is the shared setting, null without a working manipulator), observed objects, visible aim circles and local air-defense locks. In multiplayer crew gives your seat, observer status, own commanders, votes and last accepted orders. No invitation codes.",
             none(),
             true,
         ),
         tool(
             "observe_units",
-            "Own units, parts, cargo, tasks and radio. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
+            "Own units, parts, cargo, tasks, radio and autoCollect as in observe_side. program.assisted marks a trip chosen by automatic collection. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
             page(),
             true,
         ),
@@ -142,7 +142,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_piles",
-            "Known deposits, inspection results and salvage visible to this side.",
+            "Known deposits, inspection results and salvage. visible is current locator coverage. A stored observation or a gripper report alone does not start automatic collection.",
             page(),
             true,
         ),
@@ -193,9 +193,18 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "order_status",
-            "Recent local orders, observed results and events. PARKED leaves carts, LIFTED frees the vehicle, DELIVERED or UNLOADED means stock received. BERTH and CARRIER resume automatically.",
+            "Personal receipts, own crew including order authors, observed results and events. COMMAND_CONFLICT means a teammate already used the same device in this window. Observers cannot issue orders. PARKED leaves carts, LIFTED frees the vehicle, DELIVERED or UNLOADED means stock received. BERTH and CARRIER resume automatically.",
             none(),
             true,
+        ),
+        tool(
+            "set_auto_collect",
+            "Full control only. Enable or disable automatic trips for your collectors. Shared by all commanders, enabled by default. Use a recent observation tick. Read autoCollect again after synchronization. Does not cancel a manual trip.",
+            obj(
+                json!({"units":array(id(),1,420),"enabled":{"type":"boolean"},"tick":integer(0,i64::MAX)}),
+                &["units", "enabled", "tick"],
+            ),
+            false,
         ),
         tool(
             "set_group",

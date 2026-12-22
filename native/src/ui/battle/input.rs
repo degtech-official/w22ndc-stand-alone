@@ -46,6 +46,36 @@ impl Battle {
             self.focus = focus
         }
     }
+    fn click_unit(&mut self, v: &View, id: Id, extend: bool, double: bool) {
+        let repeated = self.last_clicked.replace(id) == Some(id);
+        if !double || !repeated {
+            self.choose(Some(Focus::Unit(id)), extend);
+            return;
+        }
+        let Some(clicked) = v.unit(id) else { return };
+        let mut keep = if extend {
+            std::mem::take(&mut self.selection)
+        } else {
+            Vec::new()
+        };
+        self.choose(Some(Focus::Unit(id)), false);
+        if let Some(parts) = self.presets.get(&id) {
+            self.selection.extend(
+                v.units
+                    .iter()
+                    .filter(|u| {
+                        u.body.id != id
+                            && u.body.side == v.side
+                            && u.name == clicked.name
+                            && u.hull == clicked.hull
+                            && self.presets.get(&u.body.id) == Some(parts)
+                    })
+                    .map(|u| u.body.id),
+            );
+        }
+        keep.retain(|other| !self.selection.contains(other));
+        self.selection.append(&mut keep);
+    }
     pub(super) fn jump(&mut self, v: &View, focus: Focus, select: bool) {
         if let Some(at) = Self::where_is(v, Some(focus)) {
             self.cam.jump(at);
@@ -261,6 +291,7 @@ impl Battle {
                 "stock" if !replay && !v.eliminated => self.toggle_watch(),
                 "workshop" if !replay => out.push(Action::Open(Page::Workshop)),
                 _ if replay => {}
+                "auto" if self.any(v, Op::Collect) => self.toggle_harvest(v, out),
                 _ => {
                     let op = match name {
                         "move" => Op::Move,
@@ -272,7 +303,7 @@ impl Battle {
                         "patrol" => Op::Patrol,
                         "hold" => Op::Hold,
                         "stop" => Op::Stop,
-                        "auto" => self.automatic(v),
+                        "auto" => Op::Pursue,
                         "collect" => Op::Collect,
                         "scan" => Op::Scan,
                         "inspect" => Op::Inspect,
@@ -454,25 +485,54 @@ impl Battle {
         let right = response.clicked_by(Secondary) || (left && alternate);
         if left && !right && self.mode.is_none() {
             let double = response.double_clicked_by(Primary);
-            if self.hover == Some(Focus::Workshop) && !replay {
-                self.choose(self.hover, false);
-                out.push(Action::Open(Page::Workshop))
+            if let Some(Focus::Unit(id)) = self.hover {
+                self.click_unit(v, id, m.shift, double);
             } else {
-                self.choose(self.hover, m.shift);
-                if double && let Some(unit) = self.lead(v) {
-                    let hull = unit.hull;
-                    self.selection = v
-                        .units
-                        .iter()
-                        .filter(|u| u.hull == hull && self.cam.contains(u.body.at, 0))
-                        .map(|u| u.body.id)
-                        .collect()
+                self.last_clicked = None;
+                if self.hover == Some(Focus::Workshop) && !replay {
+                    self.choose(self.hover, false);
+                    out.push(Action::Open(Page::Workshop))
+                } else {
+                    self.choose(self.hover, m.shift);
                 }
             }
         } else if (left || right) && !replay {
             self.execute(v, self.hover, self.cam.pick(mouse), m.shift, out)
         }
     }
+}
+
+#[cfg(all(test, debug_assertions))]
+pub(in crate::ui) fn check_selection(sample: &View) {
+    // A copy of the first observation, kept out of the match and journal.
+    let mut v = sample.clone();
+    v.units = vec![sample.units[0].clone(); 2];
+    v.units[0].body.id = 101;
+    v.units[1].body.id = 102;
+    let mut other = v.units[0].clone();
+    other.body.id = 103;
+    other.name.push_str(" II");
+    v.units.push(other);
+    let mut variant = v.units[0].clone();
+    variant.body.id = 104;
+    variant.parts.pop();
+    v.units.push(variant);
+    v.units[1].body.at = pt(0, 0);
+    v.units[1].parts.reverse();
+    let mut b = Battle::new(&v);
+    assert!(!b.cam.contains(v.units[1].body.at, 0));
+    v.units[1].parts.pop();
+    b.roster(&v);
+    b.click_unit(&v, 103, false, false);
+    b.click_unit(&v, 101, false, true);
+    assert_eq!(b.selection, [101]);
+    b.click_unit(&v, 101, false, true);
+    assert_eq!(b.selection, [101, 102]);
+    b.click_unit(&v, 103, false, false);
+    b.click_unit(&v, 102, true, false);
+    b.click_unit(&v, 102, true, true);
+    assert_eq!(b.selection, [102, 101, 103]);
+    assert_eq!(b.focus, Some(Focus::Unit(102)));
 }
 
 #[cfg(test)]

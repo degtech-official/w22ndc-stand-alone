@@ -6,7 +6,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Current role, side, tick, controls, resources, own units, observed objects, visible aim circles and local air-defense locks. Missing contacts are not tracked.",
+      "description": "Current role, side, tick, controls, resources, own units (autoCollect is the shared setting, null without a working manipulator), observed objects, visible aim circles and local air-defense locks. In multiplayer crew gives your seat, observer status, own commanders, votes and last accepted orders. No invitation codes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -21,7 +21,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Own units, parts, cargo, tasks and radio. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
+      "description": "Own units, parts, cargo, tasks, radio and autoCollect as in observe_side. program.assisted marks a trip chosen by automatic collection. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -73,7 +73,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Known deposits, inspection results and salvage visible to this side.",
+      "description": "Known deposits, inspection results and salvage. visible is current locator coverage. A stored observation or a gripper report alone does not start automatic collection.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -560,7 +560,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Recent local orders, observed results and events. PARKED leaves carts, LIFTED frees the vehicle, DELIVERED or UNLOADED means stock received. BERTH and CARRIER resume automatically.",
+      "description": "Personal receipts, own crew including order authors, observed results and events. COMMAND_CONFLICT means a teammate already used the same device in this window. Observers cannot issue orders. PARKED leaves carts, LIFTED frees the vehicle, DELIVERED or UNLOADED means stock received. BERTH and CARRIER resume automatically.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -568,6 +568,44 @@
         "type": "object"
       },
       "name": "order_status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Full control only. Enable or disable automatic trips for your collectors. Shared by all commanders, enabled by default. Use a recent observation tick. Read autoCollect again after synchronization. Does not cancel a manual trip.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "tick": {
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "units": {
+            "items": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxItems": 420,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "units",
+          "enabled",
+          "tick"
+        ],
+        "type": "object"
+      },
+      "name": "set_auto_collect"
     },
     {
       "annotations": {
@@ -1516,6 +1554,5 @@
       },
       "name": "undo_client"
     }
-  ],
-  "version": "0.0.48-alpha-00"
+  ]
 }

@@ -3,7 +3,10 @@
 use crate::formation::{known, visible_rocks};
 use serde::Serialize;
 use serde_json::{Value, json};
-use w22_orders::selection::{Locks, choose};
+use w22_orders::{
+    harvest::Harvest,
+    selection::{Locks, choose},
+};
 use w22_protocol::{
     catalog::{Blueprint, PARTS, Part},
     fitting::Check,
@@ -13,19 +16,24 @@ use w22_protocol::{
     terrain::{Map, STEP},
 };
 
-pub fn summary(u: &Unit) -> Value {
+fn setting(u: &Unit, harvest: Option<&Harvest>) -> Option<bool> {
+    u.component(Part::Manipulator)
+        .then(|| harvest.map_or(!u.held, |h| h.enabled(u)))
+}
+
+fn summary(u: &Unit, harvest: Option<&Harvest>) -> Value {
     json!({"id":u.body.id,"name":u.name,"at":u.body.at,"air":u.body.air,"hull":u.hull,"hp":u.body.hp,
         "maxHp":u.body.max_hp,"linked":u.linked,"idle":u.idle(),"weapon":u.body.weapon,"cargo":u.cargo.len(),
-        "energy":u.energy,"maxEnergy":u.max_energy,"tasks":u.queue.len(),
+        "autoCollect":setting(u,harvest),"energy":u.energy,"maxEnergy":u.max_energy,"tasks":u.queue.len(),
         "altitude":u.altitude,"relay":u.relay,"linkFloor":u.link_floor,"paint":u.body.paint,
         "rounds":u.rounds(),"heading":u.body.heading,"aim":u.body.aim,"shotTick":u.body.shot_tick})
 }
-pub fn scene(v: &View) -> Value {
-    json!({"tick":v.tick,"side":v.side,"main":v.center,"assembly":v.shop,"stats":v.stats,"defeated":v.defeated,
+pub fn scene(v: &View, harvest: Option<&Harvest>) -> Value {
+    json!({"tick":v.tick,"side":v.side,"crew":v.crew,"main":v.center,"assembly":v.shop,"stats":v.stats,"defeated":v.defeated,
         "inventoryCount":v.warehouse.len(),"metal":v.metal,"electronics":v.electronics,
-        "units":v.units.iter().map(summary).collect::<Vec<_>>(),
+        "units":v.units.iter().map(|u| summary(u,harvest)).collect::<Vec<_>>(),
         "contacts":v.contacts.iter().map(|c|json!({"id":c.body.id,"side":c.body.side,"visible":c.visible,"seen":c.seen,"at":c.body.at})).collect::<Vec<_>>(),
-        "piles":v.piles.iter().map(|s|json!({"id":s.id,"at":s.at,"name":s.label,"empty":s.empty,"seen":s.seen})).collect::<Vec<_>>(),
+        "piles":v.piles.iter().map(|s|json!({"id":s.id,"at":s.at,"name":s.label,"empty":s.empty,"seen":s.seen,"visible":s.visible})).collect::<Vec<_>>(),
         "aim":v.aim,"radar":v.radar,"finished":v.finished})
 }
 fn page<T: Serialize>(s: &[T], a: &Value) -> Value {
@@ -87,9 +95,24 @@ pub fn catalog() -> Value {
         .collect();
     json!({"parts":parts,"orders":orders,"units":{"position":"mm","speed":"mm/s","clock":"60 ticks/s","heading":"0.01 degree","z":"absolute altitude mm, 0 to 24000","resources":"0.01 kg"}})
 }
-pub fn query(name: &str, args: &Value, v: &View, map: Option<&Map>) -> Check<Value> {
+pub fn query(
+    name: &str,
+    args: &Value,
+    v: &View,
+    map: Option<&Map>,
+    harvest: Option<&Harvest>,
+) -> Check<Value> {
     Ok(match name {
-        "observe_units" => page(&v.units, args),
+        "observe_units" => {
+            let mut list = page(&v.units, args);
+            let start = list["offset"].as_u64().unwrap() as usize;
+            if let Some(rows) = list["rows"].as_array_mut() {
+                for (unit, row) in v.units[start..].iter().zip(rows) {
+                    row["autoCollect"] = json!(setting(unit, harvest));
+                }
+            }
+            list
+        }
         "observe_contacts" => page(&v.contacts, args),
         "observe_piles" => page(&v.piles, args),
         "observe_workshop" => json!({"warehouse":page(&v.warehouse,args),"geometry":v.shop,"rally":v.rally,

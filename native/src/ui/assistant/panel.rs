@@ -227,7 +227,10 @@ impl Client {
         let [left, right] = cards(p, frame, 0.50);
         heading(p, left, "ai", "Управление стороной");
         let replay = self.is_replay();
-        let caption = if replay {
+        let observer = self.read_only() && !replay;
+        let caption = if observer {
+            "Наблюдателю доступен только обзор своей стороны."
+        } else if replay {
             "В повторе управление отключено."
         } else if let Some(v) = &self.view {
             if v.eliminated {
@@ -253,7 +256,8 @@ impl Client {
         {
             let r = row(left, s, 79. + 80. * i as f32, 71.);
             let active = level == role;
-            let response = p.hit(ui, ("granted", i), r, !replay);
+            let allowed = !replay && (!observer || level != Role::Pilot);
+            let response = p.hit(ui, ("granted", i), r, allowed);
             p.p.rect(
                 r,
                 10. * s,
@@ -277,7 +281,7 @@ impl Client {
             if active {
                 p.p.circle_filled(radio, 4.7 * s, c.accent);
             }
-            if response.clicked() && !active && !replay {
+            if response.clicked() && !active && allowed {
                 change = Some((level, self.ai.state.edit))
             }
         }

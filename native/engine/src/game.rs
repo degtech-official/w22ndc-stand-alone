@@ -27,10 +27,13 @@ fn phase(kind: TaskKind) -> Phase {
 impl World {
     pub fn advance(&mut self, inputs: &[Vec<Order>]) -> Vec<Vec<String>> {
         let receipts = self.input(inputs);
+        self.advance_window();
+        receipts
+    }
+    pub(crate) fn advance_window(&mut self) {
         for _ in 0..BATCH {
             self.step()
         }
-        receipts
     }
     fn prepare(&mut self, bodies: &mut Vec<Body>) {
         for i in 0..self.units.len() {

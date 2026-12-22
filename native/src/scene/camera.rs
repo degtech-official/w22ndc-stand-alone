@@ -57,7 +57,9 @@ impl Camera {
         (self.sin, self.cos) = angle.sin_cos();
         self.scale = self.area.height().max(1.) / self.span;
         self.z = self.map.ground(self.at) as f32;
-        self.icons = self.span >= threshold;
+        // Trackpads can send tiny alternating deltas at the end of a gesture.
+        // Leave tactical view only after a deliberate step back into the field.
+        self.icons = self.span >= threshold * if self.icons { 0.96 } else { 1. };
     }
     pub fn set(&mut self, at: Pos, span: f32) {
         self.span = span.clamp(10500., self.maximum());
@@ -150,6 +152,16 @@ pub fn unmini(area: Rect, p: Pos2) -> Pos {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trackpad_tail_near_threshold_does_not_flash_between_icons_and_models() {
+        let mut cam = Camera::new(Arc::new(Map::new(428731)), pt(0, 0));
+        for n in [174001., 173820., 174012., 173600.] {
+            cam.set(cam.at, n);
+            assert!(cam.icons)
+        }
+        cam.set(cam.at, 166000.);
+        assert!(!cam.icons);
+    }
     #[test]
     fn point_under_cursor_survives_transition_to_symbols() {
         let mut cam = Camera::new(Arc::new(Map::new(428731)), pt(-176000, 110000));

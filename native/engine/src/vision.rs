@@ -142,6 +142,9 @@ impl Coverage {
 }
 
 pub fn look(p: &mut Player, pile: &Pile, tick: i64, from: Option<Pos>) {
+    update_survey(p, pile, tick, from);
+}
+fn update_survey<'a>(p: &'a mut Player, pile: &Pile, tick: i64, from: Option<Pos>) -> &'a mut Survey {
     let snap = p.survey.entry(pile.id).or_insert_with(|| Survey {
         cart: pile.cart,
         id: pile.id,
@@ -153,6 +156,7 @@ pub fn look(p: &mut Player, pile: &Pile, tick: i64, from: Option<Pos>) {
         ground: pile.ground,
         top: None,
         seen: tick,
+        visible: false,
         items: vec![],
         more: false,
         reversed: false,
@@ -174,6 +178,7 @@ pub fn look(p: &mut Player, pile: &Pile, tick: i64, from: Option<Pos>) {
         snap.items.clear();
         snap.more = false;
     }
+    snap
 }
 
 impl World {
@@ -182,6 +187,9 @@ impl World {
         let centers: Vec<_> = self.players.iter().map(|p| p.center).collect();
         let shops: Vec<_> = self.players.iter().map(|p| p.shop.clone()).collect();
         for p in &mut self.players {
+            for s in p.survey.values_mut() {
+                s.visible = false;
+            }
             if p.eliminated {
                 continue;
             }
@@ -261,7 +269,8 @@ impl World {
             });
             for pile in &self.piles {
                 let site = object(pile.id, pile.at, 1100);
-                if !detected(&self.field, &nodes, site)
+                let visible = detected(&self.field, &nodes, site);
+                if !visible
                     && !self.units.iter().any(|u| {
                         u.body.side == p.side
                             && u.linked
@@ -274,7 +283,7 @@ impl World {
                 let scanner = nodes.iter().find(|s| {
                     s.scan && s.body.at.range2(pile.at) < sq(s.reach) && self.field.visible(s.body, site)
                 });
-                look(p, pile, now, scanner.map(|s| s.body.at))
+                update_survey(p, pile, now, scanner.map(|s| s.body.at)).visible = visible;
             }
             p.observed = now;
         }
@@ -351,6 +360,7 @@ impl World {
             .collect();
         View {
             prior: None,
+            crew: None,
             tick: self.tick,
             seed: self.seed.to_string(),
             participants: self.players.len(),

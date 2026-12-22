@@ -128,7 +128,7 @@ impl Assistant {
 }
 impl Client {
     pub(super) fn change_access(&mut self, role: Role, edit: bool) {
-        if self.is_replay() && role != Role::Off {
+        if self.is_replay() && role != Role::Off || self.read_only() && role == Role::Pilot {
             return;
         }
         if self.ai.grant(role, edit).is_err() {
@@ -148,6 +148,7 @@ impl Client {
             keys: &open_keys(&self.profile),
             selected: state.map_or(&[], |s| s.selection.as_slice()),
             groups: state.map(|g| &g.groups),
+            harvest: state.map(|g| &g.harvest),
         };
         let res = self.ai.state.call(call, &rights);
         match res {
@@ -158,6 +159,7 @@ impl Client {
                 for order in orders {
                     if let Some(b) = &mut self.battle {
                         b.supersede(&order);
+                        b.defer_harvest(&order, self.view.as_ref().map_or(0, |v| v.tick));
                     }
                     self.serial += 1;
                     if !self.request(Request::Input {
@@ -173,6 +175,13 @@ impl Client {
                     return w22_companion::error("CONNECTION");
                 }
                 ok(json!({"submitted":numbers}))
+            }
+            Ok(Effect::Collection(ids, enabled)) => {
+                let count = ids.len();
+                match self.set_harvest(ids, enabled) {
+                    Ok(pending) => ok(json!({"count":count,"enabled":enabled,"pending":pending})),
+                    Err(code) => w22_companion::error(code),
+                }
             }
             Ok(Effect::Group(n, ids)) => {
                 if let Some(b) = &mut self.battle {
@@ -198,7 +207,9 @@ impl Client {
         }
     }
     pub(super) fn poll_ai(&mut self) {
-        if self.ai.endpoint.is_some() && self.is_replay() {
+        if self.ai.endpoint.is_some()
+            && (self.is_replay() || self.read_only() && self.ai.state.role == Role::Pilot)
+        {
             self.ai.close()
         }
         if let Some(pending) = self.ai.endpoint.as_ref().and_then(|e| e.inbox.try_recv().ok()) {
@@ -224,7 +235,8 @@ impl Client {
             let ids = BTreeSet::<_>::from_iter(v.units.iter().map(|u| u.body.id));
             self.ai.state.manual.retain(|id| ids.contains(id))
         }
-        if self.paused || v.finished.is_some() || v.eliminated || !self.waiting.is_empty() {
+        if self.read_only() || self.paused || v.finished.is_some() || v.eliminated || !self.waiting.is_empty()
+        {
             return;
         }
         if let Some(active) = &mut self.ai.state.escort {
@@ -250,7 +262,13 @@ impl Client {
         }
     }
     pub(super) fn local_input(&mut self, order: Order) {
-        if self.is_replay() {
+        if let Some(b) = &mut self.battle {
+            b.defer_harvest(&order, self.view.as_ref().map_or(0, |v| v.tick));
+        }
+        self.submit_local(order);
+    }
+    pub(super) fn submit_local(&mut self, order: Order) {
+        if self.read_only() {
             return;
         }
         self.serial += 1;

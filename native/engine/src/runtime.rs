@@ -76,6 +76,7 @@ impl Training {
             side: 0,
             name,
             ms: Some(0),
+            observer: false,
             ready: true,
             left: false,
         }];
@@ -84,6 +85,7 @@ impl Training {
                 side: i,
                 name: format!("Автомат {i}"),
                 ms: None,
+                observer: false,
                 ready: true,
                 left: false,
             });
@@ -91,6 +93,8 @@ impl Training {
         let room = Room {
             mode: Mode::Local,
             local: 0,
+            seat: 0,
+            invitations: None,
             seed,
             capacity: count,
             members,
@@ -208,6 +212,7 @@ impl Runtime {
                 side,
                 name: name.clone(),
                 ms: None,
+                observer: false,
                 ready: true,
                 left: false,
             })
@@ -215,6 +220,8 @@ impl Runtime {
         let room = Room {
             mode: Mode::Replay,
             local: info.side,
+            seat: info.side,
+            invitations: None,
             seed: info.seed.clone(),
             capacity: info.names.len(),
             code: String::new(),
@@ -259,6 +266,24 @@ impl Runtime {
                     now,
                 )?));
             }
+            Request::JoinTeam {
+                name,
+                address,
+                invitation,
+            } if home => {
+                if !clean(&name, 24) {
+                    return Err("NAME");
+                }
+                let m = self.need_release(now)?;
+                self.game = Online(Box::new(Network::join_team(
+                    address,
+                    name,
+                    m.rules.clone(),
+                    m.check.clone(),
+                    now,
+                    &invitation,
+                )?));
+            }
             Request::Join { name, address } if home => {
                 if !clean(&name, 24) {
                     return Err("NAME");
@@ -288,6 +313,10 @@ impl Runtime {
                 Local(t) => self.out.push(t.start(now)?),
                 Online(n) => n.start(now)?,
                 _ => return Err("ROOM"),
+            },
+            Request::Collection { ids, enabled } => match &mut self.game {
+                Online(n) => n.collection(&ids, enabled)?,
+                _ => return Err("READ_ONLY"),
             },
             Request::Input { number, order } => {
                 let res = match &mut self.game {
@@ -396,10 +425,7 @@ impl Runtime {
                 Activity::Local(t) => t.room.clone(),
                 _ => return Ok(()),
             };
-            self.recorder = Some(Recorder::new(
-                room.members.into_iter().map(|m| m.name).collect(),
-                v,
-            )?);
+            self.recorder = Some(Recorder::new(room.names(), v)?);
         }
         if let Some(writer) = &mut self.recorder {
             writer.record(v)?

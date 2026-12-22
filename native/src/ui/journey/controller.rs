@@ -96,7 +96,12 @@ impl Adapter {
         assert_eq!(reply["data"]["issued"], false, "{reply}");
         let scene = self.tool(s, "observe_side", json!({}));
         let side = &scene["data"]["side"];
-        let order = json!({"type":"stop","units":[side["units"][0]["id"]]});
+        let collector = &side["units"][0];
+        assert_eq!(collector["autoCollect"], true);
+        let disable = json!({"units":[collector["id"]],"enabled":false,"tick":side["tick"]});
+        let denied = self.tool(s, "set_auto_collect", disable);
+        assert_eq!(denied["code"], "ROLE");
+        let order = json!({"type":"stop","units":[collector["id"]]});
         let probe = json!({"orders":[order],"tick":side["tick"]});
         let refused = self.tool(s, "send_orders", probe.clone());
         assert_eq!(refused["code"], "ROLE");
@@ -113,6 +118,22 @@ impl Adapter {
         s.key(Key::Escape, false);
         s.page(Page::Battle);
         assert_eq!(s.app.ai.state.layout.buttons.len(), 1);
+        let scene = self.tool(s, "observe_side", json!({}));
+        let tick = &scene["data"]["side"]["tick"];
+        let reply = self.tool(
+            s,
+            "set_auto_collect",
+            json!({"units":[collector["id"]],"enabled":false,"tick":tick}),
+        );
+        assert_eq!(
+            reply["data"],
+            json!({"count":1,"enabled":false,"pending":false}),
+            "{reply}"
+        );
+        let units = self.tool(s, "observe_units", json!({"limit":1}));
+        assert_eq!(units["data"]["result"]["rows"][0]["autoCollect"], false);
+        let u = &s.app.view.as_ref().unwrap().units[0];
+        assert!(!s.app.battle.as_ref().unwrap().harvest.enabled(u));
     }
 }
 
