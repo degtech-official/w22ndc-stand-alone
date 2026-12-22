@@ -1,10 +1,10 @@
 # W22NDC Stand-alone
 
-**Кандидат 0.0.48-alpha-00** · Нативная RTS для Windows и macOS. В «Полном уничтожении» от двух до четырёх сторон борются за последний уцелевший командный центр. Можно играть с компьютером или с друзьями. Каждый участник рассчитывает матч у себя.
+**Выпуск 0.0.48-alpha-00** · Нативная RTS для Windows и macOS. В «Полном уничтожении» от двух до четырёх сторон борются за последний уцелевший командный центр. Можно играть с компьютером или с друзьями. Каждый участник рассчитывает матч у себя.
 
 ## Архивы выпуска
 
-[Скачать 0.0.47-alpha-00](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.47-alpha-00). В таблице приведены имена архивов следующей сборки. Она проходит проверку.
+[Скачать 0.0.48-alpha-00](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.48-alpha-00) · [Что изменилось и как проверили](docs/release-48.md)
 
 Сборщик оставляет тележки у цеха автоматически. Два дрона на каждой линии сначала освобождают кузова. Груз доступен для сборки после доставки на склад. В поле нажмите **Отцепить сцепку**, чтобы оставить все тележки. Наведите мышь на цех для проверки границ приёмки, на число деталей вверху для просмотра рейсов.
 
@@ -14,11 +14,11 @@
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
 
-| Платформа | Файл кандидата v0.0.48-alpha-00 | Что открыть после распаковки |
+| Платформа | Скачать v0.0.48-alpha-00 | Что открыть после распаковки |
 | --- | --- | --- |
-| Windows x64 | `w22ndc-stand-alone/releases/download/v0.0.48-alpha-00/w22ndc-stand-alone-0.0.48-alpha-00-win32-x64.zip` | `W22NDC Stand-alone.exe` внутри одноимённой папки |
-| Mac на Apple Silicon | `w22ndc-stand-alone/releases/download/v0.0.48-alpha-00/w22ndc-stand-alone-0.0.48-alpha-00-darwin-arm64.zip` | `W22NDC Stand-alone.app` |
-| Mac на Intel | `w22ndc-stand-alone/releases/download/v0.0.48-alpha-00/w22ndc-stand-alone-0.0.48-alpha-00-darwin-x64.zip` | `W22NDC Stand-alone.app` |
+| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.48-alpha-00/w22ndc-stand-alone-0.0.48-alpha-00-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
+| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.48-alpha-00/w22ndc-stand-alone-0.0.48-alpha-00-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
+| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.48-alpha-00/w22ndc-stand-alone-0.0.48-alpha-00-darwin-x64.zip) | `W22NDC Stand-alone.app` |
 
 Для запуска не нужны Rust, Node.js или отдельный сервер. Сохраните все файлы распакованного приложения вместе. Ядро проверяет подпись издателя автономно. На Mac используется локальная подпись ad hoc без нотарификации Apple. У Windows-сборки нет Authenticode. Система может показать предупреждение. Используйте официальный архив и сверяйте контрольную сумму перед запуском.
 
@@ -26,7 +26,7 @@
 
 [![Позиции трёх машин перед отправкой в линию. Снимок игры на Windows](docs/play/formation.png)](docs/play/formation.png)
 
-[От первого рейса до охраны сборщика](docs/first-match.md) · [Что проверено](docs/release-47.md)
+[От первого рейса до охраны сборщика](docs/first-match.md) · [Что проверено](docs/release-48.md)
 
 В главном меню нажмите на кадр со сборщиком, чтобы развернуть видео во всё окно. Кнопка ▶ запускает его с начала. Для возврата нажмите `Esc` или щёлкните по кадру. Надпись **Ночной поиск** переключает сцену на студийную съёмку. Выбор запоминается.
 
@@ -47,7 +47,7 @@
 
 ## Концепт
 
-[Состояние разработки](docs/release-47.md) · [Открытые задачи](docs/backlog.md) · [Модели и оформление](docs/credits.md)
+[Состояние разработки](docs/release-48.md) · [Открытые задачи](docs/backlog.md) · [Модели и оформление](docs/credits.md)
 
 Два, три или четыре игрока соединяются по IP и порту. У каждого свой клиент, центр и цех. В «Полном уничтожении» нужно сохранить собственный центр и уничтожить остальные.
 
