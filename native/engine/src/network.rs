@@ -802,6 +802,38 @@ impl Network {
         }
     }
 
+    // A disconnected pair can still both reach a third commander. Once
+    // presence converges, use the same roster order everywhere, even when
+    // occasional retransmissions have kept the previous route moving.
+    fn forwarding_seat(&self, active: Mask, stalled: bool) -> usize {
+        let reach = |i| {
+            if i == self.me {
+                active
+            } else {
+                let p = &self.paths[&self.side(i)];
+                if p.session == self.session {
+                    p.seen & self.live
+                } else {
+                    0
+                }
+            }
+        };
+        if !stalled {
+            if let Some(full) = seats(active).find(|&i| reach(i) == self.live) {
+                return full;
+            }
+            if active & bit(self.relay) != 0 {
+                return self.relay;
+            }
+        }
+        let count = self.roster.members.len();
+        (1..=count)
+            .map(|d| (self.relay + d) % count)
+            .filter(|&i| active & bit(i) != 0)
+            .min_by_key(|&i| std::cmp::Reverse(reach(i).count_ones()))
+            .unwrap_or(self.relay)
+    }
+
     fn presence(&mut self, now: u64) {
         if self.session.is_empty() {
             if now.saturating_sub(self.birth) > TIMEOUT && !self.closed {
@@ -883,27 +915,17 @@ impl Network {
                     self.lost_since[i] = None
                 }
             }
-            if self.live != 0 && (active & bit(prev) == 0 || now.saturating_sub(self.progress) > LIMIT) {
-                let n = self.roster.members.len();
-                let mut best = None;
-                for d in 1..=n {
-                    let i = (prev + d) % n;
-                    if active & bit(i) == 0 {
-                        continue;
+            if active != 0 && (now >= self.ping || active & bit(prev) == 0) {
+                let stalled = now.saturating_sub(self.progress) > LIMIT;
+                self.relay = self.forwarding_seat(active, stalled);
+                if self.relay != prev && book.active() && !stalled {
+                    // A vote sent before the switch need not be fresh at the
+                    // new forwarder. Reuse its signed bytes, never reissue it.
+                    for proof in book.resend(book.epoch, book.start) {
+                        if self.me == self.relay || proof.ballot.seat == self.me {
+                            self.send_proof(&proof);
+                        }
                     }
-                    let reach = if i == self.me {
-                        active
-                    } else {
-                        self.paths[&self.side(i)].seen & self.live
-                    };
-                    if best.is_none_or(|(size, _)| reach.count_ones() > size) {
-                        best = Some((reach.count_ones(), i))
-                    }
-                }
-                if let Some((_, candidate)) = best
-                    && (active & bit(prev) == 0 || now >= self.ping)
-                {
-                    self.relay = candidate
                 }
             }
         }
@@ -1563,6 +1585,52 @@ mod tests {
         }
         s.launch();
         s.equal(24)
+    }
+    #[test]
+    fn one_broken_link_and_its_return_converge_without_waiting_for_each_window() {
+        let mut s = Group::new(3);
+        s.invite(1, true);
+        s.launch();
+        s.equal(30);
+        let a = s.peers[0].key();
+        let b = s.peers[1].key();
+        s.peers[0].paths.remove(&b).unwrap();
+        s.peers[1].paths.remove(&a).unwrap();
+        for p in &mut s.peers[..2] {
+            p.retry = u64::MAX;
+        }
+        let drone = s.peers[1].game.as_ref().unwrap().w.view(1).units[1].body.id;
+        let order = Order::new(Op::Scan).one(drone);
+        s.peers[1].input(91, order.clone()).unwrap();
+        // Only seat 2 can reach all three signers. Seat 3 is a spectator.
+        let stable = |s: &mut Group, route| {
+            s.until(|peers| peers.iter().all(|n| n.relay == route));
+            s.equal(s.peers[0].last_frame + 60);
+            assert!(s.peers.iter().all(|p| p.relay == route && p.waiting == 0));
+        };
+        stable(&mut s, 2);
+        let scan = s.peers[1].game.as_ref().unwrap().w.unit(drone).unwrap().scan_at;
+        assert!(scan > 0);
+        for p in &mut s.peers[..2] {
+            p.retry = 0;
+        }
+        s.until(|peers| peers.iter().all(|n| n.paths.len() == 3));
+        stable(&mut s, 0);
+        for p in &s.peers {
+            assert_eq!(p.live, 7);
+            assert_eq!(p.game.as_ref().unwrap().w.unit(drone).unwrap().scan_at, scan);
+            let book = p.book.as_ref().unwrap();
+            let inputs: Vec<Order> = (0..book.start)
+                .step_by(BATCH as usize)
+                .flat_map(|tick| book.resend(0, tick))
+                .filter_map(|proof| match proof.ballot.claim {
+                    Claim::Input { commands, .. } => Some(commands),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(inputs.as_slice(), std::slice::from_ref(&order));
+        }
     }
     #[test]
     fn live_duel_reconnects_with_the_original_key() {
