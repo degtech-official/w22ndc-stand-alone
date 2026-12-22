@@ -112,6 +112,15 @@ fn guest(s: &mut Session, role: &str) {
     }
     if watch {
         s.wait("spectator sees off", |c| !toggle(c));
+        s.frame(vec![Event::PointerMoved(s.area.min)]);
+        for id in ["build-now", "production-hud", "open-factory", "surrender"] {
+            assert!(
+                s.ctx
+                    .read_response(egui::Id::unique(id))
+                    .is_none_or(|a| !a.sense.senses_click())
+            );
+        }
+        s.capture("observer");
         fs::write(barrier.join("off"), []).unwrap();
         s.wait("spectator sees on", toggle);
         s.key(Key::Escape, false);

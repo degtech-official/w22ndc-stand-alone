@@ -252,7 +252,7 @@ fn load_hint(ui: &mut Ui, u: &Unit) {
     }
 }
 
-// Keep hints in the vacant order rows. A replay has no command targets.
+// Keep hints in the vacant order rows. A read-only view has no command targets.
 fn next_action(u: &Unit) -> (&'static str, &'static str) {
     if !u.online() {
         if u.energy == 0 {
@@ -346,7 +346,7 @@ impl Battle {
         room: Option<&Room>,
         assist: &str,
         enabled: bool,
-        replay: bool,
+        read_only: bool,
         stalled: bool,
         out: &mut Vec<Action>,
     ) {
@@ -388,7 +388,9 @@ impl Battle {
             TEAM[v.side],
         );
         let text = cut(mark, 23. * s, 71. * s);
-        p.clip(text).left(text, name, bold(12.5 * s), c.text);
+        if p.fitted_left(text, name.to_owned(), bold(12.5 * s), c.text) && enabled {
+            p.hit(ui, "local-player", mark, false).on_hover_text(name);
+        }
         let watching = room.is_some_and(|r| r.mode == w22_protocol::wire::Mode::Replay);
         let mut team = "Полное уничтожение".to_owned();
         let mut ballot = false;
@@ -483,8 +485,8 @@ impl Battle {
             ),
             c.accent,
         );
-        let factory = p.hit(ui, "open-factory", store.union(works), enabled && !replay);
-        if enabled && !replay && factory.clicked() {
+        let factory = p.hit(ui, "open-factory", store.union(works), enabled && !read_only);
+        if enabled && !read_only && factory.clicked() {
             out.push(Action::Open(Page::Workshop))
         }
         factory.on_hover_ui(|ui| receiving_hint(ui, v));
@@ -873,7 +875,7 @@ impl Battle {
         s: f32,
         v: &View,
         enabled: bool,
-        replay: bool,
+        read_only: bool,
         out: &mut Vec<Action>,
     ) {
         if self.selection.len() > 1 {
@@ -883,10 +885,19 @@ impl Battle {
         let c = p.c;
         let h = row(r, s, 0);
         let Some(u) = self.lead(v) else {
-            p.left(h, "Управление", bold(13.9 * s), c.text);
+            p.left(
+                h,
+                if read_only {
+                    "Осмотр"
+                } else {
+                    "Управление"
+                },
+                bold(13.9 * s),
+                c.text,
+            );
             p.paragraph(
                 Rect::from_min_max(row(r, s, 1).min, r.max),
-                if replay {
+                if read_only {
                     "Выберите машину, чтобы посмотреть её состояние и приказы."
                 } else {
                     "Выберите машину или обведите отряд рамкой. Правая кнопка мыши задаёт приказ."
@@ -914,7 +925,11 @@ impl Battle {
             if held.is_empty() {
                 p.paragraph(
                     Rect::from_min_max(row(r, s, 1).min, r.max),
-                    "Последняя известная позиция. Новые приказы будут отправлены при восстановлении связи.",
+                    if read_only {
+                        "Показана последняя известная позиция. Ждём восстановления связи с машиной."
+                    } else {
+                        "Последняя известная позиция. Новые приказы будут отправлены при восстановлении связи."
+                    },
                     font(12.1 * s),
                     c.soft,
                 );
@@ -949,7 +964,7 @@ impl Battle {
             }
             return;
         }
-        if !replay
+        if !read_only
             && self.selection.len() == 1
             && (u.idle() || u.held && u.queue.is_empty())
             && let Some(lane) = (0..v.lines.len()).find(|&n| Self::blocker(v, n) == Some(u.body.id))
@@ -1046,7 +1061,7 @@ impl Battle {
             );
         }
         if u.queue.is_empty() {
-            let hint = (u.idle() && !replay && u.guard == 0).then(|| next_action(u));
+            let hint = (u.idle() && !read_only && u.guard == 0).then(|| next_action(u));
             let status = if u.guard > 0 {
                 if escort.is_none() {
                     "Ждёт связи с объектом"
@@ -1216,7 +1231,7 @@ impl Battle {
                 font(11.45 * s),
                 ink,
             );
-            if !replay {
+            if !read_only {
                 let cancel = centred(d.right() - 8. * s, d.center().y, 16.9 * s);
                 let result = p.hit(ui, ("cancel", u.body.id, t.id), cancel, enabled);
                 p.icon(
@@ -1243,12 +1258,12 @@ impl Battle {
         s: f32,
         v: &View,
         enabled: bool,
-        replay: bool,
+        read_only: bool,
         out: &mut Vec<Action>,
     ) {
         let c = p.c;
         let h = row(r, s, 0);
-        let hit = p.hit(ui, "production-hud", h, enabled && !replay);
+        let hit = p.hit(ui, "production-hud", h, enabled && !read_only);
         p.icon("shop", h.left_center() + vec2(8. * s, 0.), 16. * s, c.accent);
         p.left(
             cut(h, 21. * s, 72. * s),
@@ -1263,14 +1278,15 @@ impl Battle {
         p.right(
             h,
             format!(
-                "{} / {}  ›",
+                "{} / {}{}",
                 v.lines.iter().filter(|l| l.job.is_some()).count(),
-                v.lines.len()
+                v.lines.len(),
+                if read_only { "" } else { "  ›" }
             ),
             mono(12.1 * s),
             c.accent,
         );
-        if enabled && !replay && hit.clicked() {
+        if enabled && !read_only && hit.clicked() {
             out.push(Action::Open(Page::Workshop))
         }
         hit.on_hover_ui(|ui| receiving_hint(ui, v));
@@ -1298,21 +1314,22 @@ impl Battle {
                 &format!("{}/{}", free, v.shop.lanes.len() * PER_LINE),
                 if free == 0 { c.amber } else { c.good },
             );
+            if read_only {
+                value(
+                    p,
+                    row(r, s, 4),
+                    s,
+                    "box",
+                    "Тележек у цеха",
+                    &v.reception.parked.len().to_string(),
+                    c.text,
+                );
+                return;
+            }
             let d =
                 Rect::from_center_size(row(r, s, 4).center() - vec2(0., 3. * s), vec2(r.width(), 24. * s));
-            badge(
-                p,
-                d,
-                s,
-                "factory",
-                if replay {
-                    "Повтор"
-                } else {
-                    "Открыть цех"
-                },
-                c.accent,
-            );
-            if enabled && !replay && p.hit(ui, "build-now", d, true).clicked() {
+            badge(p, d, s, "factory", "Открыть цех", c.accent);
+            if enabled && p.hit(ui, "build-now", d, true).clicked() {
                 out.push(Action::Open(Page::Workshop))
             }
             return;
@@ -1364,7 +1381,7 @@ impl Battle {
                 1. - j.remaining as f32 / j.total.max(1) as f32,
                 ink,
             );
-            if enabled && (!replay || gate.is_some()) && p.hit(ui, ("line", j.id), d, true).clicked() {
+            if enabled && (!read_only || gate.is_some()) && p.hit(ui, ("line", j.id), d, true).clicked() {
                 if let Some(lane) = gate {
                     self.locate_gate(v, lane)
                 } else {
@@ -1494,20 +1511,20 @@ impl Battle {
         layout: &Layout,
         assist: &str,
         enabled: bool,
-        replay: bool,
+        read_only: bool,
         paused: bool,
         rate: u8,
         out: &mut Vec<Action>,
     ) {
-        self.banner(ui, p, f, v, room, assist, enabled, replay, paused, out);
-        self.groups_panel(ui, p, f, v, enabled, replay, profile);
+        self.banner(ui, p, f, v, room, assist, enabled, read_only, paused, out);
+        self.groups_panel(ui, p, f, v, enabled, read_only, profile);
         self.alarm_button(ui, p, f, v, profile.key("alarm"), enabled, out);
         let s = f.s;
         let c = p.c;
         let area = f.bottom.shrink2(vec2(7., 6.) * s);
         let (map, area) = personal::arrangement(area, layout, s);
         p.p.rect(map, 6. * s, c.field, (s, c.border), StrokeKind::Inside);
-        self.minimap(ui, p, map, s, v, profile, enabled, replay, out);
+        self.minimap(ui, p, map, s, v, profile, enabled, read_only, out);
         let pad = 6. * s;
         let right = area.right() - 451. * s;
         let hidden = layout.monitor == w22_companion::controls::Monitor::None;
@@ -1550,7 +1567,7 @@ impl Battle {
             );
         }
         self.selection_panel(ui, p, panel(0., 0., -13.), s, v, enabled);
-        self.task_panel(ui, p, panel(1., -13., -2.), s, v, enabled, replay, out);
+        self.task_panel(ui, p, panel(1., -13., -2.), s, v, enabled, read_only, out);
         self.industry(
             ui,
             p,
@@ -1558,7 +1575,7 @@ impl Battle {
             s,
             v,
             enabled,
-            replay,
+            read_only,
             out,
         );
         if !hidden {

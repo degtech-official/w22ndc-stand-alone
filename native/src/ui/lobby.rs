@@ -543,17 +543,12 @@ impl Client {
                 w * if columns == 1 { 0.49 } else { 0.68 } - 36. * s,
                 area.height(),
             );
-            let mut line = egui::text::LayoutJob::simple_singleline(
+            pen.fitted_left(
+                name,
                 format!("{local}{}", seat.name),
                 bold(if columns == 1 { 15. } else { 13. } * s),
                 c.text,
             );
-            line.wrap = egui::text::TextWrapping::truncate_at_width(name.width());
-            let text = pen.p.layout_job(line);
-            let at = Align2::LEFT_CENTER
-                .anchor_size(name.left_center(), text.size())
-                .min;
-            pen.p.with_clip_rect(name).galley(at, text, c.text);
             let role = if seat.observer {
                 "Наблюдатель"
             } else if room.mode == Mode::Local && !own {

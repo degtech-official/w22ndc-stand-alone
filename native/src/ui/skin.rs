@@ -271,6 +271,17 @@ impl<'a> Pen<'a> {
             .with_clip_rect(r)
             .text(r.left_center(), Align2::LEFT_CENTER, t, face, color)
     }
+    // Single-line text with a complete final glyph. Callers can expose
+    // the original name in a tooltip if it did not fit.
+    pub fn fitted_left(&self, r: Rect, label: String, face: FontId, color: C) -> bool {
+        let mut line = egui::text::LayoutJob::simple_singleline(label, face, color);
+        line.wrap = egui::text::TextWrapping::truncate_at_width(r.width());
+        let text = self.p.layout_job(line);
+        let short = text.elided;
+        let at = Align2::LEFT_CENTER.anchor_size(r.left_center(), text.size()).min;
+        self.p.with_clip_rect(r).galley(at, text, color);
+        short
+    }
     pub fn right(&self, r: Rect, t: impl ToString, face: FontId, color: C) -> Rect {
         self.p
             .with_clip_rect(r)

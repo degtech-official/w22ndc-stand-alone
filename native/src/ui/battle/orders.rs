@@ -523,7 +523,9 @@ impl Battle {
                     format!("№ {}", d.unit)
                 };
                 let name = box_at(r.left(), r.top(), r.width() * 0.43, r.height());
-                p.clip(name).left(name, &d.name, bold(12.5 * s), c.text);
+                if p.fitted_left(name, d.name.clone(), bold(12.5 * s), c.text) && enabled {
+                    p.hit(ui, ("order-author", i), name, false).on_hover_text(&d.name);
+                }
                 let label = box_at(
                     name.right() + 3. * s,
                     r.top(),
