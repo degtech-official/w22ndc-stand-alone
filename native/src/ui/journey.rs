@@ -299,6 +299,12 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_PRESET").is_some() {
+        return real_preset(&mut s);
+    }
+    if env::var_os("W22_CONTROL_ROSTER").is_some() {
+        return party::roster(&mut s);
+    }
     if env::var_os("W22_CONTROL_PARTY").is_some() {
         return party::exercise(&mut s);
     }
@@ -727,6 +733,166 @@ fn clear_exit(s: &mut Session, id: Id) {
             u.has(w22_protocol::state::TaskKind::Move) || u.body.at.dist(v.shop.lanes[0].exit) > 2500
         })
     });
+}
+
+// Start on the public seed with normal animation, keep the first manual
+// route, and use the incoming material for an unmodified starting scout.
+fn real_preset(s: &mut Session) {
+    s.click(("row", 0usize));
+    s.page(Page::Create);
+    s.click(("match-type", 1usize));
+    s.click(("capacity", 0usize));
+    assert_eq!(s.app.connect.seed, "482731");
+    s.click("connect");
+    s.page(Page::Lobby);
+    s.click("start");
+    s.wait("playing", |c| {
+        c.page == Page::Battle && c.scene.as_ref().is_some_and(|r| !r.busy())
+    });
+    let v = s.app.view.as_deref().unwrap();
+    let id = v.units[0].body.id;
+    let pile = v.site(2005).unwrap().at;
+    let b = s.app.battle.as_ref().unwrap();
+    assert_eq!(b.selection, [id]);
+    assert!(b.harvest.enabled(&v.units[0]));
+    let at = b.cam.project(pile, 740);
+    assert!(b.cam.area.shrink(22.).contains(at));
+    s.at(at, PointerButton::Secondary);
+    let manual = |c: &Client| {
+        c.view
+            .as_ref()
+            .unwrap()
+            .unit(id)
+            .unwrap()
+            .program
+            .is_some_and(|p| p.op == Op::Collect && !p.assisted && p.target == 2005)
+    };
+    s.wait("manual collection", manual);
+    s.key(Key::G, false);
+    assert!(manual(&s.app));
+    assert!(
+        !s.app
+            .battle
+            .as_ref()
+            .unwrap()
+            .harvest
+            .enabled(s.app.view.as_ref().unwrap().unit(id).unwrap())
+    );
+
+    s.modified_key(Key::Space, Modifiers::SHIFT);
+    let mid = s.app.battle.as_ref().unwrap().cam.area.center();
+    s.frame(vec![Event::PointerMoved(mid)]);
+    for _ in 0..4 {
+        s.frame(vec![Event::Zoom(1.51)]);
+    }
+    assert_eq!(s.app.battle.as_ref().unwrap().cam.follow, Some(id));
+    s.wait("cargo on manual route", |c| {
+        c.view
+            .as_ref()
+            .unwrap()
+            .unit(id)
+            .unwrap()
+            .cargo
+            .iter()
+            .any(|e| !e.tow)
+    });
+    let pickup = s.app.view.as_ref().unwrap().tick;
+    let mut frames = Vec::new();
+    if let Some(dir) = env::var_os("W22_JOURNEY_FRAMES") {
+        let began = Instant::now();
+        let mut next = pickup;
+        while next < pickup + 150 {
+            s.idle();
+            assert!(began.elapsed() < Duration::from_secs(30));
+            let tick = s.app.view.as_ref().unwrap().tick;
+            if tick < next {
+                continue;
+            }
+            let target = s.target.as_ref().unwrap();
+            frames.push((
+                tick,
+                target.width(),
+                target.height(),
+                crate::scene::read_rgba(&s.app.graphics, target),
+            ));
+            next = tick + 12;
+        }
+        // Encode afterwards so a slow PNG writer cannot change the filmed motion.
+        for (tick, w, h, pixels) in frames {
+            let path = PathBuf::from(&dir).join(format!("grip-{tick:05}.png"));
+            image::save_buffer(path, &pixels, w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    assert!(manual(&s.app));
+    s.key(Key::Escape, false);
+    s.page(Page::Pause);
+    s.wait("paused", |c| c.paused);
+    s.click(("session-speed", 3usize));
+    s.wait("speed", |c| c.rate == 8);
+    s.click("resume");
+    s.page(Page::Battle);
+    // A completed trip only means that the truck has been released. The
+    // pallet and the chassis may still be flying to the warehouse.
+    s.wait("workshop received the cargo", |c| {
+        let v = c.view.as_ref().unwrap();
+        v.stats.gathered > 0 && v.reception.flights.is_empty() && v.reception.parked.is_empty()
+    });
+    let stock = &s.app.view.as_ref().unwrap().warehouse;
+    assert!(
+        w22_protocol::catalog::defaults()[0]
+            .parts
+            .iter()
+            .all(|&part| stock.iter().any(|item| item.kind == part)),
+        "{:?}",
+        stock.iter().map(|x| x.kind).collect::<Vec<_>>()
+    );
+    s.key(Key::B, false);
+    s.page(Page::Workshop);
+    s.click(("project", "SCOUT"));
+    s.click("alter");
+    s.capture("same-preset-stock");
+    s.click("build-once");
+    s.wait("build same blueprint", |c| {
+        c.view.as_ref().unwrap().lines.iter().any(|l| l.job.is_some())
+    });
+    s.click("editor-close");
+    s.wait("second scout", |c| c.view.as_ref().unwrap().stats.built > 0);
+    s.page(Page::Battle);
+    select_twins(s);
+}
+
+// The unmodified SCOUT blueprint matches the starting XS. Bring the
+// original close enough to leave the second machine outside the viewport.
+fn select_twins(s: &mut Session) {
+    let v = s.app.view.as_deref().unwrap();
+    let first = v.units[1].body.id;
+    let second = v.units[2].body.id;
+    assert_eq!(v.units[1].name, v.units[2].name);
+    assert_eq!(v.units[1].parts.len(), v.units[2].parts.len());
+    s.key(Key::Num2, false);
+    s.modified_key(Key::Space, Modifiers::SHIFT);
+    let mid = s.app.battle.as_ref().unwrap().cam.area.center();
+    s.frame(vec![Event::PointerMoved(mid)]);
+    for _ in 0..4 {
+        s.frame(vec![Event::Zoom(1.51)]);
+    }
+    s.wait("scout mesh", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
+    let b = s.app.battle.as_ref().unwrap();
+    let v = s.app.view.as_deref().unwrap();
+    let scout = v.unit(first).unwrap().body;
+    let other = v.unit(second).unwrap().body;
+    let at = b.cam.project(scout.at, scout.lift + scout.height / 2);
+    let off = b.cam.project(other.at, other.lift + other.height / 2);
+    assert!(
+        b.cam.area.contains(at) && !b.cam.area.contains(off),
+        "{at:?} {off:?}"
+    );
+    s.at(at, PointerButton::Primary);
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [first]);
+    s.at(at, PointerButton::Primary);
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [first, second]);
+    eprintln!("Double click on {first} at {at:?} also selected {second} at {off:?}");
+    s.capture("same-preset");
 }
 
 // Select all three machines with a box and move them using the reassigned key.

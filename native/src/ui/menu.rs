@@ -396,7 +396,7 @@ impl Client {
         pen.text(
             pos2(x, y + 94. * s),
             Align2::LEFT_CENTER,
-            "Полное уничтожение  ·  2–4 игрока",
+            "Полное уничтожение  ·  2–4 стороны",
             font(14.5 * s),
             c.soft,
         );

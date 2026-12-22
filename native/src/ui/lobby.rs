@@ -181,7 +181,7 @@ impl Client {
             if create {
                 "Полное уничтожение  ·  Плато 768 × 768 м"
             } else {
-                "Введите адрес участника, который создал матч."
+                "Вставьте приглашение или введите IP и порт."
             },
             font(15. * s),
             c.soft,
@@ -543,12 +543,17 @@ impl Client {
                 w * if columns == 1 { 0.49 } else { 0.68 } - 36. * s,
                 area.height(),
             );
-            pen.clip(name).left(
-                name,
+            let mut line = egui::text::LayoutJob::simple_singleline(
                 format!("{local}{}", seat.name),
                 bold(if columns == 1 { 15. } else { 13. } * s),
                 c.text,
             );
+            line.wrap = egui::text::TextWrapping::truncate_at_width(name.width());
+            let text = pen.p.layout_job(line);
+            let at = Align2::LEFT_CENTER
+                .anchor_size(name.left_center(), text.size())
+                .min;
+            pen.p.with_clip_rect(name).galley(at, text, c.text);
             let role = if seat.observer {
                 "Наблюдатель"
             } else if room.mode == Mode::Local && !own {
@@ -593,7 +598,7 @@ impl Client {
         let status = if room.mode == Mode::Local {
             "Все атаки доступны с начала игры"
         } else if room.observer() {
-            "Стартуют командующие. Вы увидите поле своей стороны"
+            "Матч начнётся, когда командующие будут готовы"
         } else if room.checked {
             "Правила совпадают  ·  Старт проверен"
         } else {
@@ -614,7 +619,7 @@ impl Client {
         );
         if let Some(keys) = room.invitations.as_ref() {
             let y = card.top() + 322. * s;
-            pen.left(row(322., 34.), "В свою сторону", bold(13.5 * s), c.soft);
+            pen.left(row(322., 34.), "Пригласить", bold(13.5 * s), c.soft);
             for (i, (label, code)) in [("Командующего", &keys.command), ("Наблюдателя", &keys.watch)]
                 .into_iter()
                 .enumerate()

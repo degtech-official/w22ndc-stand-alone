@@ -191,3 +191,83 @@ pub(super) fn exercise(s: &mut Session) {
         assert!(proc.wait().unwrap().success());
     }
 }
+
+// Check the overview independently of the signed multi-client test. Use
+// local display data only. No test invitation or command leaves this process.
+pub(super) fn roster(s: &mut Session) {
+    use w22_protocol::wire::{Invitations, PlayerRow, Room};
+    drop(s.app.bridge.take());
+    let names = [
+        "Север",
+        "Тихий океан",
+        "Юг",
+        "Восток",
+        "Альтаир",
+        "Метеор",
+        "Длинное имя командующего",
+        "Вега",
+        "Наблюдатель с запада",
+        "Смотритель",
+        "Кассиопея",
+        "Мира",
+    ];
+    for (count, seat, width, height) in [
+        (6usize, 4usize, 960., 600.),
+        (7, 4, 1366., 768.),
+        (12, 4, 960., 600.),
+        (12, 9, 1366., 768.),
+    ] {
+        let spectator = seat >= 8;
+        let room = Room {
+            seed: "482731".into(),
+            mode: Mode::Join,
+            capacity: 4,
+            local: seat % 4,
+            seat,
+            members: (0..count)
+                .map(|i| PlayerRow {
+                    side: i % 4,
+                    observer: i >= 8,
+                    name: names[i].to_owned(),
+                    ms: (i != seat).then_some(105),
+                    ready: i < 8 && i != 5,
+                    left: false,
+                })
+                .collect(),
+            code: "A39B".into(),
+            checked: true,
+            can_start: false,
+            address: None,
+            invitations: (!spectator).then(|| Invitations {
+                command: format!("C-{}", "0".repeat(32)),
+                watch: format!("V-{}", "0".repeat(32)),
+            }),
+        };
+        s.area = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+        s.app.incoming(Response::Room { room });
+        s.page(Page::Lobby);
+        s.idle();
+        let mut rows: Vec<Rect> = Vec::new();
+        for n in 0..count {
+            let r = s
+                .ctx
+                .read_response(egui::Id::unique(("row-member", n)))
+                .unwrap()
+                .rect;
+            assert!(s.area.contains_rect(r) && r.width() >= 150. && r.height() >= 18.);
+            assert!(rows.iter().all(|other| !other.intersects(r)));
+            rows.push(r);
+        }
+        let ready = s.ctx.read_response(egui::Id::unique("ready"));
+        assert_eq!(ready.is_none(), spectator);
+        for i in 0..2usize {
+            let invite = s.ctx.read_response(egui::Id::unique(("invite", i)));
+            assert_eq!(invite.is_none(), spectator);
+            if let Some(item) = invite {
+                assert!(rows.iter().all(|r| !r.intersects(item.rect)) && s.area.contains_rect(item.rect));
+                assert_eq!(item.sense.senses_click(), count < 12);
+            }
+        }
+        s.capture(&format!("lobby-{count}-{seat}"));
+    }
+}
