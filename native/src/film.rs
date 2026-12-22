@@ -9,16 +9,17 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use zune_jpeg::{
     JpegDecoder, JpegScale,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
 
-pub const FPS: f64 = 24.0;
+pub const NIGHT_FPS: usize = 60;
 pub const NIGHT: &str = "night";
-pub const NIGHT_FRAMES: usize = 408;
+pub const NIGHT_FRAMES: usize = NIGHT_FPS * 36;
+const NIGHT_STILL: u64 = 4 * CHAPTER as u64;
 const BUFFER: usize = 2;
 const MAX_FRAME: u64 = 5 * 1024 * 1024;
 const MAX_COUNT: usize = 24 * 180;
@@ -122,43 +123,82 @@ fn decode(jpeg: &[u8], half: bool) -> Result<ColorImage> {
     Ok(ColorImage::new([w, h], pixels))
 }
 
-pub fn inspect(root: &Path, name: &str) -> Result<usize> {
-    let mut film = Film::open(&root.join("menu").join(format!("{name}.mjpeg")))?;
-    let first = decode(film.packet(0)?, false)?.resolution();
-    while film.offsets.last() != Some(&film.length) {
-        film.next_packet()?;
+/// Four seconds per file on the home screen. Only the current frame and
+/// a short read-ahead buffer per chapter occupy memory. No seek on the UI thread.
+const CHAPTER: usize = 4 * NIGHT_FPS;
+const NIGHT_CHAPTERS: usize = NIGHT_FRAMES / CHAPTER;
+const _: () = assert!(NIGHT_CHAPTERS * CHAPTER == NIGHT_FRAMES);
+
+fn chapter(frame: u64) -> (usize, u64) {
+    let n = frame % NIGHT_FRAMES as u64;
+    ((n / CHAPTER as u64) as usize, n % CHAPTER as u64)
+}
+
+fn output_hz(night: bool, still: bool, refresh: u16) -> u16 {
+    if !night {
+        24
+    } else if still {
+        NIGHT_FPS as u16
+    } else {
+        refresh.clamp(1, NIGHT_FPS as u16)
     }
-    let count = film.offsets.len() - 1;
-    ensure!(
-        count >= 2 && (name != NIGHT || count == NIGHT_FRAMES),
-        "Film frame count: {name}"
-    );
-    for i in [count / 2, count - 1] {
-        let jpeg = film.packet(i as u64)?;
-        ensure!(decode(jpeg, false)?.resolution() == first, "Film changed size");
+}
+
+fn due_slot(hz: u16, night: bool, elapsed: Duration) -> u64 {
+    // At 60 Hz a slightly early wake can otherwise repeat the last frame
+    // and skip the next one. Allow a quarter-period for the upcoming
+    // presentation, always relative to the original audio epoch.
+    const SECOND: u128 = 1_000_000_000;
+    let lead = if night { SECOND / 4 } else { 0 };
+    ((elapsed.as_nanos() * u128::from(hz) + lead) / SECOND) as u64
+}
+
+mod chapters;
+use chapters::{COMPACT, Loop, Tracks};
+
+pub fn inspect(root: &Path, name: &str) -> Result<usize> {
+    let path = root.join("menu").join(format!("{name}.mjpeg"));
+    let night = name == NIGHT;
+    let (total, size) = Loop::open(&path, night)?.inspect(night)?;
+    if night {
+        let mut compact = Loop::open(&path.with_file_name(COMPACT), true)?;
+        let (small, scaled) = compact.inspect(true)?;
         ensure!(
-            decode(jpeg, true)?.resolution() == first.map(|s| s.div_ceil(2)),
-            "Film preview size"
+            total == NIGHT_FRAMES && small == total && size == [1920, 1080] && scaled == [960, 540],
+            "Night tracks do not match"
         );
     }
-    Ok(count)
+    Ok(total)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Request {
-    frame: u64,
+    slot: u64,
+    hz: u16,
     half: bool,
 }
-fn player(path: PathBuf, requests: Receiver<Request>, send: Sender<Result<ColorImage>>) {
+impl Request {
+    // Round absolute presentation time to the nearest source frame. No
+    // cumulative drift on displays whose refresh rate does not divide 60.
+    fn frame(self, night: bool) -> u64 {
+        if !night {
+            return self.slot;
+        }
+        let hz = u64::from(self.hz);
+        (self.slot * NIGHT_FPS as u64 + hz / 2) / hz
+    }
+}
+fn player(path: PathBuf, night: bool, requests: Receiver<Request>, send: Sender<Result<ColorImage>>) {
     let play = || -> Result<()> {
-        let mut film = Film::open(&path)?;
+        let mut film = Tracks::open(&path, night)?;
         while let Ok(req) = requests.recv() {
             #[cfg(debug_assertions)]
             let began = Instant::now();
-            let image = decode(film.packet(req.frame)?, req.half)?;
+            let frame = req.frame(night);
+            let image = film.read(frame, req.half, req.hz)?;
             #[cfg(debug_assertions)]
             if std::env::var_os("W22_TEST_TIMING").is_some() {
-                eprintln!("decode {} {}", req.frame, began.elapsed().as_micros());
+                eprintln!("decode {} {}", frame, began.elapsed().as_micros());
             }
             if send.send(Ok(image)).is_err() {
                 break;
@@ -182,7 +222,8 @@ struct PlaybackLoad {
     half: bool,
 }
 impl PlaybackLoad {
-    fn present(&mut self, due: u64, req: Request) {
+    fn sample(&mut self, due: u64, req: Request) {
+        let fps = u64::from(req.hz);
         if self.half != req.half {
             return;
         }
@@ -192,11 +233,11 @@ impl PlaybackLoad {
         };
         let duration = due.saturating_sub(start);
         self.delivered += 1;
-        self.late += u64::from(req.frame + 1 < due);
-        if duration < 48 {
+        self.late += u64::from(req.slot + 1 < due);
+        if duration < 2 * fps {
             return;
         }
-        if duration <= 72 {
+        if duration <= 3 * fps {
             if !self.half {
                 self.half = self.delivered * 100 < duration * 88 || self.late * 5 > self.delivered;
             } else if self.delivered * 100 >= duration * 96 && self.late <= 1 {
@@ -222,7 +263,7 @@ pub struct Reel {
     epoch: Option<Instant>,
     paused: Option<Instant>,
     pending: VecDeque<Option<Request>>,
-    mode: (bool, bool),
+    mode: (bool, bool, u16),
     load: PlaybackLoad,
     shown: Option<Request>,
     pub texture: Option<TextureHandle>,
@@ -236,7 +277,7 @@ impl Reel {
         let (output, frames) = bounded(BUFFER);
         thread::Builder::new()
             .name("Studio".into())
-            .spawn(move || player(path, requests, output))?;
+            .spawn(move || player(path, name == NIGHT, requests, output))?;
         Ok(Self::new(name, want, frames))
     }
     fn new(name: &'static str, want: Sender<Request>, frames: Receiver<Result<ColorImage>>) -> Self {
@@ -247,11 +288,29 @@ impl Reel {
             epoch: None,
             paused: None,
             pending: VecDeque::with_capacity(BUFFER),
-            mode: (false, false),
+            mode: (false, false, 0),
             load: PlaybackLoad::default(),
             shown: None,
             texture: None,
             error: None,
+        }
+    }
+    pub fn ready(&self) -> bool {
+        self.shown.is_some()
+    }
+    // Use the compact night frame directly. While the worker is opening the
+    // full track, the UI only decodes the pixels it will show as a cover.
+    fn show_cover(&mut self, ctx: &UiContext, still: bool) {
+        let bytes: &[u8] = match self.name {
+            NIGHT if still => include_bytes!(concat!(env!("OUT_DIR"), "/night-compact-05.jpg")),
+            NIGHT => include_bytes!(concat!(env!("OUT_DIR"), "/night-compact.jpg")),
+            "orbit" => include_bytes!(concat!(env!("OUT_DIR"), "/orbit.jpg")),
+            "hero" => include_bytes!(concat!(env!("OUT_DIR"), "/hero.jpg")),
+            "result" => include_bytes!(concat!(env!("OUT_DIR"), "/result.jpg")),
+            _ => return,
+        };
+        if let Ok(cover) = decode(bytes, self.name != NIGHT) {
+            self.texture = Some(ctx.load_texture(self.name, cover, TextureOptions::LINEAR));
         }
     }
     pub fn epoch(&self) -> Option<Instant> {
@@ -275,11 +334,15 @@ impl Reel {
         self.epoch = None;
         self.paused = None;
         self.abandon();
+        self.texture = None;
     }
-    pub fn poll(&mut self, ctx: &UiContext, still: bool, half: bool) {
-        self.poll_at(ctx, still, half, Instant::now());
+    pub fn poll(&mut self, ctx: &UiContext, still: bool, half: bool, refresh: u16) {
+        self.poll_at(ctx, still, half, refresh, Instant::now());
+        if self.texture.is_none() && self.error.is_none() {
+            self.show_cover(ctx, still)
+        }
     }
-    fn poll_at(&mut self, ctx: &UiContext, still: bool, half: bool, now: Instant) {
+    fn poll_at(&mut self, ctx: &UiContext, still: bool, half: bool, refresh: u16, now: Instant) {
         if self.error.is_some() {
             return;
         }
@@ -288,23 +351,28 @@ impl Reel {
         {
             *epoch += now - paused;
         }
-        if self.mode != (still, half) {
+        let night = self.name == NIGHT;
+        let hz = output_hz(night, still, refresh);
+        if self.mode != (still, half, hz) {
+            if self.mode.0 != still {
+                self.texture = None;
+            }
             self.abandon();
-            self.mode = (still, half);
+            self.mode = (still, half, hz);
         }
         if still {
             self.epoch = None;
         }
-        let frame = if still {
-            if self.name == NIGHT { 91 } else { 0 }
+        let due = if still {
+            if night { NIGHT_STILL } else { 0 }
         } else {
-            self.epoch.map_or(0, |t| ((now - t).as_secs_f64() * FPS) as u64)
+            self.epoch.map_or(0, |t| due_slot(hz, night, now - t))
         };
         // Present only the most recent image due on the audio timeline.
         // Never block on a late frame or upload a burst of stale textures.
         let mut ready = None;
         while let Some(&next) = self.pending.front() {
-            if next.is_some_and(|req| req.frame > frame) {
+            if next.is_some_and(|req| req.slot > due) {
                 break;
             }
             match self.frames.try_recv() {
@@ -329,16 +397,20 @@ impl Reel {
             if !still {
                 self.epoch.get_or_insert(now);
                 if !half {
-                    self.load.present(frame, request);
+                    self.load.sample(due, request);
                 }
             }
             #[cfg(debug_assertions)]
             if std::env::var_os("W22_TEST_TIMING").is_some() {
                 eprintln!(
                     "film {} {} {} {}",
-                    request.frame,
-                    frame,
-                    request.half,
+                    request.frame(night),
+                    Request { slot: due, ..request }.frame(night),
+                    if self.name == NIGHT {
+                        image.resolution()[0] <= 960
+                    } else {
+                        request.half
+                    },
                     self.epoch.map_or(0, |t| (now - t).as_micros())
                 );
             }
@@ -356,10 +428,11 @@ impl Reel {
             }
         }
         let last = self.pending.back().copied().flatten().or(self.shown);
-        let mut wanted = last.map_or(frame, |r| (frame + 1).max(r.frame + 1));
-        while self.pending.len() < BUFFER && (!still || wanted == frame) {
+        let mut wanted = last.map_or(due, |r| (due + 1).max(r.slot + 1));
+        while self.pending.len() < BUFFER && (!still || wanted == due) {
             let req = Request {
-                frame: wanted,
+                slot: wanted,
+                hz,
                 half: half || self.load.half,
             };
             match self.want.try_send(req) {
@@ -397,10 +470,11 @@ mod tests {
         let mut load = PlaybackLoad::default();
         for n in 0..=96 {
             if n != 42 {
-                load.present(
+                load.sample(
                     n,
                     Request {
-                        frame: n,
+                        hz: 24,
+                        slot: n,
                         half: false,
                     },
                 );
@@ -408,10 +482,11 @@ mod tests {
         }
         assert!(!load.half);
         for n in (98..=144).step_by(2) {
-            load.present(
+            load.sample(
                 n,
                 Request {
-                    frame: n,
+                    hz: 24,
+                    slot: n,
                     half: false,
                 },
             );
@@ -419,14 +494,22 @@ mod tests {
         assert!(load.half);
         for n in 145..=432 {
             assert!(load.half);
-            load.present(n, Request { frame: n, half: true });
+            load.sample(
+                n,
+                Request {
+                    hz: 24,
+                    slot: n,
+                    half: true,
+                },
+            );
         }
         assert!(!load.half);
         for n in 433..=480 {
-            load.present(
+            load.sample(
                 n,
                 Request {
-                    frame: n - 3,
+                    hz: 24,
+                    slot: n - 3,
                     half: false,
                 },
             );
@@ -442,47 +525,161 @@ mod tests {
         let start = Instant::now();
         let submit = |frame, half| {
             let req = requests.try_recv().unwrap();
-            assert_eq!(req.frame, frame);
+            assert_eq!(req.frame(true), frame);
             assert_eq!(req.half, half);
             send.try_send(Ok(ColorImage::filled([3, 3], Color32::WHITE)))
                 .unwrap();
         };
         let ms = |n| start + std::time::Duration::from_millis(n);
-        reel.poll_at(&ctx, false, false, start);
+        reel.poll_at(&ctx, false, false, 60, start);
         submit(0, false);
         submit(1, false);
         assert!(reel.epoch.is_none());
-        reel.poll_at(&ctx, false, false, ms(10));
+        reel.poll_at(&ctx, false, false, 60, ms(10));
         assert_eq!(reel.epoch(), Some(ms(10)));
         submit(2, false);
-        reel.poll_at(&ctx, false, false, ms(35));
+        reel.poll_at(&ctx, false, false, 60, ms(22));
         assert!(requests.is_empty());
-        reel.poll_at(&ctx, false, false, ms(53));
-        assert_eq!(reel.shown.unwrap().frame, 1);
+        reel.poll_at(&ctx, false, false, 60, ms(28));
+        assert_eq!(reel.shown.unwrap().frame(true), 1);
         submit(3, false);
-        reel.paused = Some(ms(65));
-        reel.poll_at(&ctx, false, false, ms(565));
+        reel.paused = Some(ms(35));
+        reel.poll_at(&ctx, false, false, 60, ms(535));
         assert!(requests.is_empty());
         assert_eq!(reel.epoch(), Some(ms(510)));
-        reel.poll_at(&ctx, false, false, ms(800));
-        assert_eq!(reel.shown.unwrap().frame, 3);
+        reel.poll_at(&ctx, false, false, 60, ms(620));
+        assert_eq!(reel.shown.unwrap().frame(true), 3);
         submit(7, false);
         submit(8, false);
         reel.restart();
-        reel.poll_at(&ctx, false, true, ms(810));
+        assert!(reel.texture.is_none());
+        reel.poll_at(&ctx, false, true, 60, ms(810));
         assert_eq!(reel.epoch(), None);
         submit(0, true);
         submit(1, true);
-        reel.poll_at(&ctx, false, true, ms(820));
+        reel.poll_at(&ctx, false, true, 60, ms(820));
         submit(2, true);
-        reel.poll_at(&ctx, true, true, ms(830));
-        submit(91, true);
-        reel.poll_at(&ctx, true, true, ms(840));
+        reel.poll_at(&ctx, true, true, 60, ms(830));
+        assert!(reel.texture.is_none());
+        submit(NIGHT_STILL, true);
+        reel.poll_at(&ctx, true, true, 60, ms(840));
         assert!(requests.is_empty());
         assert!(reel.epoch.is_none());
         assert!(reel.texture.is_some());
         assert!(reel.error.is_none());
-        assert_eq!(reel.shown.unwrap().frame, 91);
+        assert_eq!(reel.shown.unwrap().frame(true), NIGHT_STILL);
+    }
+    #[test]
+    fn only_visible_frames_are_requested_on_slow_displays() {
+        for hz in [23u16, 24, 30, 50, 59, 60] {
+            let ctx = UiContext::default();
+            let (want, requests) = bounded(BUFFER);
+            let (send, frames) = bounded(BUFFER);
+            let mut reel = Reel::new(NIGHT, want, frames);
+            let start = Instant::now();
+            let total = 36 * u64::from(hz);
+            let mut count = 0;
+            let mut last = None;
+            let mut decode = || {
+                while let Ok(req) = requests.try_recv() {
+                    let source = req.frame(true);
+                    assert!(!req.half);
+                    assert_eq!(req.slot, count);
+                    assert!(last.is_none_or(|old| old < source));
+                    assert!((source * u64::from(hz)).abs_diff(count * 60) <= u64::from(hz) / 2);
+                    last = Some(source);
+                    count += 1;
+                    send.try_send(Ok(ColorImage::filled([1, 1], Color32::WHITE)))
+                        .unwrap();
+                }
+            };
+            reel.poll_at(&ctx, false, false, hz, start);
+            decode();
+            for n in 0..=total {
+                let t = start + Duration::from_nanos(n * 1_000_000_000 / u64::from(hz));
+                reel.poll_at(&ctx, false, false, hz, t);
+                assert_eq!(reel.shown.unwrap().slot, n);
+                decode();
+            }
+            assert_eq!(count, total + 1 + BUFFER as u64);
+            assert_eq!(chapter(reel.shown.unwrap().frame(true)), (0, 0));
+            assert_eq!(reel.epoch(), Some(start));
+        }
+    }
+
+    #[test]
+    fn moving_between_displays_keeps_time_and_discards_old_reads() {
+        let ctx = UiContext::default();
+        let start = Instant::now();
+        let (want, requests) = bounded(BUFFER);
+        let (send, frames) = bounded(BUFFER);
+        let mut reel = Reel::new(NIGHT, want, frames);
+        let complete = |expected| {
+            assert_eq!(requests.try_recv().unwrap().frame(true), expected);
+            send.try_send(Ok(ColorImage::filled([1, 1], Color32::WHITE)))
+                .unwrap();
+        };
+        reel.poll_at(&ctx, false, false, 60, start);
+        complete(0);
+        complete(1);
+        reel.poll_at(&ctx, false, false, 60, start);
+        complete(2);
+        let next = start + Duration::from_secs(17);
+        reel.poll_at(&ctx, false, false, 30, next);
+        assert!(reel.shown.is_none());
+        assert!(reel.texture.is_some());
+        complete(1020);
+        complete(1022);
+        reel.poll_at(&ctx, false, false, 30, next);
+        assert_eq!(reel.shown.unwrap().frame(true), 1020);
+        assert_eq!(reel.epoch(), Some(start));
+    }
+
+    #[test]
+    fn presentation_jitter_does_not_duplicate_frames_at_60_hz() {
+        let jitter = Duration::from_millis(3);
+        for n in 1..=2 * NIGHT_FRAMES as u64 {
+            let at = Duration::from_nanos(n * 1_000_000_000 / NIGHT_FPS as u64);
+            for t in [at - jitter, at, at + jitter] {
+                assert_eq!(due_slot(60, true, t), n)
+            }
+        }
+        assert_eq!(due_slot(60, true, Duration::from_millis(12)), 0);
+        assert_eq!(due_slot(60, true, Duration::from_millis(50)), 3);
+        assert_eq!(due_slot(24, false, Duration::from_millis(40)), 0);
+        assert_eq!(due_slot(24, false, Duration::from_millis(42)), 1);
+    }
+    #[test]
+    fn chapter_boundaries_do_not_skip_a_frame_or_duplicate_the_last_one() {
+        for frame in 0..3 * NIGHT_FRAMES as u64 {
+            let (i, offset) = chapter(frame);
+            assert!(offset < CHAPTER as u64 && i < NIGHT_CHAPTERS);
+            assert_eq!(i * CHAPTER + offset as usize, frame as usize % NIGHT_FRAMES)
+        }
+        let mut load = PlaybackLoad::default();
+        for n in (0..120).step_by(2) {
+            load.sample(
+                n,
+                Request {
+                    hz: 60,
+                    slot: n,
+                    half: false,
+                },
+            );
+        }
+        assert!(!load.half);
+        load.sample(
+            120,
+            Request {
+                hz: 60,
+                slot: 120,
+                half: false,
+            },
+        );
+        assert!(load.half);
+        assert_eq!(output_hz(true, false, 144), 60);
+        assert_eq!(output_hz(false, false, 48), 24);
+        assert_eq!(output_hz(true, true, 30), 60);
     }
     #[test]
     fn rejects_truncated_frames() {
@@ -504,14 +701,19 @@ mod tests {
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets"));
         for name in [NIGHT, "hero", "orbit", "result"] {
             let count = inspect(&path, name).unwrap();
-            let mut film = Film::open(&path.join("menu").join(format!("{name}.mjpeg"))).unwrap();
             for half in [false, true] {
+                let path = path.join("menu").join(if name == NIGHT && half {
+                    COMPACT.to_owned()
+                } else {
+                    format!("{name}.mjpeg")
+                });
+                let mut film = Loop::open(&path, name == NIGHT).unwrap();
                 let mut times = Vec::with_capacity(count);
                 let mut size = None;
                 for i in 0..count {
                     let start = Instant::now();
                     let data = film.packet(i as u64).unwrap();
-                    let image = decode(data, half).unwrap();
+                    let image = decode(data, half && name != NIGHT).unwrap();
                     assert_eq!(*size.get_or_insert(image.resolution()), image.resolution());
                     assert!(image.pixels().iter().step_by(1013).all(|c| c.a() == 255));
                     times.push(start.elapsed().as_micros() as u64);
@@ -524,7 +726,10 @@ mod tests {
                     times[count * 95 / 100],
                     times[count - 1]
                 );
-                assert_eq!(film.offsets.len(), count + 1);
+                assert_eq!(
+                    film.sources.iter().map(|f| f.offsets.len() - 1).sum::<usize>(),
+                    count
+                );
             }
         }
     }

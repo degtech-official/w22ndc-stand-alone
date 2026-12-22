@@ -1,4 +1,36 @@
+// A form can be painted before the video thread has produced its first
+// texture. Use the actual opening packet so there is no placeholder frame.
+fn cover(name: &str) {
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Read},
+        path::PathBuf,
+    };
+    let src = format!("../assets/menu/{name}.mjpeg");
+    println!("cargo:rerun-if-changed={src}");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let mut input = BufReader::new(fs::File::open(src).unwrap()).take(5 * 1024 * 1024);
+    let mut jpeg = vec![];
+    while !jpeg.ends_with(&[0xff, 0xd9]) {
+        assert!(
+            input.read_until(0xd9, &mut jpeg).unwrap() > 0,
+            "Incomplete opening frame of {name}"
+        );
+    }
+    assert!(jpeg.starts_with(&[0xff, 0xd8]));
+    fs::write(out.join(format!("{name}.jpg")), jpeg).unwrap();
+}
+
 fn main() {
+    for key in [
+        "hero",
+        "orbit",
+        "result",
+        "night-compact",
+        "night-compact-05",
+    ] {
+        cover(key);
+    }
     #[cfg(windows)]
     {
         let v = env!("CARGO_PKG_VERSION");

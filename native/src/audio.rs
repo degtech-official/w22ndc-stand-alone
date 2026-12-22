@@ -11,7 +11,7 @@ use std::{
 
 // The film's original stereo Foley is 24 kHz signed little-endian PCM. Keeping
 // it embedded avoids file access and decoding on the audio callback.
-const STUDIO_SAMPLES: usize = crate::film::NIGHT_FRAMES * SECOND / 24;
+const STUDIO_SAMPLES: usize = crate::film::NIGHT_FRAMES * SECOND / crate::film::NIGHT_FPS;
 const STUDIO: &[u8; STUDIO_SAMPLES * 4] = include_bytes!("../sound/night-24k-stereo.bin");
 type Projection = Option<(Instant, bool)>;
 
@@ -40,7 +40,8 @@ impl Foley {
         self.gain += (self.level - self.gain) * 0.0014;
         let pos = self.cursor * 4;
         self.cursor = (self.cursor + 1) % STUDIO_SAMPLES;
-        [pos, pos + 2].map(|i| i16::from_le_bytes([STUDIO[i], STUDIO[i + 1]]) as f32 * (self.gain / 32768.))
+        [pos, pos + 2]
+            .map(|i| i16::from_le_bytes([STUDIO[i], STUDIO[i + 1]]) as f32 * (self.gain / 32768.))
     }
 }
 
@@ -247,7 +248,11 @@ fn mechanism(out: &mut [f32], cue: Cue) {
             (0.381, 166., 0.134),
             (0.399, 290., 0.069),
         ],
-        Cue::Retract => &[(0.014, 272., 0.087), (0.082, 176., 0.108), (0.369, 121., 0.163)],
+        Cue::Retract => &[
+            (0.014, 272., 0.087),
+            (0.082, 176., 0.108),
+            (0.369, 121., 0.163),
+        ],
         _ => &[(0.646, 279., 0.084), (0.689, 160., 0.121)],
     };
     for &(at, f, g) in contacts {
@@ -508,7 +513,8 @@ mod tests {
     fn studio_respects_effects_mute() {
         let (tx, rx) = bounded(8);
         let mut sound = Mix::new(rx);
-        tx.send(Message::Film(Some((Instant::now(), true)))).unwrap();
+        tx.send(Message::Film(Some((Instant::now(), true))))
+            .unwrap();
         assert!(sound.by_ref().take(4000).all(|x| x == 0.));
         tx.send(Message::Levels(Levels {
             fx: 100,
@@ -549,7 +555,11 @@ mod tests {
             energy[i & 1] += s * s;
         }
         assert!(energy[0] > 0. && energy[1] > energy[0] * 2.);
-        tx.send(Message::Levels(Levels { music: 100, ..levels })).unwrap();
+        tx.send(Message::Levels(Levels {
+            music: 100,
+            ..levels
+        }))
+        .unwrap();
         assert!(sound.by_ref().take(SECOND * 2).any(|x| x.abs() > 0.02));
         tx.send(Message::Levels(Default::default())).unwrap();
         assert!(sound.skip(SECOND * 2).take(1000).all(|x| x.abs() < 0.0001));
