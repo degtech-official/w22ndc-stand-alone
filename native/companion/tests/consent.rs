@@ -75,6 +75,7 @@ fn crew_observation_never_grants_a_spectator_control() {
     let mut s = Session::default();
     s.role = Role::Pilot;
     let summary = data(&mut s, &c, "observe_side", json!({}));
+    assert_eq!(summary["side"]["deployment"], json!(v.deployment));
     let observation = &summary["side"]["crew"];
     assert_eq!(observation["observer"], true);
     assert_eq!(observation["commanders"][1]["reconnectSeconds"], 42);

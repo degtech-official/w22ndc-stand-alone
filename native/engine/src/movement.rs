@@ -202,6 +202,13 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
     if t.route.is_empty() {
         t.route = crate::towing::path(u, to, blocks, bodies)
     }
+    if t.cycle
+        && (tick + u.body.id) % 24 == 0
+        && t.route.last() == Some(&to)
+        && let Some(path) = crate::traffic::loading_route(p, u, blocks, bodies)
+    {
+        t.route = path;
+    }
     let returning = t.cycle && !u.body.air && to == dock(p);
     if returning
         && (!u.cargo.is_empty() || u.systems.metal > 0 || u.systems.electronics > 0)
@@ -321,9 +328,9 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         // By the time the tractor is nose to nose with another truck a
         // sideways step can trap the tongue of either trailer. Steer out
         // under power, checking the whole train before choosing the turn.
-        if returning
+        if (returning || u.body.trailer.is_some())
             && t.stuck % 45 == 4
-            && u.body.at.range2(to) > sq(38000)
+            && (!returning || u.body.at.range2(to) > sq(38000))
             && let Some(route) = crate::traffic::pull_clear(u, to, blocks, bodies)
         {
             t.route = route;
@@ -351,6 +358,17 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
             return false;
         }
         if t.stuck < 4 {
+            return false;
+        }
+        // A train cannot sidestep like an unladen hull. Let the tractor
+        // take a tested pull-out route without folding its own tail.
+        if u.body.trailer.is_some() {
+            if t.stuck % 45 == 12
+                && let Some(route) = crate::traffic::pull_clear(u, to, blocks, bodies)
+            {
+                t.route = route;
+                u.systems.velocity = 0;
+            }
             return false;
         }
         let Some(side) = step_aside(u.body, to_move, length, blocks, bodies) else {

@@ -33,13 +33,13 @@ impl Client {
         let mut notice = None;
         for e in v.log.iter().filter(|e| e.id > threshold) {
             let (cue, text) = match e.code.as_str() {
-                "BUILT" => (Cue::Ready, Some(messages::event(e))),
+                "BUILT" => (Cue::Ready, Some(messages::event(e, &v.deployment.colors))),
                 "REPAIRED" | "COMPLETE" => (Cue::Ready, None),
                 "DELIVERED" => (Cue::Arrival, None),
                 "UNDER_ATTACK" if e.object == v.center.id => {
                     (Cue::Alert, Some("Командный центр под огнём".to_owned()))
                 }
-                "LOST" | "ELIMINATED" => (Cue::Alert, Some(messages::event(e))),
+                "LOST" | "ELIMINATED" => (Cue::Alert, Some(messages::event(e, &v.deployment.colors))),
                 _ => continue,
             };
             if self.rate <= 2 {

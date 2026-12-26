@@ -122,6 +122,11 @@ impl Desktop {
             .with_min_inner_size(LogicalSize::new(960., 600.))
             .with_active(!hidden)
             .with_visible(false);
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs.with_borderless_game(true)
+        };
         let window = Arc::new(event.create_window(attrs)?);
         let ctx = Context::default();
         skin::setup(&ctx);

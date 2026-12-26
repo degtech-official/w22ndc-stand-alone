@@ -18,6 +18,12 @@ fn has(stock: &[Item], items: &[Part]) -> bool {
     })
 }
 
+fn ground_crew(v: &View) -> bool {
+    v.units.iter().any(|u| {
+        u.linked && u.online() && u.body.weapon.is_none() && !u.body.air && u.component(Part::Manipulator)
+    })
+}
+
 // Every job spends the same named items and raw materials as a human player.
 pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Order]) -> Option<Order> {
     use Part::*;
@@ -34,15 +40,38 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
         .iter()
         .any(|u| u.linked && u.body.weapon == Some(Weapon::Medium));
     let reinforce = missing > 0 || fighters < 7;
+    let active = super::assault::established(v);
+    let heavy = active
+        && v.tier > 0
+        && v.units
+            .iter()
+            .any(|u| u.linked && u.body.weapon == Some(Weapon::Art));
+    let artillery = active && v.tier > 0 && (heavy || count(Art) > 0);
+    let replace = active && !ground_crew(v);
+    let tracked = v.tier > 0
+        && count(LeftMedium) > 0
+        && count(RightMedium) > 0
+        && count(TractionCell) > 0
+        && count(MotorHeavy) > 1;
+    let chassis = tracked && count(HullM) > 0;
     let desired = [
-        (AmmoLight, 3),
+        (Manipulator, 2 * usize::from(replace)),
+        (MotorLight, usize::from(replace)),
+        (LeftLight, usize::from(replace)),
+        (RightLight, usize::from(replace)),
+        (HullS, usize::from(replace)),
+        (AmmoLight, if active && missing > 0 { 1 } else { 3 }),
         (Jet, usize::from(reinforce)),
         (Locator, usize::from(reinforce)),
         (Cell, usize::from(reinforce)),
         (Cpu, usize::from(reinforce)),
         (Wave, usize::from(reinforce)),
-        (HullS, usize::from(reinforce)),
+        (
+            HullS,
+            usize::from(reinforce && (!active || missing == 0 || count(HullXs) == 0)),
+        ),
         (GunLight, usize::from(fighters < 4)),
+        (AmmoArt, 2 * usize::from(artillery)),
         (
             ConveyorComponents,
             usize::from(v.tier == 0 && v.stats.gathered > 220),
@@ -51,18 +80,26 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
             AmmoMedium,
             2 * usize::from(v.tier > 0 && (escort || count(GunMedium) > 0)),
         ),
+        (GunMedium, usize::from(chassis)),
         (
-            GunMedium,
-            usize::from(
-                v.tier > 0
-                    && count(HullM) > 0
-                    && count(LeftMedium) > 0
-                    && count(RightMedium) > 0
-                    && count(TractionCell) > 0
-                    && count(MotorHeavy) > 1,
-            ),
+            Art,
+            usize::from(active && chassis && !heavy && escort && !artillery && v.stats.gathered > 420),
         ),
         (GunLight, 2 * usize::from(fighters < 7)),
+        (
+            HullM,
+            usize::from(active && tracked && !heavy && count(Art) > 0 && v.stats.gathered > 400),
+        ),
+        (
+            AmmoHeavy,
+            2 * usize::from(
+                v.tier >= 2
+                    && (count(GunHeavy) > 0
+                        || v.units
+                            .iter()
+                            .any(|u| u.linked && u.body.weapon == Some(Weapon::Heavy))),
+            ),
+        ),
         (AmmoLight, 8),
         (AmmoMedium, 4 * usize::from(v.tier > 0 && escort)),
     ];
@@ -77,8 +114,25 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
         .iter()
         .filter(|k| {
             !k.kind.spec().unique
-                && !reserved.iter().any(|o| o.items.contains(&k.id))
+                && !reserved.iter().any(|o| o.items.contains(&k.id) || o.item == k.id)
+                && !v.units.iter().any(|u| {
+                    u.program
+                        .is_some_and(|p| p.op == Op::LoadId && p.work.item == k.id)
+                })
+                && !(active
+                    && k.acceptable()
+                    && (k.kind == Art
+                        || k.kind == AmmoArt && count(AmmoArt) <= 3
+                        || matches!(k.kind, AntiAir | AmmoAa) && count(k.kind) <= 1))
                 && (!k.acceptable()
+                    || active
+                        && v.tier > 0
+                        && ((missing > 0
+                            && matches!(k.kind, AmmoLight | GunLight | AmmoMedium | AmmoHeavy)
+                            && count(k.kind) > 5)
+                            || (matches!(k.kind, LeftLarge | RightLarge) && count(k.kind) > 2)
+                            || k.kind == ConveyorComponents
+                            || (k.kind == Plate && count(Plate) > 2))
                     || matches!(
                         k.kind,
                         AntiAir | AmmoAa | Contact | Drop | PlateLight | Tool | Art | AmmoArt | GunPrecision
@@ -110,7 +164,8 @@ pub(super) fn build(v: &View, missing: usize, fighters: usize, out: &mut Vec<Ord
             .iter()
             .filter(|u| u.linked && u.online() && u.body.weapon.is_none() && u.component(Part::Manipulator))
             .count();
-        if collectors == 0 {
+        let active = super::assault::established(v);
+        if collectors == 0 || (active && !ground_crew(v)) {
             plans.push(projects[1].clone())
         }
         if collectors == 1 && v.stats.gathered > 120 {
@@ -127,6 +182,27 @@ pub(super) fn build(v: &View, missing: usize, fighters: usize, out: &mut Vec<Ord
             ];
             plans.push(flight);
         }
+        let owns = |w: Weapon| {
+            v.units
+                .iter()
+                .any(|u| u.body.weapon == Some(w) && u.linked && u.online())
+        };
+        if active && fighters < 2 && missing <= 4 && (fighters == 0 || missing <= 2) {
+            plans.push(projects[2].clone());
+        }
+        if active
+            && fighters > 0
+            && !owns(Weapon::Aa)
+            && v.contacts
+                .iter()
+                .any(|c| c.visible && c.body.air && c.body.at.dist(v.home.at) < 155000)
+        {
+            let mut aa = projects[1].clone();
+            aa.name = "Зенитный дрон S".into();
+            aa.parts.retain(|p| *p != Part::Manipulator);
+            aa.parts.extend([Part::AntiAir, Part::AmmoAa]);
+            plans.push(aa);
+        }
         if missing > 0 {
             let mut twin = projects[0].clone();
             twin.parts.push(Part::Cell);
@@ -136,6 +212,21 @@ pub(super) fn build(v: &View, missing: usize, fighters: usize, out: &mut Vec<Ord
             heavy.parts[0] = Part::HullS;
             heavy.name = "Связной S".into();
             plans.push(heavy)
+        }
+        if active && v.tier >= 2 && !owns(Weapon::Heavy) {
+            let mut tank = projects[4].clone();
+            tank.parts.push(Part::Manipulator);
+            let mut armour = tank.clone();
+            armour.parts.push(Part::Plate);
+            plans.extend([armour, tank, projects[4].clone()]);
+        }
+        if active && v.tier > 0 && !owns(Weapon::Art) && (owns(Weapon::Medium) || v.stats.gathered > 500) {
+            let mut gun = projects[3].clone();
+            gun.parts
+                .retain(|p| p.gun().is_none() && !p.ammo() && *p != Part::Manipulator);
+            gun.parts.extend([Part::Art, Part::AmmoArt, Part::Manipulator]);
+            gun.name = "Артиллерия M".into();
+            plans.push(gun)
         }
         if v.tier > 0
             && v.units

@@ -120,7 +120,7 @@ impl Labels {
                     "Центр противника"
                 }
                 .into(),
-                color: TEAM[body.side],
+                color: TEAM[body.paint],
                 priority: if hot {
                     Priority::Selected
                 } else {

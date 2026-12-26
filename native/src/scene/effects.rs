@@ -53,6 +53,7 @@ pub fn draw(
         }
         let intensity = match event.kind {
             EffectKind::Shot => {
+                let artillery = event.weapon == Some(Weapon::Art);
                 let duration = event.flight.max(1) as f32;
                 if t > duration.max(5.) {
                     continue;
@@ -63,20 +64,39 @@ pub fn draw(
                 if t <= duration {
                     let a = (t / duration).clamp(0., 1.);
                     let origin = muzzle.lerp(at, (t / 3.).min(1.));
-                    let arc = if event.weapon == Some(Weapon::Art) {
+                    let arc = if artillery {
                         origin.distance(end) * 0.26
                     } else {
                         0.
                     };
                     let trajectory = |n: f32| origin.lerp(end, n) + Vec3::Y * arc * (4. * n * (1. - n));
                     let head = trajectory(a);
-                    let tail = trajectory(((t - 1.6) / duration).clamp(0., 1.));
+                    let tail = trajectory(((t - if artillery { 5. } else { 1.6 }) / duration).clamp(0., 1.));
+                    if artillery {
+                        let size = (3.0 / ppm).max(0.19);
+                        halo(g, head, size * 2.7, ORANGE, 0.82);
+                        if !reduced && level > 0 {
+                            for i in 1..=9 {
+                                let f = i as f32 / 10.;
+                                let dt = t - 5. - f * 21.;
+                                if dt < 0. {
+                                    break;
+                                }
+                                let here = trajectory(dt / duration);
+                                let next = trajectory(((dt + 2.2) / duration).min(1.));
+                                bar(g, here, next, size * (0.5 + f), GOLD, (1. - f) * 0.46, true);
+                            }
+                        }
+                    }
                     let radius = (1.68 / ppm).max(0.055);
                     bar(g, tail, head, radius, GOLD, 0.97, true);
                     halo(g, head, 0.22 + radius * 2.7, WHITE, 0.85);
                 }
                 at = muzzle;
-                let strength = (1. - t / 5.).max(0.);
+                let strength = (1. - t / if artillery { 15. } else { 5. }).max(0.);
+                if artillery && strength > 0. {
+                    halo(g, muzzle, (2.3 + 6. / ppm) * strength, ORANGE, 0.82);
+                }
                 if strength > 0. {
                     halo(g, muzzle, (0.77 + 2.56 / ppm) * strength, WHITE, 0.95)
                 }

@@ -349,7 +349,7 @@ impl Client {
             p.left(
                 row(left, s, 390., 25.),
                 if cfg!(target_os = "macos") {
-                    "⌘ + Shift + Пробел  ·  отключить MCP"
+                    "Cmd + Shift + Пробел  ·  отключить MCP"
                 } else {
                     "Ctrl + Shift + Пробел  ·  отключить MCP"
                 },

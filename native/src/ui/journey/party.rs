@@ -228,6 +228,7 @@ pub(super) fn roster(s: &mut Session) {
     ] {
         let spectator = seat >= 8;
         let room = Room {
+            deployment: Default::default(),
             seed: "482731".into(),
             mode: Mode::Join,
             capacity: 4,

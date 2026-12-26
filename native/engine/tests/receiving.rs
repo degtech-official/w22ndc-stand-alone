@@ -183,6 +183,65 @@ fn a_dolly_cannot_leave_the_middle_of_the_train_or_lose_the_rear_in_a_pivot() {
     check_links(w.unit(id).unwrap());
     assert_eq!(w.unit(id).unwrap().train().count(), 2);
 }
+#[test]
+fn two_collectors_can_lift_different_serials_on_the_same_face() {
+    shared_pile(vec![Item::new(Cpu, 90001), Item::new(Cell, 90002)]);
+    shared_pile(vec![Item::new(Cpu, 90001)]);
+}
+
+fn shared_pile(items: Vec<Item>) {
+    let expected: Vec<_> = items.iter().map(|k| k.id).collect();
+    let mut w = World::new(482731, 2).unwrap();
+    let at = w.units[0].body.at.offset(0, -4000);
+    let id = 9900;
+    w.piles.push(Pile::new(
+        id,
+        at,
+        "Общий груз",
+        Zone::Local,
+        Pos::default(),
+        0,
+        items,
+    ));
+    let first = w.units[0].body.id;
+    let kit = w.players[0].allocate(STARTER);
+    let other = w.players[0]
+        .create_unit(kit, at.offset(4000, 0), 0, "Второй")
+        .unwrap();
+    let second = other.body.id;
+    w.units.insert(2, other);
+    w.observe();
+    w.submit(0, &Order::new(Op::Collect).group(vec![first, second]).target(id))
+        .unwrap();
+    let mut overlap = false;
+    for _ in 0..400 {
+        w.step();
+        let picks = [first, second].map(|i| {
+            w.unit(i)
+                .unwrap()
+                .queue
+                .iter()
+                .find(|t| t.pick != 0 && t.left > 0)
+                .map(|t| t.pick)
+        });
+        if let [Some(a), Some(b)] = picks {
+            assert_ne!(a, b);
+            overlap = true;
+        }
+        if w.piles.last().unwrap().items().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(overlap, expected.len() == 2);
+    let mut ids = Vec::new();
+    for i in [first, second] {
+        let cargo = &w.unit(i).unwrap().cargo;
+        assert!(cargo.len() <= 1);
+        ids.extend(cargo.iter().map(|k| k.id));
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, expected);
+}
 fn two_collectors() -> (World, Id, Id) {
     let mut w = depot();
     let u = &mut w.units[0];
@@ -455,7 +514,34 @@ fn train(u: &mut Unit, first: Id, n: usize) {
     check_links(u);
 }
 #[test]
-fn eleven_carts_do_not_hold_the_driver_and_blocked_arrivals_resume() {
+fn manual_reversal_with_five_carts_keeps_the_hitches_and_clears_the_tail() {
+    let mut w = depot();
+    let u = &mut w.units[0];
+    u.body.at = u.body.at.offset(0, -23500);
+    u.body.heading = 0;
+    train(u, 101, 5);
+    let id = u.body.id;
+    let goal = offset_at(u.body.at, u.body.heading, -16500);
+    w.observe();
+    w.submit(0, &Order::new(Op::Move).one(id).at(goal)).unwrap();
+    for _ in 0..60 * HZ {
+        w.step();
+        let mover = w.unit(id).unwrap();
+        check_links(mover);
+        assert_eq!(mover.train().count(), 5);
+        if mover.body.at.dist(goal) < 550 {
+            return;
+        }
+    }
+    let mover = w.unit(id).unwrap();
+    panic!(
+        "failed to turn at {:?} toward {goal:?} {:?}",
+        mover.body.at, mover.blocked
+    );
+}
+
+#[test]
+fn eleven_carts_do_not_the_driver_and_blocked_arrivals_resume() {
     let mut w = depot();
     let a = w.units[0].body.id;
     train(&mut w.units[0], 91, 11);

@@ -28,6 +28,14 @@ type Cipher = Arc<Mutex<TransportState>>;
 #[serde(deny_unknown_fields)]
 pub enum Message {
     Roster(Roster),
+    Placement {
+        session: String,
+        color: bool,
+        value: usize,
+    },
+    Occupied {
+        session: String,
+    },
     Invitations {
         session: String,
         codes: w22_protocol::wire::Invitations,

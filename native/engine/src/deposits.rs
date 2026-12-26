@@ -267,23 +267,27 @@ fn place_ends(sample: &Sample, cargo: &mut [Item]) {
 // The regular start order is NW, SE, NE, SW. At two opposite starts the
 // shared supplies lie on the perpendicular diagonal. When all four corners
 // are in play, only adjacent pairs have a common approach.
-fn approaches(players: usize) -> Vec<(Pos, Pos, Pos)> {
+fn approaches(corners: &[usize]) -> Vec<(Pos, Pos, Pos)> {
+    let players = corners.len();
     let mut result = Vec::new();
     for i in 0..players {
-        let (x, y) = CORNERS[i];
+        let (x, y) = CORNERS[corners[i]];
         for j in i + 1..players {
-            let (a, b) = CORNERS[j];
+            let (a, b) = CORNERS[corners[j]];
             let axis = pt(a - x, b - y);
             if x == a || y == b {
                 let p = |r| pt((x + a) * r / 2, (y + b) * r / 2);
                 result.push((p(316000), p(236000), axis));
+                if players == 2 {
+                    result.push((p(-316000), p(-236000), axis));
+                }
             } else if players == 2 {
                 for sign in [-1_i64, 1] {
-                    let p = |r| pt(sign * r, sign * r);
+                    let p = |r| pt(sign * r, -x * y * sign * r);
                     result.push((p(79196), p(39598), axis));
                 }
             } else if players == 3 {
-                let (x, y) = CORNERS[3 - i - j];
+                let (x, y) = CORNERS[corners[3 - i - j]];
                 let p = |r| pt(-x * r, -y * r);
                 result.push((p(39598), p(79196), axis));
             }
@@ -292,11 +296,15 @@ fn approaches(players: usize) -> Vec<(Pos, Pos, Pos)> {
     result
 }
 pub fn deposits(seed: u32, players: usize, blocks: &[Block]) -> Check<Vec<Pile>> {
+    at_corners(seed, &[0, 1, 2, 3][..players], blocks)
+}
+pub fn at_corners(seed: u32, corners: &[usize], blocks: &[Block]) -> Check<Vec<Pile>> {
+    let players = corners.len();
     let mut piles: Vec<Pile> = Vec::with_capacity(players * 77 + 1);
-    let common = approaches(players);
+    let common = approaches(corners);
     for (side, (gun, art, axis)) in common.into_iter().enumerate() {
-        let home = Home::new(side);
-        let shop = Workshop::new(side, 1);
+        let home = Home::new(corners[side]);
+        let shop = Workshop::at_home(side, 1, home);
         for (i, sample) in GROUPS.iter().enumerate() {
             let (at, front, ground) = match sample.zone {
                 Zone::Local => {

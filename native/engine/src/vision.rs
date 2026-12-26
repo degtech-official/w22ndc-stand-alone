@@ -8,7 +8,7 @@ use crate::{
     world::{Player, World},
 };
 use std::collections::BTreeSet;
-use w22_protocol::{catalog::Part, math::*, state::*, terrain::Home};
+use w22_protocol::{catalog::Part, math::*, state::*};
 
 #[derive(Clone, Copy)]
 pub struct Sensor {
@@ -366,7 +366,8 @@ impl World {
             participants: self.players.len(),
             side,
             center: p.center,
-            home: Home::new(side),
+            home: self.deployment.home(side),
+            deployment: self.deployment,
             shop: p.shop.clone(),
             reception: p.reception.clone(),
             lines: p.lines.clone(),

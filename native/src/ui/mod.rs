@@ -111,6 +111,7 @@ pub struct Client {
     bridge: Option<Bridge>,
     online: bool,
     core_ready: bool,
+    core_diagnostic: Option<String>,
     page: Page,
     history: Vec<Page>,
     reel: Option<Reel>,
@@ -176,6 +177,7 @@ impl Client {
             bridge,
             online: false,
             core_ready: false,
+            core_diagnostic: None,
             page: Page::Home,
             history: vec![],
             reel: None,
@@ -264,7 +266,10 @@ impl Client {
 
     fn incoming_at(&mut self, m: Response, arrived: Instant) {
         match m {
-            Response::Home { available, .. } => {
+            Response::Home {
+                available, reason, ..
+            } => {
+                self.core_diagnostic = reason;
                 self.core_ready = true;
                 self.online = available;
                 self.connect.busy = false;

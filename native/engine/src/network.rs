@@ -123,6 +123,7 @@ impl Network {
         let mut this = Self::open(hub, None, now);
         this.root = Some(this.key());
         this.roster = Roster {
+            deployment: Default::default(),
             nonce: nonce(),
             members: vec![Seat {
                 card: this.hub.id().card.clone(),
@@ -169,6 +170,7 @@ impl Network {
             paths: BTreeMap::new(),
             tries: BTreeMap::new(),
             roster: Roster {
+                deployment: Default::default(),
                 members: vec![],
                 seed: "0".into(),
                 nonce: String::new(),
@@ -258,6 +260,7 @@ impl Network {
             })
             .collect();
         Room {
+            deployment: self.roster.deployment,
             mode,
             local: self.roster.members.get(self.me).map_or(0, |m| m.team),
             seat: self.me,
@@ -277,7 +280,8 @@ impl Network {
     fn refresh(&mut self, now: u64, announce: bool) -> Check {
         if announce && self.creating() {
             self.roster.initial =
-                start_hash(&self.roster.seed, self.roster.count()).map_err(|_| "START_HASH")?;
+                deployed_hash(&self.roster.seed, self.roster.count(), self.roster.deployment)
+                    .map_err(|_| "START_HASH")?;
             self.roster.nonce = nonce();
             self.broadcast(None, &Message::Roster(self.roster.clone()));
         }
@@ -310,6 +314,43 @@ impl Network {
             self.roster.capacity = capacity;
             self.sync(now)?
         }
+        Ok(())
+    }
+    fn assign_position(&mut self, seat: usize, color: bool, value: usize, now: u64) -> Check {
+        if self.game.is_some() || !self.creating() {
+            return Err("STARTED");
+        }
+        let member = self.roster.members.get(seat).ok_or("ROOM")?;
+        if member.observer {
+            return Err("OBSERVER");
+        }
+        let mut next = self.roster.deployment;
+        // Exchanging two occupied starts is provisional until everyone votes again.
+        next.choose(member.team, color, value, self.roster.count(), true)?;
+        if self.roster.deployment != next {
+            self.roster.deployment = next;
+            self.sync(now)?;
+        }
+        Ok(())
+    }
+    pub fn placement(&mut self, color: bool, value: usize, now: u64) -> Check {
+        if self.game.is_some() || self.session.is_empty() {
+            return Err("ROOM");
+        }
+        if self.admission.observer {
+            return Err("OBSERVER");
+        }
+        if self.creating() {
+            return self.assign_position(self.me, color, value, now);
+        }
+        self.send(
+            0,
+            &Message::Placement {
+                session: self.session.clone(),
+                color,
+                value,
+            },
+        );
         Ok(())
     }
     pub fn vote_ready(&mut self, yes: bool) -> Check {
@@ -348,7 +389,12 @@ impl Network {
         if !self.all() || self.begin.is_none() || self.game.is_some() {
             return Ok(());
         }
-        let g = Match::new(&self.roster.seed, self.roster.count(), self.roster.team(self.me))?;
+        let g = Match::deployed(
+            &self.roster.seed,
+            self.roster.count(),
+            self.roster.team(self.me),
+            self.roster.deployment,
+        )?;
         if hex(&g.w.digest()) != self.roster.initial {
             return Err("START_HASH");
         }
@@ -459,7 +505,7 @@ impl Network {
         next.members[0].address = self.address();
         // Bind the next roster to this completed round and a new nonce.
         next.nonce = nonce();
-        let Ok(start) = start_hash(&next.seed, next.count()) else {
+        let Ok(start) = deployed_hash(&next.seed, next.count(), next.deployment) else {
             return;
         };
         next.initial = start;
@@ -646,6 +692,7 @@ impl Network {
         }
     }
     fn incoming(&mut self, key: Key, m: Message, now: u64) {
+        let creating = self.creating();
         let Some(peer) = self.paths.get_mut(&key) else {
             return;
         };
@@ -670,6 +717,27 @@ impl Network {
                     self.out.push(Response::err(code));
                     self.closed = true
                 }
+            }
+            Message::Placement {
+                session,
+                color,
+                value,
+            } if creating && self.game.is_none() => {
+                if let Some(i) = self.roster.number(&key)
+                    && (self.session != session || self.assign_position(i, color, value, now).is_err())
+                {
+                    self.send(
+                        i,
+                        &Message::Occupied {
+                            session: self.session.clone(),
+                        },
+                    );
+                }
+            }
+            Message::Occupied { session }
+                if self.root == Some(key) && self.game.is_none() && self.session == session =>
+            {
+                self.out.push(Response::err("OCCUPIED"));
             }
             Message::Invitations { session, codes } => self.accept_codes(key, &session, codes),
             Message::Proof(p) => self.incoming_vote(key, &p, now),
@@ -1379,6 +1447,35 @@ mod tests {
                         .all(|p| p.game.as_ref().unwrap().w.players[group[0].me].eliminated)
             });
             self.peers.remove(0);
+        }
+    }
+
+    #[test]
+    fn changing_placement_resets_votes_and_is_shared_before_launch() {
+        let mut s = Group::new(2);
+        s.invite(0, true);
+        let now = s.now();
+        assert_eq!(s.peers[2].placement(true, 3, now), Err("OBSERVER"));
+        s.peers[0].placement(false, 1, now).unwrap();
+        s.until(|p| p.iter().all(|n| n.room().deployment.corners[..2] == [1, 0]));
+        s.peers[0].vote_ready(true).unwrap();
+        s.until(|p| p.iter().all(|n| n.ready(0)));
+        let now = s.now();
+        s.peers[1].placement(false, 2, now).unwrap();
+        s.until(|p| {
+            p.iter()
+                .all(|n| n.room().deployment.corners[1] == 2 && !n.ready(0))
+        });
+        let now = s.now();
+        s.peers[0].placement(true, 3, now).unwrap();
+        s.until(|p| p.iter().all(|n| n.room().deployment.colors[0] == 3));
+        s.launch();
+        s.equal(12);
+        for n in &mut s.peers {
+            let w = &n.game.as_ref().unwrap().w;
+            assert_eq!(w.players[1].center.at, w22_protocol::terrain::Home::new(2).at);
+            assert_eq!(w.units[0].body.paint, 3);
+            assert_eq!(n.placement(true, 0, now), Err("ROOM"));
         }
     }
 

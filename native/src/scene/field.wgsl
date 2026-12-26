@@ -172,7 +172,10 @@ fn scatter(point:vec3f)->vec3f{
         }else{
             earth=soil_at(p,0.0691,0.04,max(0.,lod));
         }
-        let slope=1.-smoothstep(0.75,0.998,n.y);
+        // Use the terrain normal before fine pebbles perturb it.
+        let grade=length(n.xz)/max(n.y,0.12);
+        let relief=dot(n.xz,normalize(vec2f(-0.76,0.53)));
+        let slope=smoothstep(0.045,0.39,grade);
         let mineral=smoothstep(0.260,0.687,region.r-0.047*earth.r+0.12*slope);
         let wear=smoothstep(0.206,0.82,earth.r);
         let deposit=mix(vec3f(0.044,0.071,0.113),vec3f(0.085,0.107,0.144),mineral);
@@ -192,6 +195,15 @@ fn scatter(point:vec3f)->vec3f{
                 c+=vec3f(0.049,0.019,0.003)*(close*rust);
             }
         }
+        let shoulder=smoothstep(0.042,0.245,grade);
+        let face=relief;
+        c*=clamp(1.+face*1.35,0.60,1.42);
+        c+=vec3f(0.041,0.024,0.004)*shoulder;
+        // A restrained contour at two-metre intervals on inclined ground.
+        let band=abs(fract(f.world.y*0.5+0.5)-0.5);
+        let feather=clamp(grade*scene.volume.x*0.64,0.008,0.14);
+        let rim_line=(1.-smoothstep(0.006,0.006+feather,band))*shoulder;
+        c*=1.-0.27*rim_line*(1.-smoothstep(0.24,0.76,scene.volume.x));
         let border=max(abs(f.world.x),abs(f.world.z));
         if border>382.8{c=mix(c,vec3f(0.046,0.24,0.32),0.66);}
         if tactical{

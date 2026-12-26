@@ -13,6 +13,7 @@ use w22_protocol::{
 mod ammunition;
 mod controller;
 mod duel;
+mod objectives;
 mod party;
 
 // A packaged adapter ignores developer overrides. Give both processes
@@ -299,6 +300,9 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_BRIEF").is_some() {
+        return objectives::exercise(&mut s);
+    }
     if env::var_os("W22_CONTROL_PRESET").is_some() {
         return real_preset(&mut s);
     }
@@ -1557,6 +1561,7 @@ fn notice_views(s: &mut Session) {
     s.app.incoming(Response::Home {
         version: w22_protocol::VERSION.to_string(),
         available: s.app.online,
+        reason: None,
     });
     assert!(!s.app.link.warned());
 }

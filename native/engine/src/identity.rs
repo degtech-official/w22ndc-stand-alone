@@ -51,6 +51,7 @@ pub struct Seat {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Roster {
+    pub deployment: w22_protocol::terrain::Deployment,
     pub nonce: String,
     pub members: Vec<Seat>,
     pub seed: String,
@@ -89,6 +90,19 @@ impl Roster {
                 count += 1;
             }
         }
+        let old = self.deployment;
+        let mut order = [0; 4];
+        let mut rest = count;
+        for (src, to) in assigned.iter().enumerate() {
+            if let Some(i) = to {
+                order[*i] = src;
+            } else {
+                order[rest] = src;
+                rest += 1;
+            }
+        }
+        self.deployment.corners = order.map(|i| old.corners[i]);
+        self.deployment.colors = order.map(|i| old.colors[i]);
         for m in &mut self.members {
             m.team = assigned[m.team].expect("remaining team");
         }
@@ -124,17 +138,26 @@ impl Roster {
             );
         }
         ensure!(self.teams()[..self.count()].iter().all(|&m| m != 0), "SEATS");
-        let expected = start_hash(&self.seed, self.count())?;
+        ensure!(self.deployment.valid(), "SEATS");
+        let expected = deployed_hash(&self.seed, self.count(), self.deployment)?;
         ensure!(expected == self.initial, "START_HASH");
         Ok(())
     }
 }
+#[cfg(test)]
 pub fn start_hash(seed: &str, count: usize) -> Result<String> {
+    deployed_hash(seed, count, Default::default())
+}
+pub fn deployed_hash(
+    seed: &str,
+    count: usize,
+    deployment: w22_protocol::terrain::Deployment,
+) -> Result<String> {
     let value = seed_number(seed).map_err(|e| anyhow::anyhow!(e))?;
     if count < 2 {
         return Ok(String::new());
     }
-    let world = World::new(value, count).map_err(|e| anyhow::anyhow!(e))?;
+    let world = World::deployed(value, count, deployment).map_err(|e| anyhow::anyhow!(e))?;
     Ok(hex(&world.digest()))
 }
 pub fn nonce() -> String {

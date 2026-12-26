@@ -444,6 +444,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut r = Roster {
+            deployment: Default::default(),
             members: vec![],
             nonce: nonce(),
             seed: "0".into(),

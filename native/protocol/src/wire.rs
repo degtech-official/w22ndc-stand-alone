@@ -52,6 +52,8 @@ pub struct Invitations {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Room {
+    #[serde(default)]
+    pub deployment: crate::terrain::Deployment,
     pub mode: Mode,
     /// Simulation side and personal seat are distinct in a shared room.
     pub local: usize,
@@ -125,6 +127,10 @@ pub enum Request {
         seed: String,
         capacity: usize,
     },
+    Placement {
+        color: bool,
+        value: usize,
+    },
     Ready {
         yes: bool,
     },
@@ -169,6 +175,8 @@ pub enum Response {
     Home {
         version: String,
         available: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Room {
         room: Room,

@@ -304,6 +304,9 @@ impl World {
         fx.end_z = end_z;
         fx.flight = 168;
         fx.weapon = Some(Weapon::Art);
+        // The firing side already marked this point with a linked locator.
+        // Recognition of the centre uses its roof, not a second ground ray.
+        self.effects.last_mut().unwrap().audience |= 1 << b.side;
         Ok(true)
     }
     pub(crate) fn resolve_areas(&mut self) {

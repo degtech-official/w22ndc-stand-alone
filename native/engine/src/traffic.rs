@@ -10,8 +10,7 @@ use crate::{
 use w22_protocol::{
     catalog::Hull,
     math::*,
-    orders::Op,
-    state::{Body, Stage, Task, TaskKind, Unit},
+    state::{Body, Task, TaskKind, Unit},
 };
 
 fn ally(b: Body, o: Body) -> bool {
@@ -21,56 +20,6 @@ fn ally(b: Body, o: Body) -> bool {
 pub(crate) fn at_gate(p: &Player, at: Pos, r: i64) -> bool {
     let stop = r + Hull::L.spec().radius + 100;
     (0..p.shop.lanes.len()).any(|i| at.range2(p.shop.gate_for(i, Hull::L)) < sq(stop))
-}
-
-// A second truck approaching the same working face leaves enough space
-// for the first to turn and pull out. Opposite faces remain independent.
-// Only our own active orders and our last survey of the site are relevant.
-pub(crate) fn loading_lane(units: &[Unit], i: usize, p: &Player) -> bool {
-    let u = &units[i];
-    let b = u.body;
-    if b.air {
-        return false;
-    }
-    let Some(program) = u
-        .program
-        .filter(|v| v.op == Op::Collect && v.stage == Stage::Out && v.item == 0)
-    else {
-        return false;
-    };
-    let Some(site) = p.survey.get(&program.target) else {
-        return false;
-    };
-    let approach =
-        |pos: Pos| site.dual && (pos.x - site.at.x) * site.front.x + (pos.y - site.at.y) * site.front.y < 0;
-    let range = b.at.dist(site.at) - b.radius;
-    if !(10000..=16000).contains(&range) || site.empty {
-        return false;
-    }
-    // Do not idle nose to nose with a returning collector.
-    if units.iter().any(|o| {
-        ally(b, o.body)
-            && o.body.at.range2(b.at) < sq(9200)
-            && o.program.is_some_and(|job| job.stage == Stage::Back)
-    }) {
-        return false;
-    }
-    units.iter().any(|o| {
-        let c = o.body;
-        if !ally(b, c)
-            || o.held
-            || !o.linked
-            || !o.online()
-            || !o
-                .program
-                .is_some_and(|a| a.op == Op::Collect && a.target == program.target)
-            || approach(b.at) != approach(c.at)
-        {
-            return false;
-        }
-        let other = c.at.dist(site.at) - c.radius;
-        (other, c.id) < (range, b.id)
-    })
 }
 
 // The padding is optional for the first metre out of a tight gap. The real
@@ -118,6 +67,43 @@ fn neighbours(
         }
     }
     scene
+}
+
+/// Choose a clear point on the gripper's reach circle. Keep the
+/// selected working face and use only visible friendly traffic.
+pub(crate) fn loading_route(p: &Player, u: &Unit, blocks: &[Block], bodies: &[Body]) -> Option<Vec<Pos>> {
+    let b = u.body;
+    let job = u.program.filter(|j| {
+        j.op == w22_protocol::orders::Op::Collect && j.stage == w22_protocol::state::Stage::Out
+    })?;
+    let site = p.survey.get(&job.target)?;
+    if b.air
+        || b.at.range2(site.at) > sq(21000)
+        || !bodies
+            .iter()
+            .any(|o| ally(b, *o) && o.radius > 0 && o.at.range2(site.at) < sq(o.radius + 4200))
+    {
+        return None;
+    }
+    let scene = neighbours(b, bodies, blocks, b.radius, |at| at.range2(site.at) < sq(16000));
+    let dot = |a: Pos| (a.x - site.at.x) * site.front.x + (a.y - site.at.y) * site.front.y;
+    let side = dot(b.at).signum();
+    let mut ends = Vec::new();
+    for angle in (0..36000).step_by(1000) {
+        let at = offset_at(site.at, angle, b.radius + 3400);
+        if site.dual
+            && (dot(at).signum() != side
+                || 400 * i128::from(dot(at)).pow(2)
+                    <= 49 * i128::from(at.range2(site.at)) * i128::from(site.front.range2(Pos::default())))
+        {
+            continue;
+        }
+        if legal(at, b.radius, &scene) {
+            ends.push(at)
+        }
+    }
+    let path = to_any(b.at, &ends, &scene, b.radius);
+    (!path.is_empty()).then_some(path)
 }
 
 fn parking(p: &Player, u: &Unit, blocks: &[Block], margin: i64) -> Vec<Pos> {

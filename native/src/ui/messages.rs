@@ -3,6 +3,7 @@ pub fn why(code: &str) -> &'static str {
         "CONNECT" => "Адрес недоступен. Проверьте IP и порт.",
         "DISCONNECTED" => "Связь с комнатой потеряна",
         "PORT" => "Порт занят или недоступен",
+        "OCCUPIED" => "Место или цвет уже заняты. Выберите свободные.",
         "CORE" => "Сетевая игра недоступна. Восстановите официальный движок.",
         "CLOSED" => "Ядро не отвечает. Перезапустите игру.",
         "RULES" | "START_HASH" => "Правила игры различаются",
@@ -124,11 +125,16 @@ pub fn side(n: usize) -> &'static str {
         .copied()
         .unwrap_or("Игрок")
 }
-pub fn event(e: &w22_protocol::state::Event) -> String {
+pub fn event(e: &w22_protocol::state::Event, colors: &[usize; 4]) -> String {
     let simple = match e.code.as_str() {
         "STARTED" => "Начало партии",
         "RESTORED" => "Связь восстановлена",
-        "ELIMINATED" => return format!("{} выбыл", side(e.object as usize)),
+        "ELIMINATED" => {
+            return format!(
+                "{} выбыл",
+                side(colors.get(e.object as usize).copied().unwrap_or(4))
+            );
+        }
         "PATH" => "Путь перекрыт",
         "SLOPE" => "Слишком крутой склон",
         "TRAFFIC" => "Машина ждёт проезда",

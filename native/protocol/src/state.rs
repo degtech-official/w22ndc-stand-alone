@@ -725,6 +725,8 @@ pub struct View {
     pub tick: i64,
     pub seed: String,
     pub participants: usize,
+    #[serde(default, skip_serializing_if = "crate::terrain::Deployment::standard")]
+    pub deployment: crate::terrain::Deployment,
     pub side: usize,
     pub center: Body,
     pub home: Home,

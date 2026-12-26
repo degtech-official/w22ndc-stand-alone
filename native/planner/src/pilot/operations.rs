@@ -8,7 +8,7 @@ use w22_protocol::{
 };
 // Fly in a separate corridor in each direction, away from head-on traffic.
 // Stagger the ends less to retain radio margin at both command centres.
-fn aside(at: Pos, origin: Pos, goal: Pos, distance: i64) -> Pos {
+pub(super) fn aside(at: Pos, origin: Pos, goal: Pos, distance: i64) -> Pos {
     let d = origin.dist(goal).max(1);
     at.offset(
         div((goal.y - origin.y) * distance, d),
@@ -24,10 +24,10 @@ fn corridor(origin: Pos, goal: Pos) -> Vec<Pos> {
     }
     line
 }
-fn moving(u: &Unit) -> Option<&Task> {
+pub(super) fn moving(u: &Unit) -> Option<&Task> {
     u.queue.iter().find(|t| t.kind == TaskKind::Move)
 }
-fn fly(id: Id, at: Pos) -> Order {
+pub(super) fn fly(id: Id, at: Pos) -> Order {
     Order {
         z: Some(24000),
         ..Order::new(Op::Move).one(id).at(at)
@@ -125,10 +125,14 @@ pub(super) fn link_plan(v: &View, goal: Pos, out: &mut Vec<Order>) -> (usize, us
         .count()
         .saturating_sub(reserves.len());
     let mut ready = 0;
+    let mut en_route = 0;
+    let limit = if super::assault::established(v) { 3 } else { 1 };
     for (i, at) in posts.iter().enumerate() {
         if let Some(u) = occupied[i] {
             if u.body.at.dist(*at) < 3200 {
-                ready += 1;
+                if en_route == 0 {
+                    ready += 1;
+                }
                 continue;
             }
             if u.blocked == Wait::Traffic && v.tick % (5 * HZ) == 0 {
@@ -136,7 +140,13 @@ pub(super) fn link_plan(v: &View, goal: Pos, out: &mut Vec<Order>) -> (usize, us
                 let shift = aside(*at, home, goal, lateral);
                 out.push(fly(u.body.id, shift));
             }
-            break;
+            // Relay flights can overlap. Count only an unbroken chain of
+            // occupied posts as ready for the strike group.
+            en_route += 1;
+            if en_route >= limit || u.blocked == Wait::Traffic {
+                break;
+            }
+            continue;
         }
         if let Some((j, _)) = reserves
             .iter()

@@ -21,7 +21,10 @@ pub struct Field {
 }
 impl Field {
     pub fn new(seed: u64, players: &[Player]) -> Self {
-        let map = Arc::new(Map::for_sides(seed, players.len()));
+        Self::deployed(seed, players, &[0, 1, 2, 3][..players.len()])
+    }
+    pub fn deployed(seed: u64, players: &[Player], corners: &[usize]) -> Self {
+        let map = Arc::new(Map::at_corners(seed, corners));
         let map_digest = Sha256::digest(serde_json::to_vec(&*map).unwrap()).into();
         let mut f = Self {
             map,

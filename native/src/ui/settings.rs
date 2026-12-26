@@ -171,7 +171,7 @@ fn keyboard(p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft) {
     heading(p, a, "mouse", "Мышь и камера");
     let values = &mut form.values;
     let main = if cfg!(target_os = "macos") {
-        "⌘ + 1–9"
+        "Cmd + 1–9"
     } else {
         "Ctrl + 1–9"
     };

@@ -253,7 +253,11 @@ impl Battle {
             ink.circle_filled(
                 xy,
                 2.1 * s,
-                if u.linked { BLUE } else { BLUE.gamma_multiply(0.44) },
+                if u.linked {
+                    TEAM[u.body.paint]
+                } else {
+                    TEAM[u.body.paint].gamma_multiply(0.44)
+                },
             );
             if self.selection.contains(&u.body.id) {
                 ink.circle_stroke(xy, 3.55 * s, (s, WHITE));
@@ -263,7 +267,7 @@ impl Battle {
             ink.circle_filled(
                 mini(area, c.body.at),
                 if c.body.hull.is_none() { 3.4 * s } else { 2. * s },
-                TEAM[c.body.side].gamma_multiply(if c.visible { 1. } else { 0.42 }),
+                TEAM[c.body.paint].gamma_multiply(if c.visible { 1. } else { 0.42 }),
             );
         }
         for r in &v.radar {
@@ -296,6 +300,7 @@ impl Battle {
                 Stroke::new(s * 2.7, GREEN),
             );
         }
+        self.briefing.minimap(&ink, area, v, s);
         self.alarm_on_map(&ink, area, v, s);
         let view = self.cam.frame().map(|a| mini(area, a));
         for n in 0..4 {

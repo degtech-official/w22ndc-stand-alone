@@ -279,7 +279,15 @@ impl Player {
                 }
                 Op::Expand => {
                     self.lines.push(Line::default());
-                    self.shop = Workshop::new(self.side, self.lines.len());
+                    self.shop = Workshop::at_home(
+                        self.side,
+                        self.lines.len(),
+                        w22_protocol::terrain::Home {
+                            at: self.center.at,
+                            sx: self.shop.sx,
+                            sy: self.shop.sy,
+                        },
+                    );
                     expanded = true;
                 }
                 Op::InstallRecycler => self.recycler = Some(Line::default()),

@@ -9,6 +9,59 @@ pub const SIDE: usize = 257;
 pub const CENTER_RADIUS: i64 = 6400;
 pub const CORNERS: [(i64, i64); 4] = [(-1, 1), (1, -1), (1, 1), (-1, -1)];
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Deployment {
+    pub corners: [usize; 4],
+    pub colors: [usize; 4],
+}
+impl Default for Deployment {
+    fn default() -> Self {
+        Self {
+            corners: [0, 1, 2, 3],
+            colors: [0, 1, 2, 3],
+        }
+    }
+}
+impl Deployment {
+    pub fn standard(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn valid(&self) -> bool {
+        [self.corners, self.colors].into_iter().all(|mut a| {
+            a.sort_unstable();
+            a == [0, 1, 2, 3]
+        })
+    }
+    pub fn home(&self, side: usize) -> Home {
+        Home::new(self.corners[side])
+    }
+    /// The unoccupied suffix stays a permutation for future joins.
+    pub fn choose(
+        &mut self,
+        side: usize,
+        color: bool,
+        value: usize,
+        occupied: usize,
+        swap: bool,
+    ) -> Result<(), &'static str> {
+        if side >= occupied || occupied > 4 {
+            return Err("SEATS");
+        }
+        let row = if color {
+            &mut self.colors
+        } else {
+            &mut self.corners
+        };
+        let other = row.iter().position(|&x| x == value).ok_or("SEATS")?;
+        if other != side && other < occupied && !swap {
+            return Err("OCCUPIED");
+        }
+        row.swap(side, other);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Home {
     pub at: Pos,
@@ -48,8 +101,11 @@ pub const BAY_LIMIT: usize = 5;
 pub const TRANSFER_TICKS: i64 = 2 * HZ;
 impl Workshop {
     pub fn new(side: usize, n: usize) -> Self {
+        Self::at_home(side, n, Home::new(side))
+    }
+    pub fn at_home(side: usize, n: usize, home: Home) -> Self {
         assert!((1..=BAY_LIMIT).contains(&n));
-        let Home { at, sx, sy } = Home::new(side);
+        let Home { at, sx, sy } = home;
         let first = at.offset(sx * FIRST_BAY, 0);
         let id = 100 + side as Id;
         let footprint = |lanes: usize| {
@@ -129,9 +185,10 @@ const ROCKS: [(i64, i64, i64, i64, i64); 6] = [
     (113, 28, 3500, 4500, 12000),
     (103, -5, 3000, 5000, 1500),
 ];
-fn outcrops(count: usize) -> Vec<Block> {
+fn outcrops(corners: &[usize]) -> Vec<Block> {
     let mut rocks = Vec::new();
-    for &(sx, sy) in &CORNERS[..count] {
+    for &corner in corners {
+        let (sx, sy) = CORNERS[corner];
         for (depth, offset, w, d, h) in ROCKS {
             let at = on_field(sx, sy, depth, offset);
             rocks.push(Block::new(900 + rocks.len() as Id, at, w, d, h))
@@ -151,10 +208,13 @@ impl Map {
         Self::for_sides(seed, 4)
     }
     pub fn for_sides(seed: u64, count: usize) -> Self {
+        Self::at_corners(seed, &[0, 1, 2, 3][..count])
+    }
+    pub fn at_corners(seed: u64, corners: &[usize]) -> Self {
         Self {
             seed,
             heights: terrain(),
-            rocks: outcrops(count),
+            rocks: outcrops(corners),
         }
     }
     pub fn ground(&self, p: Pos) -> i64 {

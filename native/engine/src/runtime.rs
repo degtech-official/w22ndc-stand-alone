@@ -91,6 +91,7 @@ impl Training {
             });
         }
         let room = Room {
+            deployment: Default::default(),
             mode: Mode::Local,
             local: 0,
             seat: 0,
@@ -116,7 +117,7 @@ impl Training {
         if self.game.is_some() {
             return Err("STARTED");
         }
-        let g = Match::new(&self.room.seed, self.room.capacity, 0)?;
+        let g = Match::deployed(&self.room.seed, self.room.capacity, 0, self.room.deployment)?;
         let frame = g.frame();
         self.game = Some(g);
         self.next = local_deadline(now, self.speed);
@@ -148,6 +149,7 @@ enum Activity {
 }
 struct Runtime {
     approved: Option<Manifest>,
+    diagnostic: Option<&'static str>,
     game: Activity,
     out: Vec<Response>,
     recorder: Option<Recorder>,
@@ -159,6 +161,7 @@ impl Runtime {
     fn new(approved: Option<Manifest>) -> Self {
         Self {
             approved,
+            diagnostic: None,
             game: Activity::Home,
             out: vec![],
             recorder: None,
@@ -173,6 +176,7 @@ impl Runtime {
         self.out.push(Response::Home {
             version: VERSION.into(),
             available: self.approved.is_some(),
+            reason: self.diagnostic.map(str::to_owned),
         });
         self.recording = true
     }
@@ -217,7 +221,8 @@ impl Runtime {
                 left: false,
             })
             .collect();
-        let room = Room {
+        let mut room = Room {
+            deployment: Default::default(),
             mode: Mode::Replay,
             local: info.side,
             seat: info.side,
@@ -231,6 +236,7 @@ impl Runtime {
             checked: true,
         };
         let view = review.frame().map_err(|_| "REPLAY")?.ok_or("REPLAY")?;
+        room.deployment = view.deployment;
         self.out.push(Response::Room { room });
         self.out.push(Response::Frame { view: Box::new(view) });
         review.next = local_deadline(now, review.speed);
@@ -300,9 +306,19 @@ impl Runtime {
             Request::Edit { seed, capacity } => match &mut self.game {
                 Local(t) if t.game.is_none() => {
                     let name = t.room.members[0].name.clone();
-                    self.local(Training::new(name, seed, capacity)?)
+                    let mut next = Training::new(name, seed, capacity)?;
+                    next.room.deployment = t.room.deployment;
+                    self.local(next)
                 }
                 Online(n) => n.edit(seed, capacity, now)?,
+                _ => return Err("STARTED"),
+            },
+            Request::Placement { color, value } => match &mut self.game {
+                Local(t) if t.game.is_none() => {
+                    t.room.deployment.choose(0, color, value, t.room.capacity, true)?;
+                    self.out.push(Response::Room { room: t.room.clone() });
+                }
+                Online(n) => n.placement(color, value, now)?,
                 _ => return Err("STARTED"),
             },
             Request::Ready { yes } => match &mut self.game {
@@ -387,11 +403,12 @@ impl Runtime {
                 self.recording = true;
                 match &mut self.game {
                     Local(t) => {
-                        let next = Training::new(
+                        let mut next = Training::new(
                             t.room.members[0].name.clone(),
                             t.room.seed.clone(),
                             t.room.capacity,
                         )?;
+                        next.room.deployment = t.room.deployment;
                         self.local(next)
                     }
                     Review(r) => {
@@ -442,6 +459,7 @@ impl Runtime {
             && self.need_release(now).is_err()
         {
             self.approved = None;
+            self.diagnostic = Some("INTEGRITY");
             self.home();
             self.out.push(Response::err("CORE"));
         }
@@ -583,7 +601,26 @@ pub fn main_loop() -> Result<()> {
                 }
             }
         })?;
-    let mut app = Runtime::new(verify().ok());
+    let approval = verify();
+    let reason = approval.as_ref().err().map(|error| {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::NotFound => "MISSING",
+                std::io::ErrorKind::PermissionDenied => "ACCESS",
+                _ => "READ",
+            };
+        }
+        match error.to_string().as_str() {
+            "SELF_TEST" => "SELF_TEST",
+            "VERSION" => "VERSION",
+            "PLATFORM" => "PLATFORM",
+            "CORE_NAME" => "CORE_NAME",
+            "INTEGRITY" => "INTEGRITY",
+            _ => "SIGNATURE",
+        }
+    });
+    let mut app = Runtime::new(approval.ok());
+    app.diagnostic = reason;
     app.live(commands, sink)?;
     let _ = sink_thread.join();
     Ok(())

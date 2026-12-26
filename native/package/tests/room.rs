@@ -68,7 +68,9 @@ impl Client {
         };
         client
             .wait(|m| match m {
-                Response::Home { available, version } => Some((*available, version.clone())),
+                Response::Home {
+                    available, version, ..
+                } => Some((*available, version.clone())),
                 _ => None,
             })
             .and_then(|(approved, version)| {

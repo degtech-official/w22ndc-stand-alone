@@ -280,7 +280,7 @@ impl Gpu {
             0
         } else if q.models == 0 {
             u8::from(pixels >= 156.)
-        } else if q.models >= 2 && pixels > 185. {
+        } else if q.models >= 2 && pixels > 132. {
             2
         } else {
             1

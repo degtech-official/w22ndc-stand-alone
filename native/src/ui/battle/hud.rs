@@ -385,7 +385,7 @@ impl Battle {
             "user",
             mark.left_center() + vec2(9. * s, 0.),
             18. * s,
-            TEAM[v.side],
+            TEAM[v.center.paint],
         );
         let text = cut(mark, 23. * s, 71. * s);
         if p.fitted_left(text, name.to_owned(), bold(12.5 * s), c.text) && enabled {
@@ -398,7 +398,7 @@ impl Battle {
             team = "Повтор".into()
         } else if let Some(crew) = &v.crew {
             if crew.observer {
-                team = format!("Зритель  ·  {}", messages::side(v.side))
+                team = format!("Зритель  ·  {}", messages::side(v.center.paint))
             } else if crew.votes() > 0 {
                 ballot = true;
                 team = format!(
@@ -1483,7 +1483,7 @@ impl Battle {
             label.left(row, clock(e.tick), mono(10.8 * s), c.muted);
             label.left(
                 cut(row, 46. * s, row.width() - 46. * s),
-                event(e),
+                event(e, &v.deployment.colors),
                 font(11.8 * s),
                 ink,
             );

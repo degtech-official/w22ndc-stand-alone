@@ -64,7 +64,7 @@ fn base(g: &mut Gpu, cam: &Camera, b: Body, q: Quality, t: f32) {
     let origin = Mat4::from_translation(cam.world(b.at, 0.));
     let matrix = origin * Mat4::from_scale(Vec3::new(1.57, 1.08, 1.57));
     let key = Key::model("center", g.model_tier(q, 12540. * cam.scale));
-    let side = paint(b.side);
+    let side = paint(b.paint);
     motion::contact(
         g,
         origin * Mat4::from_translation(Vec3::Y * 0.044),
@@ -285,7 +285,16 @@ impl Renderer {
                 }
                 let tier = g.model_tier(q, 16000. * cam.scale);
                 let hall = &mut self.halls[side];
-                hall.draw(g, root, paint(side), tier, active, time, dt, own && opened);
+                hall.draw(
+                    g,
+                    root,
+                    paint(v.deployment.colors[side]),
+                    tier,
+                    active,
+                    time,
+                    dt,
+                    own && opened,
+                );
                 if own {
                     for (i, (place, line)) in shop.lanes.iter().zip(&v.lines).enumerate() {
                         let Some(job) = line.job.as_ref().filter(|j| j.op == Op::Build) else {
@@ -322,7 +331,7 @@ impl Renderer {
                                 &self.rigs.book,
                                 &rig,
                                 Mat4::from_translation(at) * face,
-                                paint(side),
+                                paint(v.deployment.colors[side]),
                                 tier.min(1),
                                 cam.scale * 1000.,
                                 pose,
@@ -467,7 +476,13 @@ impl Renderer {
         let view = super::camera(at, eye, up, cam.span * 0.001, aspect, 1250.);
         let (near, far) = lights(at, cam.span * 0.001 * aspect.max(1.) * 1.13, q);
         let flash = super::effects::draw(g, cam, v, frame.tick, &sources, q.effects, reduced);
-        let scale = q.scale as f32 * 0.01 * pixels;
+        // Keep full-size output on high-DPI screens. Spend the spare pixel
+        // budget on close-up edges only in the manual high quality range.
+        let mut scale = q.scale as f32 * 0.01 * pixels;
+        if !cam.icons && q.scale == 100 && q.models >= 2 && q.materials >= 2 && q.lights >= 2 {
+            let area = cam.area.width() * cam.area.height() * scale * scale;
+            scale *= (6_300_000.0 / area.max(1.)).sqrt().clamp(1., 1.4);
+        }
         let width = (cam.area.width() * scale).round().max(1.) as u32;
         let height = (cam.area.height() * scale).round().max(1.) as u32;
         let metres = 1. / (cam.scale * 1000. * scale);

@@ -8,7 +8,7 @@ use crate::{
     vision::look,
     world::{Player, World, drain},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use w22_protocol::{
     carrying::{haul_margin, load as room},
     catalog::{Item, Part},
@@ -168,6 +168,16 @@ fn candidate(u: &Unit, pile: &Pile, b: Program) -> Option<(Item, usize)> {
     within_load(u, pile, b, margin)
 }
 fn within_load(u: &Unit, pile: &Pile, b: Program, margin: i64) -> Option<(Item, usize)> {
+    accessible(u, pile, b, margin, |_| true)
+}
+
+fn accessible(
+    u: &Unit,
+    pile: &Pile,
+    b: Program,
+    margin: i64,
+    accept: impl Fn(Id) -> bool,
+) -> Option<(Item, usize)> {
     let arms = u
         .parts
         .iter()
@@ -184,7 +194,8 @@ fn within_load(u: &Unit, pile: &Pile, b: Program, margin: i64) -> Option<(Item, 
         } else {
             list[i]
         };
-        if k.grams > margin
+        if !accept(k.id)
+            || k.grams > margin
             || b.item != 0 && k.id != b.item
             || !u.filter.is_empty() && !u.filter.contains(&k.kind)
             || i > 0 && (arms < 2 || k.grams > 25000)
@@ -220,7 +231,7 @@ fn load(
         pile.items().first()
     }
     .map_or(0, |p| p.id);
-    if t.pick != 0 && (t.from != top || !pile.items().iter().any(|k| k.id == t.pick)) {
+    if t.pick != 0 && !pile.items().iter().any(|k| k.id == t.pick) {
         look(p, pile, tick, Some(u.body.at));
         if b.item != 0 && !pile.items().iter().any(|k| k.id == b.item) {
             stop(tick, p, u, "RESCAN")
@@ -229,7 +240,8 @@ fn load(
         }
         return true;
     }
-    let Some((item, depth)) = candidate(u, pile, b) else {
+    let margin = if b.item == 0 { haul_margin(u) } else { i64::MAX };
+    let Some((item, depth)) = accessible(u, pile, b, margin, |id| t.pick == 0 || id == t.pick) else {
         look(p, pile, tick, Some(u.body.at));
         if u.cargo.is_empty() {
             stop(
@@ -270,6 +282,8 @@ fn load(
     pile.take(item.id).expect("claimed item");
     look(p, pile, tick, Some(u.body.at));
     drain(u, 1200);
+    // Keep the completed serial for the normal transition back through
+    // inspection. A lone truck retains exactly its original loading cadence.
     if b.item != 0 || pile.items().is_empty() || candidate(u, pile, b).is_none() {
         let prog = u.program.as_mut().unwrap();
         if b.item != 0 || pile.items().is_empty() {
@@ -280,51 +294,56 @@ fn load(
     }
     false
 }
-// Contention is resolved before any removal. Opposite exposed faces are
-// independent, but two collectors can never be awarded the same serial.
-pub fn blocked_claims(w: &World) -> BTreeSet<Id> {
-    let mut groups: BTreeMap<(Id, bool), Vec<(Id, Id, i64)>> = BTreeMap::new();
-    for u in &w.units {
-        if !u.queue.iter().any(|t| t.kind == TaskKind::Load && t.running) || u.energy == 0 {
+// A working arm keeps its serial even when a neighbour lifts the top part.
+// Allocate other reachable serials before any removal. Cancellation, loss
+// of power or departure releases the grip without persistent pile state.
+pub fn blocked_claims(w: &mut World) -> BTreeSet<Id> {
+    let mut arms = Vec::new();
+    for (i, u) in w.units.iter().enumerate() {
+        if !u.online() || u.held {
             continue;
         }
+        let Some(q) = u.queue.iter().position(|t| t.kind == TaskKind::Load && t.running) else {
+            continue;
+        };
         let Some(b) = u.program else { continue };
-        let Some(pile) = w.piles.iter().find(|p| p.id == b.target) else {
-            continue;
-        };
-        if !nearby(u, pile.at, 0) {
-            continue;
-        }
-        let Some((k, _)) = candidate(u, pile, b) else {
-            continue;
-        };
-        let left = u
-            .queue
+        let Some(pile) = w
+            .piles
             .iter()
-            .find(|t| t.kind == TaskKind::Load && t.pick == k.id)
-            .map_or(0, |t| t.left);
-        groups
-            .entry((pile.id, pile.reverse(u.body.at)))
-            .or_default()
-            .push((u.body.id, k.id, left))
-    }
-    let mut denied = BTreeSet::new();
-    let mut items = BTreeMap::<Id, Vec<Id>>::new();
-    for ((id, _), mut row) in groups {
-        row.sort_by_key(|&(unit, _, left)| (if left == 0 { i64::MAX } else { left }, unit));
-        let n = row.iter().take_while(|r| r.2 == row[0].2).count();
-        let k = draw(w.random, Domain::Crate, id, row[0].1, n as i64) as usize;
-        let (picked, item, _) = row.remove(k);
-        items.entry(item).or_default().push(picked);
-        denied.extend(row.into_iter().map(|r| r.0));
-    }
-    for (id, mut row) in items {
-        if row.len() == 1 {
+            .position(|p| p.id == b.target && nearby(u, p.at, 0))
+        else {
             continue;
+        };
+        let task = &u.queue[q];
+        arms.push((task.pick == 0, task.id, u.body.id, i, q, pile, b));
+    }
+    arms.sort_unstable_by_key(|x| (x.0, x.1, x.2));
+    let mut denied = BTreeSet::new();
+    let mut taken = BTreeSet::new();
+    for (_, _, id, i, q, idx, b) in arms {
+        let pile = &w.piles[idx];
+        let u = &mut w.units[i];
+        let pick = u.queue[q].pick;
+        let margin = if b.item == 0 { haul_margin(u) } else { i64::MAX };
+        let valid = |k| pick == 0 || pick == k;
+        if let Some((item, depth)) = accessible(u, pile, b, margin, |k| valid(k) && !taken.contains(&k)) {
+            taken.insert(item.id);
+            if pick == 0 {
+                let left = pile.ticks(item.kind, depth, grip(u));
+                let reverse = pile.reverse(u.body.at);
+                let task = &mut u.queue[q];
+                task.left = left;
+                task.pick = item.id;
+                task.from = if reverse {
+                    pile.items().last()
+                } else {
+                    pile.items().first()
+                }
+                .map_or(0, |p| p.id);
+            }
+        } else if accessible(u, pile, b, margin, valid).is_some() {
+            denied.insert(id);
         }
-        row.sort_unstable();
-        row.remove(draw(w.random, Domain::Crate, id, 0, row.len() as i64) as usize);
-        denied.extend(row)
     }
     denied
 }

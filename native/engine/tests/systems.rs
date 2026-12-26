@@ -153,6 +153,13 @@ fn visible_area_is_only_a_position_and_radius_and_an_artillery_shot_survives_its
         }
     }
     let due = w.areas[0].due;
+    let view = w.view(0);
+    let flight = view
+        .effects
+        .iter()
+        .find(|f| f.source == mortar && f.kind == EffectKind::Shot)
+        .unwrap();
+    assert_eq!((flight.end, flight.tick + flight.flight), (goal, due));
     assert_eq!(w.unit(mortar).unwrap().rounds(), AmmoArt.capacity() - 1);
     let blast = &w.areas[0];
     assert_eq!((blast.damage, blast.center_damage), (84, 160));

@@ -441,7 +441,7 @@ impl Battle {
                 return;
             }
             let at = cam.project(body.at, 3000);
-            let ink = TEAM[body.side];
+            let ink = TEAM[body.paint];
             if cam.icons {
                 symbol(p, at, "base", 12. * s, ink, selected(focus));
             } else {
@@ -458,7 +458,7 @@ impl Battle {
                 }
             } else if !plots.contains(&b.id) && cam.contains(b.at, 2000) {
                 let at = cam.project(b.at, b.lift);
-                let ink = TEAM[b.side].gamma_multiply(0.66);
+                let ink = TEAM[b.paint].gamma_multiply(0.66);
                 symbol(
                     p,
                     at,
@@ -505,7 +505,7 @@ impl Battle {
                     at,
                     "shop",
                     12. * s,
-                    TEAM[side].gamma_multiply(if seen { 1. } else { 0.65 }),
+                    TEAM[v.deployment.colors[side]].gamma_multiply(if seen { 1. } else { 0.65 }),
                     hot,
                 )
             } else {
@@ -523,7 +523,7 @@ impl Battle {
                     rear + vec2(0., shop.sy as f32 * 15. * s),
                     "shop",
                     &label,
-                    TEAM[side],
+                    TEAM[v.deployment.colors[side]],
                     if hot {
                         Priority::Selected
                     } else {
@@ -590,7 +590,7 @@ impl Battle {
                 } else {
                     Focus::Contact(b.id)
                 });
-            let ink = TEAM[b.side];
+            let ink = TEAM[b.paint];
             let ally = a.unit();
             let guarded = escort.as_ref().is_some_and(|x| x.id == b.id);
             let mark = if guarded {
@@ -677,13 +677,11 @@ impl Battle {
                 );
             } else if r.area.contains(mouse) && !replay {
                 if self.special == Mode::Relay {
-                    let goal = cam.pick(mouse);
-                    let chain = w22_orders::relay::positions(v.home.at, goal);
-                    let free = self
-                        .units(v)
-                        .filter(|u| u.body.air && u.linked && u.component(Part::Locator))
-                        .count();
-                    let mut last = cam.project(v.home.at, 0);
+                    let goal = cam.pick(mouse).bounded(0);
+                    let start = w22_orders::relay::origin(v, &self.selection, goal);
+                    let chain = w22_orders::relay::positions(start, goal);
+                    let free = w22_orders::relay::deploy(v, &self.selection, goal).len();
+                    let mut last = cam.project(start, 0);
                     for (n, pos) in chain.into_iter().enumerate() {
                         let at = cam.project(pos, 0);
                         let ink = if n < free { GREEN } else { AMBER };

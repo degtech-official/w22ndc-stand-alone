@@ -1,6 +1,7 @@
 mod alerts;
 mod ammunition;
 mod arrival;
+mod briefing;
 mod commands;
 mod equipment;
 use w22_orders::harvest;
@@ -42,6 +43,7 @@ enum Action {
     Local(w22_companion::controls::Action),
     Open(Page),
     WorkshopProject,
+    Suggested(w22_orders::guidance::Project),
     Tip(&'static str),
     Harvest(Vec<Id>, bool),
     Request(Request),
@@ -95,6 +97,7 @@ pub(super) struct Battle {
     pub(super) spawn: Vec<Body>,
     march: march::March,
     watch: stock_watch::Watch,
+    briefing: briefing::Briefing,
     arrival: Vec<(Id, Pos)>,
     sheet: Option<Sheet>,
     special: Mode,
@@ -227,9 +230,9 @@ impl Battle {
         orders
     }
     pub(super) fn new(view: &View) -> Self {
-        let map = Arc::new(Map::for_sides(
+        let map = Arc::new(Map::at_corners(
             seed_number(&view.seed).unwrap_or_default(),
-            view.participants,
+            &view.deployment.corners[..view.participants],
         ));
         let mut cam = Camera::new(map, view.home.at.offset(view.home.sx * 3100, -view.home.sy * 500));
         cam.span = 35400.;
@@ -241,6 +244,7 @@ impl Battle {
             spawn: view.units.iter().map(|u| u.body).collect(),
             march: march::March::default(),
             watch: Default::default(),
+            briefing: Default::default(),
             arrival: vec![],
             sheet: None,
             special: Mode::Normal,
@@ -471,6 +475,17 @@ impl Client {
             Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             egui::Color32::WHITE,
         );
+        let briefing = active
+            && !replay
+            && !state.watch.open
+            && state.sheet.is_none()
+            && state.filters.is_none()
+            && self
+                .room
+                .as_ref()
+                .is_some_and(|r| r.mode == w22_protocol::wire::Mode::Local);
+        state.briefing.refresh(v, briefing);
+        state.briefing.route(pen, frames, &state.cam, v);
         state.overlay(ui, v, pen, &sample, frames, replay, &scene.waiting_units);
         if !replay {
             state.personal_overlay(ui, v, pen, frames, &self.ai.state)
@@ -492,6 +507,16 @@ impl Client {
             self.rate,
             &mut actions,
         );
+        if briefing {
+            state.show_objective(
+                ui,
+                pen,
+                frames,
+                v,
+                state.mode.is_none() && state.custom.is_none(),
+                &mut actions,
+            );
+        }
         if active
             && !replay
             && state.watch.open
@@ -590,6 +615,16 @@ impl Client {
                     }
                 }
                 Action::Open(Page::Assistant) if self.ai.state.offer.is_some() => self.ai.review = true,
+                Action::Suggested(role) => {
+                    let editor = self
+                        .editor
+                        .get_or_insert_with(|| editor::Editor::new(&self.profile));
+                    let changed = editor.suggest(&self.profile, role);
+                    self.push(Page::Workshop);
+                    if !changed {
+                        self.report("Открыт ваш текущий проект. Выберите пресет в списке.", false);
+                    }
+                }
                 Action::WorkshopProject => {
                     if let Some(editor) = &mut self.editor {
                         editor.show_project()

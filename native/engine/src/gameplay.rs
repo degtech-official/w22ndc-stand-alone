@@ -90,11 +90,20 @@ pub struct Match {
     pub last_alert: Option<(&'static str, Option<usize>)>,
 }
 impl Match {
+    #[cfg(test)]
     pub fn new(seed: &str, count: usize, me: usize) -> Check<Self> {
+        Self::deployed(seed, count, me, Default::default())
+    }
+    pub fn deployed(
+        seed: &str,
+        count: usize,
+        me: usize,
+        deployment: w22_protocol::terrain::Deployment,
+    ) -> Check<Self> {
         if me >= count {
             return Err("OWNERSHIP");
         }
-        let w = World::new(seed_number(seed)?, count)?;
+        let w = World::deployed(seed_number(seed)?, count, deployment)?;
         Ok(Self {
             safe: w.clone(),
             w,

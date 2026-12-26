@@ -64,7 +64,11 @@ impl Link {
                     if let Some(t) = seconds {
                         format!("{}  ·  На возврат {t} с", person.name)
                     } else {
-                        format!("{}  ·  {}", messages::side(person.side), person.name)
+                        format!(
+                            "{}  ·  {}",
+                            messages::side(room.deployment.colors[person.side]),
+                            person.name
+                        )
                     }
                 }
                 _ => format!("Ожидаем командующих  ·  {}", names.len()),
@@ -81,7 +85,7 @@ impl Link {
             tone,
         );
         let mut detail = box_at(left, card.top() + 42. * s, 410. * s, 24. * s);
-        if let Some(tint) = side.and_then(|i| TEAM.get(i)) {
+        if let Some(tint) = side.and_then(|i| room.deployment.colors.get(i).and_then(|&n| TEAM.get(n))) {
             p.p.circle_filled(detail.left_center() + vec2(5. * s, 0.), 4.5 * s, *tint);
             detail.min.x += 16. * s;
         }
@@ -162,12 +166,15 @@ impl Client {
                 .crew
                 .as_ref()
                 .and_then(|c| c.commanders.iter().find(|n| n.seat == i));
-            let tint = TEAM.get(u.side).copied().unwrap_or(c.soft);
+            let tint = TEAM
+                .get(room.deployment.colors[u.side])
+                .copied()
+                .unwrap_or(c.soft);
             p.p.circle_filled(name.left_center() - vec2(13. * s, 0.), 4.7 * s, tint);
             let kind = if u.observer {
                 "Зритель"
             } else {
-                messages::side(u.side)
+                messages::side(room.deployment.colors[u.side])
             };
             p.clip(name)
                 .left(name, format!("{kind}  ·  {}", u.name), bold(14. * s), c.text);
@@ -259,7 +266,11 @@ impl Client {
                     mono(12.5 * s),
                     c.soft,
                 );
-                let tint = issue.side.and_then(|i| TEAM.get(i)).copied().unwrap_or(c.accent);
+                let tint = issue
+                    .side
+                    .and_then(|i| room.deployment.colors.get(i).and_then(|&n| TEAM.get(n)))
+                    .copied()
+                    .unwrap_or(c.accent);
                 q.left(
                     rect(443., top + 33., 303., 22.),
                     issue.subject(room),

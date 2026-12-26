@@ -243,7 +243,9 @@ impl<'a> Sample<'a> {
             });
             let elapsed = tick - b.shot_tick as f32;
             let kick = if b.shot_tick >= 0 && elapsed >= 0. {
-                (1. - elapsed / 8.).max(0.).powi(2)
+                (1. - elapsed / if b.weapon == Some(Weapon::Art) { 18. } else { 8. })
+                    .max(0.)
+                    .powi(2)
             } else {
                 0.
             };

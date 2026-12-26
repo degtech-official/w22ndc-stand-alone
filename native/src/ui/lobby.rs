@@ -373,7 +373,20 @@ impl Client {
         let hint = if !create && let Some(message) = self.connect.issue {
             message
         } else if !allowed {
-            "Для сетевой игры требуется проверенный официальный выпуск."
+            match self.core_diagnostic.as_deref() {
+                _ if !self.core_ready => "Проверяем установленное ядро…",
+                Some("MISSING") => "Нет файлов подписи. Для сети откройте игру из полного архива выпуска.",
+                Some("ACCESS") => "Нет доступа к файлам ядра. Проверьте права на чтение приложения.",
+                Some("SELF_TEST") => "Не совпал контрольный расчёт ядра. Код SELF_TEST.",
+                Some("VERSION") => "Версии ядра и подписи различаются. Восстановите выпуск в «Обновлениях».",
+                Some("PLATFORM") => "Ядро не подписано для этой платформы.",
+                Some("CORE_NAME") => "Изменено имя файла ядра. Восстановите выпуск в «Обновлениях».",
+                Some("INTEGRITY") => {
+                    "Контрольная сумма ядра не совпала. Восстановите выпуск в «Обновлениях»."
+                }
+                Some("READ") => "Ошибка чтения установленного ядра. Проверьте файлы приложения.",
+                _ => "Подпись ядра не подтверждена. Восстановите выпуск в «Обновлениях».",
+            }
         } else if create && self.connect.local {
             "Для тренировки подключение к интернету не требуется."
         } else if create {
@@ -531,7 +544,7 @@ impl Client {
                 pen.p
                     .rect_filled(area.expand2(vec2(5. * s, 0.)), 6. * s, c.focused);
             }
-            let color = TEAM[seat.side];
+            let color = TEAM[room.deployment.colors[seat.side]];
             let spot = area.left_center() + vec2(12. * s, 0.);
             pen.p
                 .circle(spot, 10. * s, color.gamma_multiply(0.13), Stroke::new(s, color));
@@ -586,7 +599,7 @@ impl Client {
             pen.hit(ui, ("row-member", i), area, false).on_hover_text(format!(
                 "{}  ·  {role}  ·  {}  {ping}",
                 seat.name,
-                messages::side(seat.side)
+                messages::side(room.deployment.colors[seat.side])
             ));
         }
         pen.line(row(277., 1.).left_center(), row(277., 1.).right_center(), c.rule);
@@ -657,7 +670,11 @@ impl Client {
         pen.text(
             map.min + vec2(21., 30.) * s,
             Align2::LEFT_CENTER,
-            "Плато",
+            if room.observer() {
+                "Плато"
+            } else {
+                "Выберите старт"
+            },
             bold(17. * s),
             c.text,
         );
@@ -668,7 +685,7 @@ impl Client {
             mono(13. * s),
             c.soft,
         );
-        let square = centred(map.center().x, map.center().y + 19. * s, 300. * s);
+        let square = centred(map.center().x, map.center().y - 1. * s, 258. * s);
         if self
             .connect
             .map
@@ -681,10 +698,92 @@ impl Client {
             ));
         }
         if let Some((_, texture)) = &self.connect.map {
-            pen.p
-                .image(texture.id(), square, box_at(0., 0., 1., 1.), C::WHITE);
+            pen.p.image(
+                texture.id(),
+                square,
+                Rect::from_min_max(pos2(0., 1.), pos2(1., 0.)),
+                C::WHITE,
+            );
             pen.p
                 .rect_stroke(square, 4. * s, Stroke::new(1., c.border), StrokeKind::Outside);
+        }
+        let slots = room.sides();
+        let local = room.mode == Mode::Local;
+        let mine = room.local;
+        let edit = !room.observer() && room.mode != Mode::Replay;
+        for (i, (x, y)) in w22_protocol::terrain::CORNERS.into_iter().enumerate() {
+            let at = square.center() + vec2(x as f32, -(y as f32)) * square.width() * 0.285;
+            let owner = room.deployment.corners[..slots].iter().position(|&n| n == i);
+            let tint = owner.map_or(c.soft, |n| TEAM[room.deployment.colors[n]]);
+            let enabled = edit && owner != Some(mine);
+            let hit = pen
+                .hit(ui, ("spawn", i), centred(at.x, at.y, 44. * s), enabled)
+                .on_hover_text(match owner {
+                    Some(n) if n == mine => "Ваш старт",
+                    Some(_) if local => "Поменяться местами с соперником",
+                    Some(_) => "Обменяться углами. Все заново подтвердят готовность",
+                    None => "Начать в этом углу",
+                });
+            pen.p.circle(
+                at,
+                16. * s,
+                c.panel,
+                (s * if hit.hovered() && enabled { 2.6 } else { 1.4 }, tint),
+            );
+            if let Some(n) = owner {
+                pen.icon(["plus", "x", "box", "flag"][n], at, 17. * s, tint);
+                if n == mine {
+                    pen.p.circle_stroke(at, 20. * s, (1.6 * s, c.text));
+                }
+            } else {
+                pen.p.circle_filled(at, 3. * s, tint);
+            }
+            if enabled && hit.clicked() {
+                self.request(Request::Placement {
+                    color: false,
+                    value: i,
+                });
+            }
+        }
+        let y = map.bottom() - 31. * s;
+        pen.text(
+            pos2(square.left(), y),
+            Align2::LEFT_CENTER,
+            "Цвет стороны",
+            bold(13. * s),
+            c.soft,
+        );
+        for (i, &tint) in TEAM.iter().enumerate() {
+            let at = pos2(square.right() - (13. + (3 - i) as f32 * 37.) * s, y);
+            let selected = room.deployment.colors[mine] == i;
+            let enabled = edit && !selected;
+            let hit = pen
+                .hit(ui, ("color", i), centred(at.x, at.y, 32. * s), enabled)
+                .on_hover_text(
+                    if !local && !selected && room.deployment.colors[..slots].contains(&i) {
+                        "Обменяться цветами. Все заново подтвердят готовность"
+                    } else {
+                        messages::side(i)
+                    },
+                );
+            pen.p.circle_filled(
+                at,
+                10. * s,
+                if enabled || selected {
+                    tint
+                } else {
+                    tint.gamma_multiply(0.28)
+                },
+            );
+            if selected || enabled && hit.hovered() {
+                pen.p.circle_stroke(at, 14. * s, (s * 1.6, c.text));
+            }
+            if enabled && hit.clicked() {
+                self.request(Request::Placement {
+                    color: true,
+                    value: i,
+                });
+            }
         }
         let editable = room.mode != Mode::Join;
         let bottom = b.top() + 471. * s;

@@ -117,7 +117,7 @@ impl Notice {
 }
 
 fn player(room: &Room, side: usize) -> String {
-    let color = messages::side(side);
+    let color = messages::side(room.deployment.colors.get(side).copied().unwrap_or(side));
     if room
         .members
         .iter()

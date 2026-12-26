@@ -5,6 +5,85 @@ use w22_core::{
 use w22_orders::pilot::Pilot;
 
 #[test]
+fn start_geometry_and_color_are_independent() {
+    use w22_core::protocol::terrain::Deployment;
+    for a in 0..4 {
+        for b in 0..4 {
+            if a == b {
+                continue;
+            }
+            let mut d = Deployment::default();
+            d.choose(0, false, a, 2, true).unwrap();
+            d.choose(1, false, b, 2, true).unwrap();
+            d.choose(0, true, 3, 2, true).unwrap();
+            for count in 2..=4 {
+                let w = World::deployed(482731, count, d).unwrap();
+                for side in 0..count {
+                    let v = w.projection(side, false);
+                    assert_eq!(v.deployment, d);
+                    assert_eq!(v.center.at, d.home(side).at);
+                    assert_eq!(v.shop.sx, v.home.sx);
+                    assert_eq!(v.shop.sy, v.home.sy);
+                    assert_eq!(v.units.len(), 2);
+                    assert!(
+                        v.units
+                            .iter()
+                            .all(|u| u.body.paint == d.colors[side] && u.body.at.dist(v.home.at) < 20000)
+                    );
+                }
+                assert_eq!(w.piles.iter().filter(|s| s.zone.shared()).count(), count * 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn relay_continues_from_connected_post_and_does_not_remove_its_parent() {
+    use w22_orders::relay;
+    let w = World::new(482731, 2).unwrap();
+    let mut view = w.view(0);
+    let goal = Pos::default();
+    let mut scout = view.units[1].clone();
+    let home = view.home.at;
+    scout.body.at = home.towards(goal, 58000);
+    scout.relay = view.center.id;
+    scout.altitude = 24000;
+    scout.linked = true;
+    view.units[1] = scout.clone();
+    let mut second = scout.clone();
+    second.body.id += 1;
+    second.body.at = home.towards(goal, 116000);
+    second.relay = scout.body.id;
+    view.units.push(second.clone());
+    let mut third = scout.clone();
+    third.body.id += 2;
+    third.body.at = home;
+    view.units.push(third.clone());
+    assert_eq!(relay::origin(&view, &[third.body.id], goal), second.body.at);
+    let plan = relay::deploy(&view, &[third.body.id], goal);
+    assert_eq!(plan.len(), 1);
+    let at = pt(plan[0].x.unwrap(), plan[0].y.unwrap());
+    assert!(at.dist(home) > 116000 && at.dist(second.body.at) <= relay::HOP);
+    assert_eq!(relay::origin(&view, &[scout.body.id, third.body.id], goal), home);
+}
+
+#[test]
+fn no_goals_before_three_completed_trips_and_no_orders_for_a_partial_chain() {
+    use w22_orders::guidance;
+    let w = World::new(482731, 2).unwrap();
+    let mut v = w.view(0);
+    v.tick = 180 * HZ;
+    v.stats.cycles = 2;
+    assert!(guidance::opportunities(&v).is_empty());
+    v.stats.cycles = 3;
+    v.tick -= 1;
+    assert!(guidance::opportunities(&v).is_empty());
+    v.tick += 1;
+    assert!(guidance::opportunities(&v).len() >= 2);
+    assert!(guidance::dispatch(&v, Pos::default()).is_empty());
+}
+
+#[test]
 fn the_training_pilot_has_to_find_parts_and_can_only_attack_contacts() {
     let mut w = World::new(482731, 2).unwrap();
     let mut bot = Pilot::default();

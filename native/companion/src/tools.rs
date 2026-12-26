@@ -124,7 +124,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         tool(
             "observe_side",
-            "Current role, side, tick, controls, resources, own units (autoCollect is the shared setting, null without a working manipulator), observed objects, visible aim circles and local air-defense locks. In multiplayer crew gives your seat, observer status, own commanders, votes and last accepted orders. No invitation codes.",
+            "Current role, side, tick, deployment (corners and colors indexed by side), controls, resources, own units (autoCollect is the shared setting, null without a working manipulator), observed objects, visible aim circles and local air-defense locks. In multiplayer crew gives your seat, observer status, own commanders, votes and last accepted orders. No invitation codes.",
             none(),
             true,
         ),

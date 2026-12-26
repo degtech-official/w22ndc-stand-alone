@@ -132,6 +132,28 @@ impl Editor {
     pub(super) fn show_project(&mut self) {
         self.tab = Tab::Rig;
     }
+    // Do not discard a personal draft or manual serial assignments just
+    // because a training objective opens the workshop.
+    pub(super) fn suggest(&mut self, profile: &Profile, role: w22_orders::guidance::Project) -> bool {
+        use w22_orders::guidance::Project;
+        self.show_project();
+        if self.editing || !self.locks.is_empty() || !profile.projects.contains(&self.draft) {
+            return false;
+        }
+        let id = match role {
+            Project::Guard => "LIGHT",
+            Project::Scout => "SCOUT",
+            Project::Collector => "COLLECTOR",
+            Project::Tank => "MEDIUM",
+        };
+        let Some(project) = profile.projects.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        self.select(project);
+        self.search.clear();
+        self.scroll = 0.;
+        true
+    }
     fn select(&mut self, project: &Blueprint) {
         self.draft = project.clone();
         self.locks.clear();
@@ -316,8 +338,8 @@ impl Editor {
         self.built = None;
         if code == "OK" {
             self.locks.clear();
+            // A receipt must not change the tab the player is using.
             self.cache = None;
-            self.tab = Tab::Factory;
             return true;
         }
         true

@@ -19,7 +19,11 @@ pub(super) fn player(room: Option<&Room>, side: usize) -> String {
     match members.as_slice() {
         [] => format!("Сторона {}", side + 1),
         [p] => p.name.clone(),
-        many => format!("{}  ·  {}", messages::side(side), many.len()),
+        many => format!(
+            "{}  ·  {}",
+            messages::side(room.map_or(side, |r| r.deployment.colors[side])),
+            many.len()
+        ),
     }
 }
 
@@ -65,7 +69,11 @@ pub(super) fn draw(ui: &Ui, p: &Pen, rect: Rect, room: Option<&Room>, result: &R
         }
         p.line(row.left_top(), row.right_top(), c.rule);
         let y = row.center().y;
-        p.p.circle_filled(pos2(start + 7. * s, y), 5. * s, TEAM[i]);
+        p.p.circle_filled(
+            pos2(start + 7. * s, y),
+            5. * s,
+            TEAM[room.map_or(i, |r| r.deployment.colors[i])],
+        );
         let name = player(room, i);
         let winner = result.winner == Some(i);
         let mut right = cell(0, top, h).left() - 10. * s;

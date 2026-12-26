@@ -330,7 +330,9 @@ impl Battle {
         }
         if self.special == Mode::Relay && self.mode == Some(Op::Move) {
             let moves = w22_orders::relay::deploy(v, &self.selection, point.bounded(0));
-            let steps = w22_orders::relay::positions(v.home.at, point.bounded(0)).len();
+            let goal = point.bounded(0);
+            let start = w22_orders::relay::origin(v, &self.selection, goal);
+            let steps = w22_orders::relay::positions(start, goal).len();
             if steps == 0 {
                 out.push(Action::Tip("Участок уже в пределах одного перелёта"))
             } else if moves.is_empty() {

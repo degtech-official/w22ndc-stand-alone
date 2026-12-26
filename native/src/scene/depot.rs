@@ -162,7 +162,7 @@ impl Depot {
         let sy = v.shop.sy as f32;
         let hall_y = cam.world(v.shop.hall.at, 100.).y;
         let rotation = Quat::from_rotation_y(sy * std::f32::consts::FRAC_PI_2);
-        let tint = paint(v.side);
+        let tint = paint(v.center.paint);
         for id in 0..v.shop.lanes.len() * PER_LINE {
             let at = Reception::pad(&v.shop, id);
             let mut pad = cam.world(at, 0.);

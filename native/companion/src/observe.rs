@@ -29,7 +29,7 @@ fn summary(u: &Unit, harvest: Option<&Harvest>) -> Value {
         "rounds":u.rounds(),"heading":u.body.heading,"aim":u.body.aim,"shotTick":u.body.shot_tick})
 }
 pub fn scene(v: &View, harvest: Option<&Harvest>) -> Value {
-    json!({"tick":v.tick,"side":v.side,"crew":v.crew,"main":v.center,"assembly":v.shop,"stats":v.stats,"defeated":v.defeated,
+    json!({"tick":v.tick,"side":v.side,"crew":v.crew,"deployment":v.deployment,"main":v.center,"assembly":v.shop,"stats":v.stats,"defeated":v.defeated,
         "inventoryCount":v.warehouse.len(),"metal":v.metal,"electronics":v.electronics,
         "units":v.units.iter().map(|u| summary(u,harvest)).collect::<Vec<_>>(),
         "contacts":v.contacts.iter().map(|c|json!({"id":c.body.id,"side":c.body.side,"visible":c.visible,"seen":c.seen,"at":c.body.at})).collect::<Vec<_>>(),
