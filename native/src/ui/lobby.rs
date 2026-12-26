@@ -698,12 +698,8 @@ impl Client {
             ));
         }
         if let Some((_, texture)) = &self.connect.map {
-            pen.p.image(
-                texture.id(),
-                square,
-                Rect::from_min_max(pos2(0., 1.), pos2(1., 0.)),
-                C::WHITE,
-            );
+            pen.p
+                .image(texture.id(), square, box_at(0., 0., 1., 1.), C::WHITE);
             pen.p
                 .rect_stroke(square, 4. * s, Stroke::new(1., c.border), StrokeKind::Outside);
         }
@@ -711,8 +707,8 @@ impl Client {
         let local = room.mode == Mode::Local;
         let mine = room.local;
         let edit = !room.observer() && room.mode != Mode::Replay;
-        for (i, (x, y)) in w22_protocol::terrain::CORNERS.into_iter().enumerate() {
-            let at = square.center() + vec2(x as f32, -(y as f32)) * square.width() * 0.285;
+        for i in 0..TEAM.len() {
+            let at = crate::scene::camera::mini(square, w22_protocol::terrain::Home::new(i).at);
             let owner = room.deployment.corners[..slots].iter().position(|&n| n == i);
             let tint = owner.map_or(c.soft, |n| TEAM[room.deployment.colors[n]]);
             let enabled = edit && owner != Some(mine);

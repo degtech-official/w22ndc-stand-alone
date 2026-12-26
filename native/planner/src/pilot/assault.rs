@@ -37,7 +37,7 @@ pub(super) struct Route {
     home: Pos,
     goal: Pos,
     middle: Pos,
-    intercept: Option<(Id, Pos)>,
+    intercept: BTreeMap<Id, Pos>,
     posts: usize,
     forward: Pos,
     siege: bool,
@@ -49,29 +49,46 @@ impl Route {
         let middle = home.towards(goal, home.dist(goal) / 2);
         let posts = crate::relay::positions(home, goal);
         let forward = aside(posts.last().copied().unwrap_or(middle), home, goal, 23900);
-        // Cover the workshop with one available interceptor while the
-        // main group is away. Only divert a fighter that is still in the rear.
-        let intercept = v
+        // Keep the main column moving. When the base is under fire,
+        // call back nearby reinforcements along separate approaches.
+        let mut intercept = BTreeMap::new();
+        if let Some(c) = v
             .contacts
             .iter()
             .filter(|c| c.visible && c.body.weapon.is_some() && c.body.at.dist(home) <= 102000)
             .min_by_key(|c| (c.body.at.range2(home), c.body.id))
-            .and_then(|c| {
-                v.units
-                    .iter()
-                    .filter(|u| {
-                        available(u)
-                            && u.body.at.dist(home) < 91000
-                            && matches!(u.body.weapon, Some(Weapon::Light | Weapon::Medium))
-                    })
-                    .min_by_key(|u| (u.body.at.range2(c.body.at), u.body.id))
-                    .map(|u| {
-                        (
-                            u.body.id,
-                            home.towards(c.body.at, home.dist(c.body.at).clamp(11000, 35000)),
-                        )
-                    })
-            });
+        {
+            let urgent = v.center.hp < CENTER_HP && home.dist(c.body.at) < 91000;
+            let mut guards: Vec<_> = v
+                .units
+                .iter()
+                .filter(|u| {
+                    available(u)
+                        && u.body.at.dist(home) < if urgent { 205000 } else { 91000 }
+                        && matches!(u.body.weapon, Some(Weapon::Light | Weapon::Medium))
+                })
+                .map(|u| (u.body.at.range2(c.body.at), u.body.id))
+                .collect();
+            guards.sort_unstable();
+            let spot = home.towards(
+                c.body.at,
+                home.dist(c.body.at)
+                    .clamp(11000, if urgent { 67000 } else { 35000 }),
+            );
+            for ((_, id), shift) in guards.into_iter().zip([0, 7800, -7800]) {
+                intercept.insert(
+                    id,
+                    if shift == 0 {
+                        spot
+                    } else {
+                        aside(spot, home, c.body.at, shift)
+                    },
+                );
+                if !urgent {
+                    break;
+                }
+            }
+        }
         Self {
             home,
             intercept,
@@ -218,9 +235,7 @@ impl Group {
             }
             return;
         }
-        if let Some((id, at)) = r.intercept
-            && id == b.id
-        {
+        if let Some(&at) = r.intercept.get(&b.id) {
             if b.at.dist(at) > 6500 && moving(u).is_none_or(|t| t.to.is_none_or(|p| at.dist(p) > 14000)) {
                 out.push(if b.air {
                     fly(b.id, at)

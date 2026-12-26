@@ -421,7 +421,20 @@ pub fn chain(v: &View, goal: Pos) -> Vec<Post> {
         }
     }
     supply.retain(|u| {
-        u.idle()
+        // A previous launch may still occupy the standard stopping point.
+        // Leave explicit rally orders and all player assignments untouched.
+        let exiting = u.guard == 0
+            && u.program.is_none()
+            && u.queue.len() == 1
+            && u.queue.iter().any(|t| {
+                t.automatic
+                    && t.kind == TaskKind::Move
+                    && v.shop
+                        .lanes
+                        .iter()
+                        .any(|lane| t.to == Some(lane.exit.offset(0, -v.shop.sy * 11500)))
+            });
+        (u.idle() || exiting)
             && u.body.at.dist(v.home.at) <= 54000
             && u.energy * 100 >= u.max_energy * 35
             && !v.units.iter().any(|d| d.linked && d.relay == u.body.id)

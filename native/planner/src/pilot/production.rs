@@ -109,6 +109,16 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
         return Some(Order::new(Op::Make).part(kind));
     }
     let missing_metal = v.metal < needed.metal;
+    let reserve = |part| {
+        if active && missing > 0 && missing_metal && count(part) > 2 {
+            match part {
+                LeftLight | RightLight | LeftMedium | RightMedium | MotorLight | TractionCell
+                | Manipulator => return true,
+                _ => {}
+            }
+        }
+        false
+    };
     let spare = v
         .warehouse
         .iter()
@@ -125,6 +135,7 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
                         || k.kind == AmmoArt && count(AmmoArt) <= 3
                         || matches!(k.kind, AntiAir | AmmoAa) && count(k.kind) <= 1))
                 && (!k.acceptable()
+                    || reserve(k.kind)
                     || active
                         && v.tier > 0
                         && ((missing > 0
@@ -143,6 +154,9 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
         .max_by_key(|k| {
             let (m, e) = salvage(k);
             (
+                // Preserve two replacement chassis sets. Draw on other spares
+                // only when normal salvage cannot restore a severed link.
+                !(k.acceptable() && reserve(k.kind) && count(k.kind) <= 5),
                 (if missing_metal { m } else { e }) * 1000 / k.kind.spec().cut,
                 k.id,
             )

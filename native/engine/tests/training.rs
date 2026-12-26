@@ -84,6 +84,27 @@ fn no_goals_before_three_completed_trips_and_no_orders_for_a_partial_chain() {
 }
 
 #[test]
+fn dispatch_accepts_the_factory_exit_but_preserves_user_routes() {
+    use w22_core::protocol::state::Task;
+    use w22_orders::guidance;
+    let mut v = World::new(482731, 2).unwrap().view(0);
+    let mut fresh = v.units[1].clone();
+    let exit = v.shop.lanes[0].exit.offset(0, -v.shop.sy * 11500);
+    fresh.queue = vec![Task::travel(exit)];
+    for _ in 0..3 {
+        fresh.body.id += 1;
+        v.units.push(fresh.clone());
+    }
+    let goal = Pos::default();
+    assert_eq!(guidance::dispatch(&v, goal).len(), 4);
+    v.units[2].queue[0].automatic = false;
+    assert!(guidance::dispatch(&v, goal).is_empty());
+    v.units[2].queue[0].automatic = true;
+    v.units[2].queue.push(Task::travel(goal));
+    assert!(guidance::dispatch(&v, goal).is_empty());
+}
+
+#[test]
 fn the_training_pilot_has_to_find_parts_and_can_only_attack_contacts() {
     let mut w = World::new(482731, 2).unwrap();
     let mut bot = Pilot::default();
