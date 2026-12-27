@@ -85,13 +85,8 @@ fn package(root: &Path, bin: &Path, source: Option<&Path>, publish: bool) -> Res
     #[cfg(target_os = "macos")]
     apple::finish(&bundle, &macos)?;
     let mut info = verify::bundle(root, &app, source.is_some(), publish)?;
-    let edition = if publish {
-        w22_delivery::edition::artifact(CLIENT_VERSION)
-    } else {
-        CLIENT_VERSION
-    };
     let prefix = format!(
-        "w22ndc-stand-alone-{edition}-{}{}",
+        "w22ndc-stand-alone-{CLIENT_VERSION}-{}{}",
         platform(),
         if publish { "" } else { "-local" }
     );
@@ -100,8 +95,10 @@ fn package(root: &Path, bin: &Path, source: Option<&Path>, publish: bool) -> Res
     info["archive"] = json!(file_hash(&file)?);
     let size = file.metadata()?.len();
     if publish {
-        let max_mib = if edition != CLIENT_VERSION { 768 } else { 1024 };
-        ensure!(size <= max_mib * 1024 * 1024, "Archive exceeds update limit");
+        ensure!(
+            size <= w22_delivery::edition::ARCHIVE_LIMIT,
+            "Archive exceeds update limit"
+        );
     }
     info["bytes"] = json!(size);
     write_report(&temp.path().join("publication.json"), &info)?;

@@ -188,7 +188,9 @@ fn execute(action: &Action, cancel: &AtomicBool, progress: &mut impl FnMut(u64))
             limited(&sidecar, trust::INDEX_LIMIT).context("OFFLINE")?
         }
         _ => {
-            if matches!(action, Cached) && previous.is_none() {
+            // A manual upgrade preserves the old accepted level for rollback
+            // checks. Do not present an obsolete cached package as an error.
+            if matches!(action, Cached) && previous.as_ref().is_none_or(|m| m.level < trust::MIN_LEVEL) {
                 return Ok(Report::Empty);
             }
             previous.as_ref().context("NO_UPDATE")?.index.as_bytes().to_vec()

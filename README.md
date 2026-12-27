@@ -8,23 +8,23 @@
 
 ## Архивы выпуска
 
-[Скачать клиент 0.0.50+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.50) · [Что изменилось и как проверили](docs/release-50.md)
+[Скачать клиент 0.0.50+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.50%2B1) · [Что изменилось и как проверили](docs/release-50.md)
 
 **Играйте с друзьями за одну сторону.** В комнате можно пригласить командующего с равными правами или наблюдателя. До 12 участников делят 2–4 стороны. [Как присоединиться и что происходит при выходе](docs/network.md#совместное-управление).
 
 У сборщиков со старта работает [автосбор](docs/first-match.md#автосбор). Двойной щелчок по машине выбирает свою группу того же пресета по всей карте.
 
-В версии 0.0.49 откройте **Обновления → Проверить обновления → Скачать → Установить и перезапустить**. Для перехода со старого клиента тег и ZIP этой поставки содержат номер ядра `0.0.50`. После установки главное меню показывает также номер клиента `0.0.50+1`. Для сетевой партии нужна общая версия ядра.
+**Переход с 0.0.49 и более ранних версий.** Один раз скачайте ZIP своей платформы и распакуйте в отдельную папку. Запустите приложение из этой папки. Начиная с `0.0.50+1`, новые версии снова можно устанавливать через **Обновления** в главном меню. Для сетевой партии нужна общая версия ядра.
 
-**Если у вас 0.0.45-alpha-00**, распакуйте новый ZIP в отдельную папку. В старом клиенте пробел в имени папки профиля мешает прочитать каталог обновлений. Профиль и пресеты останутся на компьютере. Для старых повторов сохраните предыдущую версию.
+Профиль и пресеты останутся на компьютере. Для старых повторов сохраните предыдущую версию.
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
 
 | Платформа | Скачать 0.0.50+1 | Что открыть после распаковки |
 | --- | --- | --- |
-| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50/w22ndc-stand-alone-0.0.50-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
-| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50/w22ndc-stand-alone-0.0.50-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
-| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50/w22ndc-stand-alone-0.0.50-darwin-x64.zip) | `W22NDC Stand-alone.app` |
+| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
+| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
+| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-darwin-x64.zip) | `W22NDC Stand-alone.app` |
 
 Для запуска не нужны Rust, Node.js или отдельный сервер. Сохраните все файлы распакованного приложения вместе. Ядро проверяет подпись издателя автономно. На Mac используется локальная подпись ad hoc без нотарификации Apple. У Windows-сборки нет Authenticode. Система может показать предупреждение. Используйте официальный архив и сверяйте контрольную сумму перед запуском.
 

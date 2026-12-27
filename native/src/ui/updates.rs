@@ -181,7 +181,7 @@ impl Client {
             } else {
                 "Версия в каталоге"
             };
-            heading(p, b, "redo", &format!("{text}  {}", pack.client_version()));
+            heading(p, b, "redo", &format!("{text}  {}", pack.edition));
             let header = row(b, 50., 31.);
             p.left(header, "Изменения", bold(15. * s), c.text);
             p.right(header, "degtech-official", font(13. * s), c.soft);

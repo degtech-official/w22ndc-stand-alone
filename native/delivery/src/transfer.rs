@@ -76,11 +76,11 @@ pub fn index() -> Result<Vec<u8>> {
     ensure!(data.len() as u64 <= INDEX_LIMIT, "SIZE");
     Ok(data)
 }
+fn archive_url(edition: &str, file: &str) -> String {
+    format!("{BASE}/v{edition}/{file}").replace('+', "%2B")
+}
 fn input(pack: &Package, done: u64) -> Result<(impl Read, u64)> {
-    let client = pack.client_version();
-    let version = super::edition::artifact(&client);
-    let url = format!("{BASE}/v{version}/{}", pack.file()).replace('+', "%2B");
-    let response = request(&url, false, done)?;
+    let response = request(&archive_url(&pack.edition, &pack.file()), false, done)?;
     let offset = match response.status().as_u16() {
         206 => {
             let range = format!("bytes {}-{}/{}", done, pack.bytes - 1, pack.bytes);
@@ -219,6 +219,15 @@ pub fn acquire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_url_preserves_the_full_revision_in_both_segments() {
+        let path = archive_url("0.0.50+1", "w22ndc-stand-alone-0.0.50+1-win32-x64.zip");
+        assert_eq!(
+            path,
+            format!("{BASE}/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-win32-x64.zip")
+        );
+        assert!(allowed(&Url::parse(&path).unwrap(), false));
+    }
     #[test]
     fn sources_are_fixed() {
         assert!(allowed(&Url::parse(CATALOG).unwrap(), true));

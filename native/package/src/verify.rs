@@ -79,7 +79,7 @@ pub fn mcp(program: &Path) -> Result<Vec<u8>> {
 }
 pub fn source(root: &Path) -> Result<()> {
     w22_delivery::edition::check(CLIENT_VERSION)?;
-    let edition = w22_delivery::edition::artifact(CLIENT_VERSION);
+    let edition = CLIENT_VERSION.replace('+', "%2B");
     let re = fs::read_to_string(root.join("README.md"))?;
     let ch = fs::read_to_string(root.join("CHANGELOG.md"))?;
     ensure!(

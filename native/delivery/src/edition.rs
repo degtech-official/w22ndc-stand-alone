@@ -1,30 +1,18 @@
-//! The publisher signs the simulation SemVer and a monotonically increasing
-//! package level. The last four digits of that level identify the client
-//! revision. The separate fields keep existing launcher receipts readable.
+//! The signed edition is the complete client version. SemVer build metadata
+//! has no precedence, so compare the numeric revision after the core version.
 use anyhow::{Context, Result, ensure};
 use semver::Version;
 use w22_protocol::{CLIENT_VERSION, VERSION};
 
-pub(super) fn client(core: &str, level: u64) -> String {
-    format!("{core}+{}", level % 10_000)
-}
+pub const ARCHIVE_LIMIT: u64 = 1024 * 1024 * 1024;
 
-// 0.0.49 builds both the release URL and the ZIP name from the core alone.
-// Only the first transition needs a short public filename.
-pub fn artifact(client: &str) -> &str {
-    match client {
-        "0.0.50+1" => "0.0.50",
-        _ => client,
-    }
-}
-
-fn identity(client: &str) -> Result<(Version, u64)> {
+fn identity(client: &str) -> Result<(Version, u16)> {
     ensure!(client.len() < 42, "VERSION");
     let (core, rev) = client.split_once('+').context("REVISION")?;
     let version = Version::parse(core)?;
     ensure!(version.pre.is_empty() && version.build.is_empty(), "VERSION");
-    let n: u64 = rev.parse()?;
-    ensure!((1..10_000).contains(&n) && rev == n.to_string(), "REVISION");
+    let n: u16 = rev.parse()?;
+    ensure!(n > 0 && rev == n.to_string(), "REVISION");
     Ok((version, n))
 }
 
@@ -45,25 +33,21 @@ mod tests {
         assert!(v("0.0.51+1") > v("0.0.50+10"));
         assert!(check(CLIENT_VERSION).is_ok());
         assert!(check("0.0.49+9999").is_err());
+    }
+    #[test]
+    fn only_a_single_canonical_positive_build_number_is_allowed() {
         for bad in [
             "0.0.50",
             "0.0.50+0",
             "0.0.50+01",
             "0.0.50++1",
             "0.0.50+1.1",
-            "0.0.50+10000",
+            "0.0.50+65536",
             "0.0.50-alpha+1",
             "0.0.50+beta",
+            "0.0.50+1+2",
         ] {
             assert!(identity(bad).is_err(), "{bad}");
         }
-    }
-    #[test]
-    fn first_release_is_addressable_by_the_old_launcher() {
-        assert_eq!(client("0.0.50", 500001), "0.0.50+1");
-        assert_eq!(artifact(&client("0.0.50", 500001)), "0.0.50");
-        assert_eq!(artifact(&client("0.0.50", 500002)), "0.0.50+2");
-        assert_eq!(artifact(&client("0.0.51", 510001)), "0.0.51+1");
-        assert!(identity(&client("0.0.50+2", 500001)).is_err());
     }
 }

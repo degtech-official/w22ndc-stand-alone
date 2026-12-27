@@ -56,7 +56,8 @@ pub fn validate(root: &Path, p: &Package) -> Result<PathBuf> {
         &limited(&support.join("rules.json"), 16 * 1024)?,
         std::str::from_utf8(&limited(&support.join("rules.sig"), 512)?)?,
     )?;
-    ensure!(rules.version == p.edition, "VERSION");
+    let (core, _) = p.edition.split_once('+').context("VERSION")?;
+    ensure!(rules.version == core, "VERSION");
     rules.verify(&bin.join(CORE))?;
     #[cfg(target_os = "macos")]
     {
@@ -211,7 +212,7 @@ pub fn activate() -> Result<()> {
     let _guard = super::guard(&state)?;
     let (a, p, root) = ticket(&state, "pending.json")?;
     ensure!(
-        p.client_version() == CLIENT_VERSION
+        p.edition == CLIENT_VERSION
             && root.join(p.exe()).canonicalize()? == std::env::current_exe()?.canonicalize()?,
         "SWITCH"
     );
