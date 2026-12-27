@@ -1,7 +1,8 @@
 {
-  "version": "0.0.49-alpha-00",
-  "run": 50978344561,
-  "source": "281abf73285b665b1ae7c4bc98937446d00810cd",
+  "version": "0.0.50",
+  "client_version": "0.0.50+1",
+  "run": 52067101351,
+  "source": "7a937d1d9dd7bc136ef8427aa8c6fccdf0598bb7",
   "proof": "8abf0ac31fbd89094b81c80a7660ffb9e56f705c5f01a60b66497ab69fef749d",
   "frames": 108000,
   "restored": 7
