@@ -1,6 +1,14 @@
 name: Проверка ядра и клиента на трёх платформах
 on:
   workflow_dispatch:
+    inputs:
+      arm_image:
+        description: Образ для проверки на Apple Silicon
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
 permissions:
   contents: read
 
@@ -13,7 +21,7 @@ jobs:
           - os: windows-2025
             platform: win32-x64
             ext: .exe
-          - os: macos-15
+          - os: ${{ inputs.arm_image == 'macos-26' && 'macos-26' || 'macos-15' }}
             platform: darwin-arm64
             ext: ''
           - os: macos-15-intel
@@ -40,7 +48,7 @@ jobs:
           rustc --version --verbose
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: cargo-deps-1.99.1-${{ matrix.platform }}-${{ hashFiles('native/Cargo.lock') }}
+          key: cargo-deps-1.99.1-${{ matrix.os == 'macos-26' && 'darwin-arm64-macos26' || matrix.platform }}-${{ hashFiles('native/Cargo.lock') }}
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
