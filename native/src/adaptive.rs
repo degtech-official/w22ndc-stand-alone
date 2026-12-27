@@ -40,7 +40,9 @@ fn at(step: u8) -> Quality {
         4..=5 => 1,
         _ => 2,
     });
-    q.scale = [50, 65, 80, 95, 90, 100, 95, 100, 100][step as usize];
+    // Step 3 enables more surface samples and lighting. Keep the 80% target
+    // until those costs are measured before increasing pixel count as well.
+    q.scale = [50, 65, 80, 80, 90, 100, 95, 100, 100][step as usize];
     if step == 3 {
         q.materials = 1;
         q.lights = 1;
@@ -369,6 +371,26 @@ mod tests {
         assert!(serial.step < 5);
         assert!(parallel.step >= 5);
         assert_eq!(hidden.step, 5);
+    }
+    #[test]
+    fn auto_measures_the_cost_of_new_materials_before_adding_pixels() {
+        let start = Quality::level(0);
+        let mut a = Adaptive::new(start, true, 60);
+        for _ in 0..4 {
+            a.rebalance(3., Some(5.6), 16.7)
+        }
+        let better = a.plan(start).quality;
+        assert!(better.materials > start.materials && better.lights > start.lights);
+        assert_eq!(better.scale, start.scale);
+        // This card can afford better lighting at 80%, but not at 95%.
+        for _ in 0..60 {
+            a.rebalance(3., Some(13.5), 16.7);
+            assert_eq!(a.plan(start).quality, better);
+        }
+        for _ in 0..4 {
+            a.rebalance(3., Some(6.), 16.7)
+        }
+        assert!(a.plan(start).quality.scale > start.scale);
     }
     #[test]
     fn manual_graphics_stay_exact_and_failed_promotion_has_a_cooldown() {
