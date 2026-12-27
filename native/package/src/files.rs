@@ -145,10 +145,7 @@ pub fn archive(bundle: &Path, path: &Path) -> Result<()> {
         } else {
             0o644
         };
-        let compressed = name.ends_with(".bin")
-            || name.ends_with(".png")
-            || name.ends_with(".mjpeg")
-            || name.ends_with(".icns");
+        let compressed = name.ends_with(".png") || name.ends_with(".mjpeg") || name.ends_with(".icns");
         let codec = if compressed {
             CompressionMethod::Stored
         } else {

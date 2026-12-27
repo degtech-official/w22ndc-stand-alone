@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use w22_protocol::{
-    VERSION,
+    CLIENT_VERSION,
     release::{CORE, Manifest, file_hash, limited},
 };
 
@@ -211,12 +211,12 @@ pub fn activate() -> Result<()> {
     let _guard = super::guard(&state)?;
     let (a, p, root) = ticket(&state, "pending.json")?;
     ensure!(
-        p.edition == VERSION
+        p.client_version() == CLIENT_VERSION
             && root.join(p.exe()).canonicalize()? == std::env::current_exe()?.canonicalize()?,
         "SWITCH"
     );
     validate(&root, &p)?;
-    // The old release is normally older than VERSION. Never authorize a
+    // The old release is normally older than CLIENT_VERSION. Never authorize a
     // downgrade here, just preserve its original signed receipt for recovery.
     if let Ok(current) = limited(&state.join("active.json"), 512 * 1024)
         && a.previous(&current)

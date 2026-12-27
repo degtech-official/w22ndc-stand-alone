@@ -15,7 +15,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     match command.as_deref() {
-        Some("--version") => println!("W22NDC Stand-alone {}", w22_protocol::VERSION),
+        Some("--version") => println!("W22NDC Stand-alone {}", w22_protocol::CLIENT_VERSION),
         Some("--verify-catalog") => {
             let file = std::env::args_os()
                 .nth(2)
@@ -42,7 +42,7 @@ fn run() -> Result<()> {
             }
             println!(
                 "W22NDC Stand-alone {} offline OK · network {}",
-                w22_protocol::VERSION,
+                w22_protocol::CLIENT_VERSION,
                 available
             );
         }

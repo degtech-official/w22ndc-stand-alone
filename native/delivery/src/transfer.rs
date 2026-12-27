@@ -77,7 +77,9 @@ pub fn index() -> Result<Vec<u8>> {
     Ok(data)
 }
 fn input(pack: &Package, done: u64) -> Result<(impl Read, u64)> {
-    let url = format!("{BASE}/v{}/{}", pack.edition, pack.file());
+    let client = pack.client_version();
+    let version = super::edition::artifact(&client);
+    let url = format!("{BASE}/v{version}/{}", pack.file()).replace('+', "%2B");
     let response = request(&url, false, done)?;
     let offset = match response.status().as_u16() {
         206 => {

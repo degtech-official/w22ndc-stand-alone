@@ -17,6 +17,7 @@ pub fn date(epoch: u64) -> String {
     )
 }
 
+pub mod edition;
 mod install;
 mod transfer;
 mod trust;

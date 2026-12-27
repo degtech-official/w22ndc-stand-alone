@@ -215,7 +215,8 @@ impl Link {
     fn summary(&self, seed: &str, tick: i64) -> String {
         use std::fmt::Write as _;
         let mut lines = format!(
-            "W22NDC Stand-alone {}\nСид матча {}\nНаблюдаемый тик {}\nСетевые паузы {}\nОбщее ожидание {}\n",
+            "W22NDC Stand-alone {}\nЯдро {}\nСид матча {}\nНаблюдаемый тик {}\nСетевые паузы {}\nОбщее ожидание {}\n",
+            w22_protocol::CLIENT_VERSION,
             w22_protocol::VERSION,
             seed,
             tick,

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use w22_protocol::{
-    VERSION,
+    CLIENT_VERSION, VERSION,
     release::{CORE, approval_dir, file_hash, hash, platform},
 };
 
@@ -50,7 +50,7 @@ fn candidate(root: &Path, bin: &Path) -> Result<()> {
         "MCP contract"
     );
     fs::write(dir.join("mcp-tools.json"), &manifest)?;
-    let report = json!({"version":VERSION,"rules":files::fingerprint(root)?,
+    let report = json!({"version":CLIENT_VERSION,"core_version":VERSION,"rules":files::fingerprint(root)?,
         "check":check,"core":file_hash(&exe)?,"manifest":hash(&manifest),"platform":platform()});
     write_report(&dir.join("candidate.json"), &report)
 }
@@ -85,15 +85,25 @@ fn package(root: &Path, bin: &Path, source: Option<&Path>, publish: bool) -> Res
     #[cfg(target_os = "macos")]
     apple::finish(&bundle, &macos)?;
     let mut info = verify::bundle(root, &app, source.is_some(), publish)?;
+    let edition = if publish {
+        w22_delivery::edition::artifact(CLIENT_VERSION)
+    } else {
+        CLIENT_VERSION
+    };
     let prefix = format!(
-        "w22ndc-stand-alone-{VERSION}-{}{}",
+        "w22ndc-stand-alone-{edition}-{}{}",
         platform(),
         if publish { "" } else { "-local" }
     );
     let file = temp.path().join(format!("{prefix}.zip"));
     files::archive(&bundle, &file)?;
     info["archive"] = json!(file_hash(&file)?);
-    info["bytes"] = json!(file.metadata()?.len());
+    let size = file.metadata()?.len();
+    if publish {
+        let max_mib = if edition != CLIENT_VERSION { 768 } else { 1024 };
+        ensure!(size <= max_mib * 1024 * 1024, "Archive exceeds update limit");
+    }
+    info["bytes"] = json!(size);
     write_report(&temp.path().join("publication.json"), &info)?;
     // A previous working app may be open, or contain the owner's local
     // experiments. Never delete or overwrite it on a repeated build.
@@ -131,7 +141,7 @@ fn main() -> Result<()> {
         Some("candidate") => candidate(&root, bin),
         Some("check") => verify::source(&root),
         Some("version") => {
-            println!("{VERSION}");
+            println!("{CLIENT_VERSION}");
             Ok(())
         }
         Some("tools") => Ok(std::io::stdout().write_all(&verify::mcp(&bin.join(MCP))?)?),

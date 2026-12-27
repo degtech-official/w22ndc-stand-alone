@@ -135,6 +135,7 @@ impl Client {
             "Выпуски на GitHub"
         };
         for (i, (k, v)) in [
+            ("Клиент", w22_protocol::CLIENT_VERSION),
             ("Платформа", os),
             ("Источник", last),
             ("Последняя проверка", stamp.as_str()),
@@ -142,7 +143,7 @@ impl Client {
         .into_iter()
         .enumerate()
         {
-            let r = row(a, 189. + i as f32 * 46., 46.);
+            let r = row(a, 178. + i as f32 * 39., 39.);
             p.line(r.left_top(), r.right_top(), c.rule);
             p.left(r, k, font(14. * s), c.soft);
             p.right(r, v, bold(13.5 * s), c.text);
@@ -180,7 +181,7 @@ impl Client {
             } else {
                 "Версия в каталоге"
             };
-            heading(p, b, "redo", &format!("{text}  {}", pack.edition));
+            heading(p, b, "redo", &format!("{text}  {}", pack.client_version()));
             let header = row(b, 50., 31.);
             p.left(header, "Изменения", bold(15. * s), c.text);
             p.right(header, "degtech-official", font(13. * s), c.soft);

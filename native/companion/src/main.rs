@@ -7,7 +7,7 @@ use w22_companion::{
     link::{self, Call},
     tools::tools,
 };
-use w22_protocol::VERSION;
+use w22_protocol::CLIENT_VERSION as VERSION;
 
 const MODERN: &str = "2026-07-28";
 const RECENT: &str = "2025-11-25";

@@ -1,7 +1,6 @@
 //! A single user-requested envelope carries the exact signed TUF metadata.
 //! Keep the role bytes in memory, even when the profile path contains spaces.
 use anyhow::{Context, Result, ensure};
-use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,14 +10,14 @@ use std::{
 use tough::{RepositoryLoader, Transport, TransportError, TransportErrorKind, TransportStream};
 use url::Url;
 use w22_protocol::{
-    VERSION,
+    CLIENT_VERSION,
     release::{hex, platform, verify_document},
 };
 
 pub const SHARD: u64 = 1024 * 1024;
 pub const INDEX_LIMIT: u64 = 2 * 1024 * 1024;
 const ROOT: &[u8] = include_bytes!("../trust/1.root.json");
-const MIN_LEVEL: u64 = 440000;
+const MIN_LEVEL: u64 = 500001;
 const PLATFORMS: [&str; 3] = ["win32-x64", "darwin-x64", "darwin-arm64"];
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -43,11 +42,19 @@ pub struct Package {
     pub files: BTreeMap<String, FileEntry>,
 }
 impl Package {
+    pub fn client_version(&self) -> String {
+        super::edition::client(&self.edition, self.level)
+    }
     pub fn file(&self) -> String {
-        format!("w22ndc-stand-alone-{}-{}.zip", self.edition, self.platform)
+        let version = self.client_version();
+        format!(
+            "w22ndc-stand-alone-{}-{}.zip",
+            super::edition::artifact(&version),
+            self.platform
+        )
     }
     pub fn fresh(&self) -> bool {
-        self.edition != VERSION
+        self.client_version() != CLIENT_VERSION
     }
     pub fn bundle(&self) -> &'static str {
         if self.platform == "win32-x64" {
@@ -69,17 +76,13 @@ impl Package {
             "GENERATION"
         );
         ensure!(PLATFORMS.contains(&self.platform.as_str()), "PLATFORM");
-        let ver = Version::parse(&self.edition)?;
-        ensure!(
-            ver.build.is_empty() && self.edition.len() < 42 && ver >= Version::parse(VERSION)?,
-            "DOWNGRADE"
-        );
+        super::edition::check(&self.client_version())?;
         ensure!(
             self.note.chars().count() <= 380 && !self.note.chars().any(|c| c.is_control()),
             "DESCRIPTION"
         );
         ensure!(
-            (65536..=768 * SHARD).contains(&self.bytes) && (65536..=1600 * SHARD).contains(&self.expanded),
+            (65536..=1024 * SHARD).contains(&self.bytes) && (65536..=1600 * SHARD).contains(&self.expanded),
             "LIMIT"
         );
         ensure!(

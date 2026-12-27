@@ -322,7 +322,11 @@ impl Client {
         if pen.button(ui, "exit", exit, "power", "Выйти", Kind::Quiet) {
             self.quit = true
         }
-        let version = format!("Ядро {}", w22_protocol::VERSION);
+        let version = format!(
+            "Ядро {}  ·  Клиент {}",
+            w22_protocol::VERSION,
+            w22_protocol::CLIENT_VERSION
+        );
         let mark = pen.text(
             pos2(x, floor),
             Align2::LEFT_CENTER,

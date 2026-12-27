@@ -34,6 +34,10 @@ fn main() {
     #[cfg(windows)]
     {
         let v = env!("CARGO_PKG_VERSION");
+        let (base, revision) = v.split_once('+').expect("client revision");
+        let numeric = base.split('.').chain([revision]).fold(0u64, |code, n| {
+            (code << 16) | u64::from(n.parse::<u16>().expect("Windows version component"))
+        });
         println!("cargo:rerun-if-changed=package/game.ico");
         let mut rc = winresource::WindowsResource::new();
         rc.set_icon("package/game.ico")
@@ -43,6 +47,8 @@ fn main() {
             .set("ProductName", "W22NDC Stand-alone")
             .set("FileVersion", v)
             .set("ProductVersion", v)
+            .set_version_info(winresource::VersionInfo::FILEVERSION, numeric)
+            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, numeric)
             .compile()
             .expect("Windows SDK resource compiler");
     }

@@ -1,6 +1,14 @@
 name: Сборка с утверждённым ядром
 on:
   workflow_dispatch:
+    inputs:
+      arm_image:
+        description: Образ для сборки на Apple Silicon
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
 permissions:
   actions: read
   contents: read
@@ -14,7 +22,7 @@ jobs:
           - os: windows-2025
             platform: win32-x64
             ext: .exe
-          - os: macos-15
+          - os: ${{ inputs.arm_image == 'macos-26' && 'macos-26' || 'macos-15' }}
             platform: darwin-arm64
             ext: ''
           - os: macos-15-intel
@@ -41,7 +49,7 @@ jobs:
           rustc --version --verbose
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: cargo-deps-1.99.1-${{ matrix.platform }}-${{ hashFiles('native/Cargo.lock') }}
+          key: cargo-deps-1.99.1-${{ matrix.os == 'macos-26' && 'darwin-arm64-macos26' || matrix.platform }}-${{ hashFiles('native/Cargo.lock') }}
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
@@ -84,6 +92,8 @@ jobs:
           $client = Get-Item -LiteralPath 'check/W22NDC Stand-alone/W22NDC Stand-alone.exe'
           $meta = Get-Content out/*/publication.json -Raw | ConvertFrom-Json
           if ($client.VersionInfo.ProductVersion -cne $meta.version -or $client.VersionInfo.FileVersion -cne $meta.version) { throw 'Version resource' }
+          $parts = $meta.version -split '\+'
+          if ($parts[0] -cne $meta.core_version -or $client.VersionInfo.FilePrivatePart -ne [int]$parts[1] -or $client.VersionInfo.ProductPrivatePart -ne [int]$parts[1]) { throw 'Numeric version resource' }
           $check = Start-Process -FilePath $client.FullName -ArgumentList '--check-verified' -WindowStyle Hidden -PassThru -Wait
           if ($check.ExitCode) { throw 'ZIP validation' }
       - name: Verify the Mac bundle after extraction
@@ -92,7 +102,11 @@ jobs:
           /usr/bin/ditto -x -k out/*/*.zip check
           app="check/W22NDC Stand-alone.app"
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
-          "$app/Contents/MacOS/W22NDC Stand-alone" --check-verified
+          exe="$app/Contents/MacOS/W22NDC Stand-alone"
+          core="$("$app/Contents/MacOS/w22-core" --version)"
+          test "W22NDC core $(/usr/bin/plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$core"
+          test "$(/usr/bin/plutil -extract CFBundleGetInfoString raw "$app/Contents/Info.plist")" = "$("$exe" --version)"
+          "$exe" --check-verified
           if /usr/sbin/system_profiler SPDisplaysDataType | grep -q 'Metal Support'; then
             "$app/Contents/MacOS/W22NDC Stand-alone" --smoke
           else

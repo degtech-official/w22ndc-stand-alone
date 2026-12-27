@@ -34,7 +34,7 @@ foreach ($platform in 'win32-x64', 'darwin-arm64', 'darwin-x64') {
                 }
             }
         }
-        foreach ($field in 'version', 'rules', 'manifest', 'check') {
+        foreach ($field in 'version', 'core_version', 'rules', 'manifest', 'check') {
             if ($record.$field -cne $reference.$field) { throw "$platform differs in $field" }
         }
     }

@@ -120,7 +120,10 @@ impl Desktop {
         };
         let attrs = Window::default_attributes()
             .with_window_icon(app_icon())
-            .with_title(format!("W22NDC   ·   Stand-alone   {}", w22_protocol::VERSION))
+            .with_title(format!(
+                "W22NDC   ·   Stand-alone   {}",
+                w22_protocol::CLIENT_VERSION
+            ))
             .with_inner_size(size)
             .with_min_inner_size(LogicalSize::new(960., 600.))
             .with_active(!hidden)
