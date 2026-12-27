@@ -23,9 +23,11 @@ fn fill_address(s: &mut Session, port: u16) {
     s.click("room-updates");
     s.page(Page::Updates);
     let ctx = s.ctx.clone();
-    s.wait("local cache", |_| {
-        ctx.read_response(egui::Id::unique("query"))
-            .is_some_and(|r| r.sense.senses_click())
+    s.wait("local cache", |c| {
+        c.updates.settled()
+            && ctx
+                .read_response(egui::Id::unique("query"))
+                .is_some_and(|r| r.sense.senses_click())
     });
     let accepted = user::data().unwrap().join("Updates").join("accepted.json");
     assert!(!accepted.exists());

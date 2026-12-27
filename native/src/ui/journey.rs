@@ -1473,13 +1473,16 @@ fn channel(s: &mut Session, digest: String) {
         ctx.read_response(egui::Id::unique(id))
             .is_some_and(|r| r.sense.senses_click())
     };
+    // A click begins work after the controls have been painted. The response
+    // for that frame can still describe the previously enabled button.
+    let idle = |c: &Client| c.updates.settled() && clickable("query");
     s.click("patch");
     s.page(Page::Updates);
-    s.wait("local catalog", |_| clickable("query"));
+    s.wait("local catalog", idle);
     assert!(!index.exists() && !file.exists() && !part.exists());
     s.capture("30-manual");
     s.click("query");
-    s.wait("check signed release", |_| clickable("query"));
+    s.wait("check signed release", idle);
     s.capture("31-checked");
     let meta = fs::read_to_string(&index).expect("No validated catalog after pressing Check");
     assert!(meta.contains(&digest) && !file.exists() && !part.exists());
@@ -1495,19 +1498,19 @@ fn channel(s: &mut Session, digest: String) {
     // same version. Interrupt the transfer, reopen the page and resume.
     assert!(clickable("download-release"));
     s.click("download-release");
-    s.wait("begin transfer", |_| {
-        fs::metadata(&part).is_ok_and(|f| f.len() >= 1024 * 1024) || file.exists() || clickable("query")
+    s.wait("begin transfer", |c| {
+        fs::metadata(&part).is_ok_and(|f| f.len() >= 1024 * 1024) || file.exists() || idle(c)
     });
     if !file.exists() {
         s.click("cancel-update");
-        s.wait("cancelled", |_| clickable("query"));
+        s.wait("cancelled", idle);
         let prefix = fs::metadata(&part).unwrap().len();
         assert!(prefix > 0 && prefix % (1024 * 1024) == 0);
         s.key(Key::Escape, false);
         s.page(Page::Home);
         s.click("patch");
         s.page(Page::Updates);
-        s.wait("resume offered", |_| clickable("download-release"));
+        s.wait("resume offered", |c| idle(c) && clickable("download-release"));
         s.capture("32-resume");
         assert_eq!(fs::metadata(&part).unwrap().len(), prefix);
         assert_eq!(fs::read_to_string(&index).unwrap(), meta);
@@ -1515,7 +1518,7 @@ fn channel(s: &mut Session, digest: String) {
         eprintln!("Resuming after {prefix} verified bytes");
     }
     let started = Instant::now();
-    while !clickable("query") {
+    while !idle(&s.app) {
         assert!(started.elapsed() < Duration::from_secs(1800));
         thread::sleep(Duration::from_millis(150));
         s.idle();

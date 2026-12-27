@@ -47,6 +47,10 @@ impl Updates {
             Err(_) => self.message = Some(("Не удалось запустить проверку.".into(), true)),
         }
     }
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn settled(&self) -> bool {
+        self.opened && self.running.is_none()
+    }
     pub(super) fn installing(&self) -> bool {
         self.running
             .as_ref()
