@@ -22,7 +22,13 @@ fn cover(name: &str) {
 }
 
 fn main() {
-    for key in ["hero", "orbit", "result", "night-compact", "night-compact-05"] {
+    for key in [
+        "hero-compact",
+        "orbit-compact",
+        "result-compact",
+        "night-compact",
+        "night-compact-05",
+    ] {
         cover(key);
     }
     #[cfg(windows)]

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 use zune_jpeg::{
-    JpegDecoder, JpegScale,
+    JpegDecoder,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
 
@@ -103,12 +103,11 @@ impl<R: BufRead + Seek> Film<R> {
     }
 }
 
-fn decode(jpeg: &[u8], half: bool) -> Result<ColorImage> {
+fn decode(jpeg: &[u8]) -> Result<ColorImage> {
     let opts = DecoderOptions::default()
         .set_max_width(4096)
         .set_max_height(2304)
-        .jpeg_set_out_colorspace(ColorSpace::RGBA)
-        .jpeg_set_scale(half.then_some(JpegScale::Half));
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), opts);
     decoder.decode_headers()?;
     let (w, h) = decoder.output_dimensions().context("Film dimensions")?;
@@ -123,8 +122,8 @@ fn decode(jpeg: &[u8], half: bool) -> Result<ColorImage> {
     Ok(ColorImage::new([w, h], pixels))
 }
 
-/// Four seconds per file on the home screen. Only the current frame and
-/// a short read-ahead buffer per chapter occupy memory. No seek on the UI thread.
+/// One ten-second hangar loop or four seconds of the 60 Hz night film.
+/// Both tracks use the same frame clock. No seek on the UI thread.
 const CHAPTER: usize = 4 * NIGHT_FPS;
 const NIGHT_CHAPTERS: usize = NIGHT_FRAMES / CHAPTER;
 const _: () = assert!(NIGHT_CHAPTERS * CHAPTER == NIGHT_FRAMES);
@@ -154,18 +153,21 @@ fn due_slot(hz: u16, night: bool, elapsed: Duration) -> u64 {
 }
 
 mod chapters;
-use chapters::{COMPACT, Loop, Tracks};
+use chapters::{Loop, Tracks};
+
+fn track(root: &Path, name: &str, small: bool) -> PathBuf {
+    let suffix = if small { "-compact" } else { "" };
+    root.join("menu").join(format!("{name}{suffix}.mjpeg"))
+}
 
 pub fn inspect(root: &Path, name: &str) -> Result<usize> {
-    let path = root.join("menu").join(format!("{name}.mjpeg"));
     let night = name == NIGHT;
-    let (total, size) = Loop::open(&path, night)?.inspect(night)?;
-    if night {
-        let mut compact = Loop::open(&path.with_file_name(COMPACT), true)?;
-        let (small, scaled) = compact.inspect(true)?;
+    let total = if night { NIGHT_FRAMES } else { CHAPTER };
+    for (small, dims) in [(false, [1920, 1080]), (true, [960, 540])] {
+        let path = track(root, name, small);
         ensure!(
-            total == NIGHT_FRAMES && small == total && size == [1920, 1080] && scaled == [960, 540],
-            "Night tracks do not match"
+            Loop::open(&path, night)?.inspect()? == (total, dims),
+            "Studio tracks do not match: {name}"
         );
     }
     Ok(total)
@@ -188,13 +190,13 @@ impl Request {
         (self.slot * NIGHT_FPS as u64 + hz / 2) / hz
     }
 }
-fn player(path: PathBuf, night: bool, requests: Receiver<Request>, send: Sender<Result<ColorImage>>) {
+fn player(root: PathBuf, name: &str, requests: Receiver<Request>, send: Sender<Result<ColorImage>>) {
     let play = || -> Result<()> {
-        let mut film = Tracks::open(&path, night)?;
+        let mut film = Tracks::open(&root, name)?;
         while let Ok(req) = requests.recv() {
             #[cfg(debug_assertions)]
             let began = Instant::now();
-            let frame = req.frame(night);
+            let frame = req.frame(name == NIGHT);
             let image = film.read(frame, req.half, req.hz)?;
             #[cfg(debug_assertions)]
             if std::env::var_os("W22_TEST_TIMING").is_some() {
@@ -272,12 +274,12 @@ pub struct Reel {
 
 impl Reel {
     pub fn open(root: &Path, name: &'static str) -> Result<Self> {
-        let path = root.join("menu").join(format!("{name}.mjpeg"));
+        let root = root.to_owned();
         let (want, requests) = bounded(BUFFER);
         let (output, frames) = bounded(BUFFER);
         thread::Builder::new()
             .name("Studio".into())
-            .spawn(move || player(path, name == NIGHT, requests, output))?;
+            .spawn(move || player(root, name, requests, output))?;
         Ok(Self::new(name, want, frames))
     }
     fn new(name: &'static str, want: Sender<Request>, frames: Receiver<Result<ColorImage>>) -> Self {
@@ -298,18 +300,17 @@ impl Reel {
     pub fn ready(&self) -> bool {
         self.shown.is_some()
     }
-    // Use the compact night frame directly. While the worker is opening the
-    // full track, the UI only decodes the pixels it will show as a cover.
+    // The UI can paint the compact opening frame while the worker opens both tracks.
     fn show_cover(&mut self, ctx: &UiContext, still: bool) {
         let bytes: &[u8] = match self.name {
             NIGHT if still => include_bytes!(concat!(env!("OUT_DIR"), "/night-compact-05.jpg")),
             NIGHT => include_bytes!(concat!(env!("OUT_DIR"), "/night-compact.jpg")),
-            "orbit" => include_bytes!(concat!(env!("OUT_DIR"), "/orbit.jpg")),
-            "hero" => include_bytes!(concat!(env!("OUT_DIR"), "/hero.jpg")),
-            "result" => include_bytes!(concat!(env!("OUT_DIR"), "/result.jpg")),
+            "orbit" => include_bytes!(concat!(env!("OUT_DIR"), "/orbit-compact.jpg")),
+            "hero" => include_bytes!(concat!(env!("OUT_DIR"), "/hero-compact.jpg")),
+            "result" => include_bytes!(concat!(env!("OUT_DIR"), "/result-compact.jpg")),
             _ => return,
         };
-        if let Ok(cover) = decode(bytes, self.name != NIGHT) {
+        if let Ok(cover) = decode(bytes) {
             self.texture = Some(ctx.load_texture(self.name, cover, TextureOptions::LINEAR));
         }
     }
@@ -406,11 +407,7 @@ impl Reel {
                     "film {} {} {} {}",
                     request.frame(night),
                     Request { slot: due, ..request }.frame(night),
-                    if self.name == NIGHT {
-                        image.resolution()[0] <= 960
-                    } else {
-                        request.half
-                    },
+                    image.resolution()[0] <= 960,
                     self.epoch.map_or(0, |t| (now - t).as_micros())
                 );
             }
@@ -702,18 +699,13 @@ mod tests {
         for name in [NIGHT, "hero", "orbit", "result"] {
             let count = inspect(&path, name).unwrap();
             for half in [false, true] {
-                let path = path.join("menu").join(if name == NIGHT && half {
-                    COMPACT.to_owned()
-                } else {
-                    format!("{name}.mjpeg")
-                });
-                let mut film = Loop::open(&path, name == NIGHT).unwrap();
+                let mut film = Loop::open(&track(&path, name, half), name == NIGHT).unwrap();
                 let mut times = Vec::with_capacity(count);
                 let mut size = None;
                 for i in 0..count {
                     let start = Instant::now();
                     let data = film.packet(i as u64).unwrap();
-                    let image = decode(data, half && name != NIGHT).unwrap();
+                    let image = decode(data).unwrap();
                     assert_eq!(*size.get_or_insert(image.resolution()), image.resolution());
                     assert!(image.pixels().iter().step_by(1013).all(|c| c.a() == 255));
                     times.push(start.elapsed().as_micros() as u64);
@@ -737,9 +729,19 @@ mod tests {
     fn studio_loops_decode_at_both_sizes() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
         for name in ["hero", "orbit", "result"] {
-            let path = assets.join("menu").join(format!("{name}.mjpeg"));
-            let mut film = Loop::open(&path, false).unwrap();
-            assert_eq!(film.inspect(false).unwrap(), (240, [1920, 1080]), "{name}");
+            assert_eq!(inspect(&assets, name).unwrap(), 240, "{name}");
+            for small in [false, true] {
+                let film = Loop::open(&track(&assets, name, small), false).unwrap();
+                assert_eq!(film.sources[0].offsets.len(), 241, "{name} index");
+            }
+            // Start away from frame zero, resize while playing and wrap around.
+            let mut tracks = Tracks::open(&assets, name).unwrap();
+            let end = tracks.read(239, true, 24).unwrap();
+            let first = tracks.read(240, false, 24).unwrap();
+            assert_eq!(end.resolution(), [960, 540]);
+            assert_eq!(first.resolution(), [1920, 1080]);
+            assert_eq!(tracks.read(479, true, 24).unwrap().pixels(), end.pixels());
+            assert_eq!(tracks.read(480, false, 24).unwrap().pixels(), first.pixels());
         }
     }
 }

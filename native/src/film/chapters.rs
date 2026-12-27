@@ -1,6 +1,6 @@
 //! Jump between two tracks with the same frame clock. A short table of
 //! packet sizes makes the jump independent of the position in the file.
-use super::{CHAPTER, Film, MAX_FRAME, NIGHT_CHAPTERS, NIGHT_FRAMES, chapter, decode};
+use super::{CHAPTER, Film, MAX_FRAME, NIGHT, NIGHT_CHAPTERS, chapter, decode, track};
 use anyhow::{Context, Result, ensure};
 use egui::ColorImage;
 use std::{
@@ -9,14 +9,13 @@ use std::{
     path::Path,
     time::Duration,
 };
-pub(super) const COMPACT: &str = "night-compact.mjpeg";
-
-fn index(path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(NIGHT_FRAMES * 4);
+fn index(path: &Path, chapters: usize) -> Result<Vec<u8>> {
+    let expected = chapters * CHAPTER * 4;
+    let mut bytes = Vec::with_capacity(expected);
     File::open(path.with_extension("index.bin"))?
-        .take((NIGHT_FRAMES * 4 + 1) as u64)
+        .take((expected + 1) as u64)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() == NIGHT_FRAMES * 4, "Invalid studio index");
+    ensure!(bytes.len() == expected, "Invalid studio index");
     Ok(bytes)
 }
 fn offsets(table: &[u8], length: u64) -> Result<Vec<u64>> {
@@ -24,8 +23,8 @@ fn offsets(table: &[u8], length: u64) -> Result<Vec<u64>> {
     let mut offsets = Vec::with_capacity(CHAPTER + 1);
     offsets.push(0);
     let mut cursor = 0;
-    for chunk in table.chunks_exact(4) {
-        let size = u64::from(u32::from_le_bytes(chunk.try_into().unwrap()));
+    for chunk in table.as_chunks::<4>().0 {
+        let size = u64::from(u32::from_le_bytes(*chunk));
         ensure!((4..=MAX_FRAME).contains(&size), "Studio packet size");
         cursor += size;
         offsets.push(cursor);
@@ -38,18 +37,21 @@ pub(super) struct Loop {
 }
 impl Loop {
     pub(super) fn open(path: &Path, night: bool) -> Result<Self> {
-        if !night {
+        // Single-file local replacements without an index can still stream.
+        // The shipping tracks are indexed for instant seeks after resizing.
+        if !night && !path.with_extension("index.bin").try_exists()? {
             return Ok(Self {
                 sources: vec![Film::open(path)?],
             });
         }
-        let mut sources = Vec::with_capacity(NIGHT_CHAPTERS);
+        let chapters = if night { NIGHT_CHAPTERS } else { 1 };
+        let mut sources = Vec::with_capacity(chapters);
         let name = path
             .file_stem()
             .and_then(|n| n.to_str())
             .context("Studio file name")?;
-        let table = index(path)?;
-        for (i, sizes) in table.chunks_exact(CHAPTER * 4).enumerate() {
+        let table = index(path, chapters)?;
+        for (i, sizes) in table.as_chunks::<{ CHAPTER * 4 }>().0.iter().enumerate() {
             let p = if i == 0 {
                 path.to_owned()
             } else {
@@ -74,24 +76,18 @@ impl Loop {
         );
         Ok(bytes)
     }
-    pub(super) fn inspect(&mut self, night: bool) -> Result<(usize, [usize; 2])> {
-        let first = decode(self.packet(0)?, false)?.resolution();
+    pub(super) fn inspect(&mut self) -> Result<(usize, [usize; 2])> {
+        let first = decode(self.packet(0)?)?.resolution();
         let mut total = 0;
         for film in &mut self.sources {
             while film.offsets.last() != Some(&film.length) {
                 film.next_packet()?;
             }
             let count = film.offsets.len() - 1;
-            ensure!(count >= 2 && (!night || count == CHAPTER), "Studio frame count");
+            ensure!(count == CHAPTER, "Studio frame count");
             for i in [0, count / 2, count - 1] {
                 let jpeg = film.packet(i as u64)?;
-                ensure!(decode(jpeg, false)?.resolution() == first, "Film changed size");
-                if !night {
-                    ensure!(
-                        decode(jpeg, true)?.resolution() == first.map(|s| s.div_ceil(2)),
-                        "Film preview size"
-                    );
-                }
+                ensure!(decode(jpeg)?.resolution() == first, "Film changed size");
             }
             total += count;
         }
@@ -147,34 +143,32 @@ impl Cost {
 }
 pub(super) struct Tracks {
     normal: Loop,
-    compact: Option<Loop>,
-    cost: Cost,
+    compact: Loop,
+    night_cost: Option<Cost>,
 }
 impl Tracks {
-    pub(super) fn open(path: &Path, night: bool) -> Result<Self> {
-        let normal = Loop::open(path, night)?;
-        let compact = night
-            .then(|| Loop::open(&path.with_file_name(COMPACT), true))
-            .transpose()?;
+    pub(super) fn open(root: &Path, name: &str) -> Result<Self> {
+        let night = name == NIGHT;
         Ok(Self {
-            normal,
-            compact,
-            cost: Cost::default(),
+            normal: Loop::open(&track(root, name, false), night)?,
+            compact: Loop::open(&track(root, name, true), night)?,
+            night_cost: night.then(Cost::default),
         })
     }
     pub(super) fn read(&mut self, n: u64, half: bool, hz: u16) -> Result<ColorImage> {
-        let Some(compact) = &mut self.compact else {
-            return decode(self.normal.packet(n)?, half);
-        };
-        let use_small = self.cost.compact(hz) || half;
+        // The short loops use the UI's measured presentation rate. Only the
+        // 60 Hz film also reacts to a pair of slow decodes on this thread.
+        let use_small = self.night_cost.as_mut().is_some_and(|cost| cost.compact(hz)) || half;
         let jpeg = if use_small {
-            compact.packet(n)?
+            self.compact.packet(n)?
         } else {
             self.normal.packet(n)?
         };
         let now = std::time::Instant::now();
-        let image = decode(jpeg, false)?;
-        self.cost.observe(use_small, now.elapsed());
+        let image = decode(jpeg)?;
+        if let Some(cost) = &mut self.night_cost {
+            cost.observe(use_small, now.elapsed());
+        }
         Ok(image)
     }
 }

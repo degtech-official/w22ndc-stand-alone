@@ -18,10 +18,17 @@ pub(super) fn exercise(s: &mut Session) {
         ] {
             s.density = density;
             s.area = Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32));
+            // Apply the resize before polling. The last texture can still be
+            // visible while the decoder switches to the other track.
+            s.idle();
             s.wait("hangar", |c| {
                 c.reel.as_ref().is_some_and(|r| r.name == "hero" && r.ready())
             });
-            s.idle();
+            if matches!(width, 960 | 1024) {
+                let expected = if width == 960 { [960, 540] } else { [1920, 1080] };
+                let reel = s.app.reel.as_ref().unwrap();
+                assert_eq!(reel.texture.as_ref().unwrap().resolution(), expected);
+            }
             s.idle();
             let rect = |id| s.ctx.read_response(id).unwrap().interact_rect;
             let controls = (0..6usize).map(|i| egui::Id::unique(("row", i))).chain(
@@ -153,6 +160,11 @@ pub(super) fn review(s: &mut Session, label: &str) {
         // Disabled controls can still report the preceding layout for one frame.
         s.idle();
         s.idle();
+        if small && s.app.reel.is_some() {
+            s.wait("compact track", |c| c.reel.as_ref().is_some_and(|r| r.ready()));
+            let reel = s.app.reel.as_ref().unwrap();
+            assert_eq!(reel.texture.as_ref().unwrap().resolution(), [960, 540]);
+        }
         let r = s
             .ctx
             .read_response(egui::Id::unique(action))
