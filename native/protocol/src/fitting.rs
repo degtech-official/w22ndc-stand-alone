@@ -15,101 +15,276 @@ pub struct Kit {
     pub air: bool,
     pub weapon: Option<Weapon>,
 }
+/// Reference a row of the blueprint, not a serial sorted by the warehouse.
+/// A shared calibre (medium / precision) consumes compatible magazines in order.
+pub fn pairs(parts: &[Part]) -> Vec<(usize, Option<usize>)> {
+    let mut result = Vec::new();
+    for (i, gun) in parts.iter().enumerate().filter_map(|(i, k)| Some((i, k.gun()?))) {
+        let mag = parts
+            .iter()
+            .enumerate()
+            .position(|(j, k)| gun.spec().ammo.contains(k) && !result.iter().any(|&(_, m)| m == Some(j)));
+        result.push((i, mag));
+    }
+    result
+}
+
+/// An external bracket occupies half the nominal deck footprint. Variations
+/// of the real parts and their entire mass still count. This fixed allowance
+/// also applies to the planner's lower bound during stock selection.
+pub fn external_allowance(parts: &[Part]) -> i64 {
+    pairs(parts)
+        .into_iter()
+        .skip(1)
+        .map(|(i, j)| (parts[i].spec().cm2 + j.map_or(0, |j| parts[j].spec().cm2)) / 2)
+        .sum()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(tag = "reason", rename_all = "camelCase")]
+pub enum Issue {
+    Hull,
+    Slots { max: usize },
+    Missing { kind: Part, count: usize },
+    Excess { kind: Part, count: usize },
+    Power,
+    Drive,
+    Workshop { kind: Part },
+    Armor { max: usize },
+    Weapons { hull: Hull, max: usize },
+    Magazine { gun: Part, number: usize },
+    Special,
+    PressHull,
+}
+
 pub fn inspect(parts: &[Part]) -> Check<Kit> {
+    validate(parts, |_| {})
+}
+
+pub fn issues(parts: &[Part]) -> Vec<Issue> {
+    let mut out = vec![];
+    let _ = validate(parts, |detail| out.push(detail));
+    out
+}
+
+fn validate(parts: &[Part], mut report: impl FnMut(Issue)) -> Check<Kit> {
     use Part::*;
-    let mut hulls = parts.iter().filter_map(|v| v.hull());
-    let hull = hulls.next().ok_or("HULL")?;
-    if hulls.next().is_some() {
+    let Some(hull) = parts.iter().find_map(|k| k.hull()) else {
+        report(Issue::Hull);
         return Err("HULL");
-    }
-    if parts.len() > hull.spec().slots {
-        return Err("SLOTS");
-    }
-    if parts.iter().any(|k| k.industrial()) {
-        return Err("INDUSTRIAL");
-    }
+    };
+    let mut error = None;
+    let mut problem = |code, item| {
+        error.get_or_insert(code);
+        report(item);
+    };
     let mut counts = [0usize; PARTS.len()];
-    for k in parts {
-        counts[*k as usize] += 1;
+    for &kind in parts {
+        counts[kind as usize] += 1;
     }
     let n = |kind: Part| counts[kind as usize];
+    for kind in [HullXs, HullS, HullM, HullL] {
+        let keep = usize::from(kind.hull() == Some(hull));
+        if n(kind) > keep {
+            problem(
+                "HULL",
+                Issue::Excess {
+                    kind,
+                    count: n(kind) - keep,
+                },
+            );
+        }
+    }
+    if parts.len() > hull.spec().slots {
+        problem(
+            "SLOTS",
+            Issue::Slots {
+                max: hull.spec().slots,
+            },
+        );
+    }
+    for kind in [ConveyorComponents, BridgeCrane] {
+        if n(kind) > 0 {
+            problem("INDUSTRIAL", Issue::Workshop { kind });
+        }
+    }
     let air = n(Jet) > 0;
-    let walker = hull == Hull::XS && !air && n(Tool) == 1;
-    let heavy = matches!(hull, Hull::M | Hull::L);
-    if n(Cpu) != if walker { 2 } else { 1 } || n(Wave) != 1 {
-        return Err("CONTROL");
+    let walker = hull == Hull::XS && !air && n(Tool) > 0;
+    // Until the player chooses a drive, both the scout's single CPU and the
+    // walker's pair can be used. The missing drive itself still blocks assembly.
+    let undecided = hull == Hull::XS && !air && !walker;
+    let check = |kind, min, max| {
+        let actual = n(kind);
+        if actual < min {
+            Some(Issue::Missing {
+                kind,
+                count: min - actual,
+            })
+        } else if actual > max {
+            Some(Issue::Excess {
+                kind,
+                count: actual - max,
+            })
+        } else {
+            None
+        }
+    };
+    let cpus = if walker { 2 } else { 1 };
+    for (kind, min, max) in [(Cpu, cpus, if undecided { 2 } else { cpus }), (Wave, 1, 1)] {
+        if let Some(item) = check(kind, min, max) {
+            problem("CONTROL", item)
+        }
     }
     if n(Cell) + n(TractionCell) == 0 {
-        return Err("POWER");
+        problem("POWER", Issue::Power);
     }
-    if [
-        Locator, Tool, Jet, PlateLight, Contact, Drop, Press, Rotor, Regulator, Bearing,
-    ]
-    .iter()
-    .any(|&p| n(p) > 1)
-        || n(Manipulator) > 2
-        || n(Plate) + n(PlateLight)
-            > match hull {
-                Hull::M => 2,
-                Hull::L => 4,
-                Hull::S => 1,
-                Hull::XS => 0,
-            }
-        || n(Plate) > 0 && !heavy
-    {
-        return Err("MOUNT");
-    }
-    let tracks = parts.iter().filter(|k| k.tracks()).count();
-    let motors = n(MotorHeavy) + n(MotorLight);
-    if air || walker {
-        if heavy || n(PlateLight) > 0 || motors + tracks != 0 {
-            return Err("DRIVE");
+    for part in [
+        Locator,
+        Tool,
+        Jet,
+        PlateLight,
+        Contact,
+        Drop,
+        Press,
+        Rotor,
+        Regulator,
+        Bearing,
+        Manipulator,
+    ] {
+        let max = if part == Manipulator { 2 } else { 1 };
+        if let Some(item) = check(part, 0, max) {
+            problem("MOUNT", item)
         }
-    } else {
-        let (left, right, motor, power) = match hull {
-            Hull::XS => return Err("DRIVE"),
-            Hull::S => (LeftLight, RightLight, MotorLight, 1),
-            Hull::M => (LeftMedium, RightMedium, MotorHeavy, 2),
-            Hull::L => (LeftLarge, RightLarge, MotorHeavy, 8),
+    }
+    let max = match hull {
+        Hull::M => 2,
+        Hull::L => 4,
+        Hull::S if !air => 1,
+        _ => 0,
+    };
+    if n(Plate) + n(PlateLight) > max {
+        problem("MOUNT", Issue::Armor { max });
+    } else if hull == Hull::S && n(Plate) > 0 {
+        problem(
+            "MOUNT",
+            Issue::Excess {
+                kind: Plate,
+                count: n(Plate),
+            },
+        );
+    }
+    if air && matches!(hull, Hull::M | Hull::L) {
+        problem(
+            "DRIVE",
+            Issue::Excess {
+                kind: Jet,
+                count: n(Jet),
+            },
+        );
+    }
+    if undecided {
+        problem("DRIVE", Issue::Drive);
+    }
+    let drive = match hull {
+        Hull::XS => None,
+        Hull::S if air => None,
+        Hull::S => Some((LeftLight, RightLight, 1, MotorLight, 1)),
+        Hull::M => Some((LeftMedium, RightMedium, 1, MotorHeavy, 2)),
+        Hull::L => Some((LeftLarge, RightLarge, 2, MotorHeavy, 8)),
+    };
+    for kind in [
+        LeftLight,
+        RightLight,
+        LeftMedium,
+        RightMedium,
+        LeftLarge,
+        RightLarge,
+        MotorLight,
+        MotorHeavy,
+    ] {
+        let need = match drive {
+            Some((l, r, belts, _, _)) if kind == l || kind == r => belts,
+            Some((_, _, _, motor, count)) if kind == motor => count,
+            _ => 0,
         };
-        let belts = if hull == Hull::L { 2 } else { 1 };
-        if n(left) != belts || n(right) != belts || tracks != belts * 2 {
-            return Err("TRACKS");
-        }
-        if n(motor) != power || motors != power {
-            return Err("DRIVE");
+        if let Some(item) = check(kind, need, need) {
+            problem(
+                if kind.tracks() && drive.is_some() {
+                    "TRACKS"
+                } else {
+                    "DRIVE"
+                },
+                item,
+            )
         }
     }
-    let mut guns = parts.iter().filter_map(|p| p.gun());
-    let weapon = guns.next();
-    let modules = usize::from(weapon.is_some()) + n(Contact) + n(Drop) + n(Press);
-    if guns.next().is_some()
-        || modules > 1
-        || walker && modules > 0
-        || air && (n(AntiAir) + n(Art) + n(Press) > 0)
-        || !air && n(Drop) > 0
-        || !heavy && n(Art) > 0
-        || hull != Hull::L && weapon == Some(Weapon::Heavy)
-    {
-        return Err("MOUNT");
+    let weapons = pairs(parts);
+    let max = hull.gun_limit();
+    if weapons.len() > max {
+        problem("GUN_LIMIT", Issue::Weapons { hull, max });
     }
-    if n(Press) > 0 {
-        if hull != Hull::L || n(Rotor) + n(Regulator) + n(Bearing) != 3 {
-            return Err("MECHANISM");
+    // A charge, a drop rack and the one-off press are special mechanisms.
+    // They never supply a turret or a magazine.
+    if n(Contact) + n(Drop) + n(Press) > 1 {
+        problem("MOUNT", Issue::Special);
+    }
+    if n(Drop) > 0 && !air && !undecided {
+        problem(
+            "MOUNT",
+            Issue::Excess {
+                kind: Drop,
+                count: n(Drop),
+            },
+        );
+    }
+    if n(Press) > 0 && hull != Hull::L {
+        problem("MECHANISM", Issue::PressHull);
+    }
+    for kind in [Rotor, Regulator, Bearing] {
+        let required = n(Press).min(1);
+        if let Some(item) = check(kind, required, required) {
+            problem("MECHANISM", item)
         }
-    } else if n(Rotor) + n(Regulator) + n(Bearing) > 0 {
-        return Err("MECHANISM");
     }
-    let mags = parts.iter().filter(|p| p.ammo()).count();
-    if mags != usize::from(weapon.is_some())
-        || parts
+    // Resolve the mounting limit first. Asking for a magazine for a
+    // forbidden station gives the player contradictory repair steps.
+    for (index, &(i, mag)) in weapons.iter().take(max).enumerate() {
+        if mag.is_none() {
+            problem(
+                "AMMO",
+                Issue::Magazine {
+                    gun: parts[i],
+                    number: index + 1,
+                },
+            )
+        }
+    }
+    for &kind in &PARTS {
+        if n(kind) == 0 || !kind.ammo() {
+            continue;
+        }
+        let used = weapons
             .iter()
-            .filter(|k| k.ammo())
-            .any(|p| weapon.is_none_or(|w| !w.spec().ammo.contains(p)))
-    {
-        return Err("AMMO");
+            .filter(|(_, m)| m.is_some_and(|j| parts[j] == kind))
+            .count();
+        if n(kind) > used {
+            problem(
+                "AMMO",
+                Issue::Excess {
+                    kind,
+                    count: n(kind) - used,
+                },
+            );
+        }
     }
-    Ok(Kit { hull, air, weapon })
+    if let Some(code) = error {
+        return Err(code);
+    }
+    Ok(Kit {
+        hull,
+        air,
+        weapon: parts.iter().find_map(|k| k.gun()),
+    })
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -126,6 +301,10 @@ pub fn measures(items: &[Item]) -> Measures {
         if p.kind.hull().is_none() {
             m.area += p.cm2
         }
+    }
+    if items.iter().filter(|p| p.kind.gun().is_some()).nth(1).is_some() {
+        let parts: Vec<_> = items.iter().map(|p| p.kind).collect();
+        m.area -= external_allowance(&parts);
     }
     m
 }
@@ -166,6 +345,18 @@ pub fn claim(stock: &[Item], ids: &[Id]) -> Check<Vec<Item>> {
         }
         items.push(*stock.iter().find(|p| p.id == id).ok_or("RESERVED")?);
     }
-    items.sort_by_key(|p| p.id);
+    // Serial order is canonical for ordinary kits. For a battery, the
+    // order of guns and magazines is part of the player's intention.
+    if items.iter().filter(|p| p.kind.gun().is_some()).nth(1).is_some() {
+        items.sort_by_key(|p| {
+            if p.kind.gun().is_some() || p.kind.ammo() {
+                (1, 0)
+            } else {
+                (0, p.id)
+            }
+        });
+    } else {
+        items.sort_by_key(|p| p.id);
+    }
     Ok(items)
 }

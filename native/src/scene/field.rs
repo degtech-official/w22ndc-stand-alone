@@ -158,6 +158,11 @@ impl Renderer {
             if q.effects > 0 {
                 self.prints.draw(g, cam, frame.tick);
             }
+            for b in w22_companion::formation::visible_shafts(v, &cam.map) {
+                if cam.contains(b.at, 19_000) {
+                    super::shaft::draw(g, cam, b, q);
+                }
+            }
             for b in w22_companion::formation::visible_rocks(v, &cam.map) {
                 if !cam.contains(b.at, 19000) {
                     continue;
@@ -409,8 +414,10 @@ impl Renderer {
                 if !drawn.frame {
                     self.waiting_units.insert(b.id);
                 }
-                if let Some(muzzle) = drawn.muzzle {
-                    sources.insert(b.id, muzzle);
+                for (index, gun) in drawn.origins.into_iter().enumerate() {
+                    if let Some(origin) = gun {
+                        sources.insert((b.id, index + 1), origin);
+                    }
                 }
                 if b.side == v.side
                     && let Some(u) = actor.unit()

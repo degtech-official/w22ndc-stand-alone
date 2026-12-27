@@ -22,6 +22,67 @@ fn siege_estimate(weapon: Weapon, ammo: Part, condition: i64) -> Option<(i64, i6
     Some((hit, (CENTER_HP + hit - 1) / hit))
 }
 
+fn battery_hint(ui: &mut Ui, u: &Unit) {
+    let mut total = 0;
+    for a in u.stations() {
+        let barrel = u.parts.iter().find(|p| p.id == a.gun);
+        let role = if a.number == 1 {
+            "Основное"
+        } else {
+            "Вне брони"
+        };
+        let name = barrel.map_or("Нет орудия", |k| k.kind.name());
+        let target = if a.target == 0 {
+            String::new()
+        } else {
+            format!("  ·  Цель №{}", a.target)
+        };
+        ui.separator();
+        ui.strong(format!("№{}  {name}  ·  {role}{target}", a.number));
+        let Some(gun) = a.barrel(u) else {
+            ui.label("Орудие вышло из строя");
+            continue;
+        };
+        let status = if a.busy(u, TaskKind::Reload) {
+            "Смена магазина"
+        } else if a.rounds(u) == 0 {
+            "Нужен магазин"
+        } else if a.loaded {
+            "Заряжено"
+        } else if a.feed > 0 {
+            "Идёт зарядка"
+        } else {
+            "Ожидание"
+        };
+        ui.label(format!(
+            "Орудие {}%  ·  {}  ·  {status}",
+            gun.condition,
+            ranges::reach_label(a.weapon, a.weapon.spec().reach)
+        ));
+        if let Some(mag) = a.magazine(u) {
+            ui.label(format!(
+                "{} №{}  ·  {}%  ·  {}/{}",
+                mag.kind.name(),
+                mag.id,
+                mag.condition,
+                mag.rounds,
+                mag.kind.capacity()
+            ));
+            if let Some((hit, _)) = siege_estimate(a.weapon, mag.kind, gun.condition) {
+                total += hit * mag.rounds;
+            }
+        } else {
+            ui.label("Установленный магазин неисправен");
+        }
+    }
+    if total > 0 {
+        ui.separator();
+        ui.label(format!(
+            "По целому центру из установленных магазинов — до {total} урона"
+        ));
+    }
+}
+
 fn ammunition_hint(ui: &mut Ui, u: &Unit, weapon: Weapon) {
     let rest = ammunition::available(u);
     if rest > 0 {
@@ -29,6 +90,10 @@ fn ammunition_hint(ui: &mut Ui, u: &Unit, weapon: Weapon) {
         ui.label("Когда магазин опустеет, дрон возьмёт запас из кузова.");
     } else if u.cargo.iter().any(|k| ammunition::compatible(u, k.kind)) {
         ui.label("Магазины в кузове сейчас нельзя использовать.");
+    }
+    if !u.secondary.is_empty() {
+        battery_hint(ui, u);
+        return;
     }
     let Some(mag) = u.magazine() else {
         ui.label("Установленный магазин неисправен.");
@@ -83,6 +148,14 @@ fn ammunition_hint(ui: &mut Ui, u: &Unit, weapon: Weapon) {
 }
 
 fn loaded_label(u: &Unit) -> String {
+    if !u.secondary.is_empty() {
+        let capacity = u
+            .stations()
+            .filter_map(|a| a.magazine(u))
+            .map(|k| k.kind.capacity())
+            .sum::<i64>();
+        return format!("{}/{}", u.total_rounds(), capacity);
+    }
     let Some(mag) = u.magazine() else {
         return "—".into();
     };
@@ -96,13 +169,7 @@ pub(super) fn type_scale(p: &Pen<'_>, s: f32) -> f32 {
 }
 pub(super) fn badge(p: &Pen<'_>, r: Rect, s: f32, key: &str, label: &str, c: Color) {
     let h = r.height();
-    p.p.rect(
-        r,
-        4.7 * s,
-        c.gamma_multiply(0.095),
-        Stroke::new(s * 0.85, c.gamma_multiply(0.46)),
-        StrokeKind::Inside,
-    );
+    p.p.rect_filled(r, 1.5 * s, c.gamma_multiply(0.11));
     let offset = if key.is_empty() { 0. } else { h * 0.85 };
     if !key.is_empty() {
         p.icon(key, r.left_center() + vec2(h * 0.52, 0.), h * 0.73, c)
@@ -117,12 +184,11 @@ pub(super) fn badge(p: &Pen<'_>, r: Rect, s: f32, key: &str, label: &str, c: Col
 }
 fn slot(p: &Pen<'_>, r: Rect, s: f32) -> Rect {
     let c = p.c;
-    p.p.rect(
-        r,
-        5. * s,
-        c.panel,
-        Stroke::new(0.86 * s, c.rule),
-        StrokeKind::Inside,
+    p.p.rect_filled(r, 1.5 * s, c.panel);
+    p.line(
+        r.left_top() + vec2(0., 5. * s),
+        r.left_bottom() - vec2(0., 5. * s),
+        c.rule,
     );
     r.shrink2(vec2(9.8 * s, 5.4 * s))
 }
@@ -640,7 +706,11 @@ impl Battle {
                         "ammo",
                         "Снаряды",
                         &rounds,
-                        if u.rounds() == 0 { c.amber } else { c.text },
+                        if u.stations().any(|a| a.rounds(u) == 0 || a.barrel(u).is_none()) {
+                            c.amber
+                        } else {
+                            c.text
+                        },
                     );
                     if enabled {
                         ui.interact(
@@ -721,7 +791,7 @@ impl Battle {
                     }
                     if enabled {
                         if hit.hovered() {
-                            pp.p.rect_filled(rect, 4. * s, c.focused);
+                            pp.p.rect_filled(rect, 1.5 * s, c.focused);
                         }
                         hit.on_hover_ui(|ui| {
                             ui.label(&u.name);
@@ -1028,7 +1098,7 @@ impl Battle {
                     .offset(-v.shop.sx * 7600, -v.shop.sy * 20100);
                 let mut cmd = Order::new(Move).one(u.body.id).at(aim);
                 let to =
-                    arrival::destinations(v, w22_companion::formation::visible_rocks(v, &self.cam.map), &cmd)
+                    arrival::destinations(v, w22_companion::formation::obstacles(v, &self.cam.map), &cmd)
                         .and_then(|mut pairs| pairs.pop())
                         .map(|(_, to)| to)
                         .filter(|&to| !v.shop.apron().contains(to, u.body.radius));
@@ -1065,7 +1135,7 @@ impl Battle {
             if let Some(b) = &escort {
                 let info = p.hit(ui, ("guard-focus", u.body.id, b.id), tag, enabled);
                 let bg = if info.hovered() { c.focused } else { c.field };
-                p.p.rect_filled(tag, 4. * s, bg);
+                p.p.rect_filled(tag, 1.5 * s, bg);
                 p.clip(tag).text(
                     tag.center(),
                     egui::Align2::CENTER_CENTER,
@@ -1150,7 +1220,7 @@ impl Battle {
                 p.clip(row(r, s, 2))
                     .left(row(r, s, 2), &pile.label, font(11.7 * s), c.text);
             }
-            if u.body.weapon == Some(Weapon::Art) {
+            if u.body.weapon == Some(Weapon::Art) && u.stations().all(|a| a.weapon == Weapon::Art) {
                 value(p, row(r, s, 3), s, "focus", "Огонь", "По приказу", c.accent);
             } else if u.body.weapon.is_some() {
                 value(
@@ -1560,7 +1630,7 @@ impl Battle {
         let c = p.c;
         let area = f.bottom.shrink2(vec2(7., 6.) * s);
         let (map, area) = personal::arrangement(area, layout, s);
-        p.p.rect(map, 6. * s, c.field, (s, c.border), StrokeKind::Inside);
+        p.p.rect(map, 1.5 * s, c.field, (s, c.border), StrokeKind::Inside);
         self.minimap(ui, p, map, s, v, profile, enabled, read_only, out);
         let pad = 6. * s;
         let right = area.right() - 451. * s;
@@ -1588,7 +1658,7 @@ impl Battle {
             && (crew.observer || crew.commanders.len() > 1 || d.seat != crew.seat)
         {
             let box_ = box_at(area.left(), f.bottom.top() - 29. * s, 315. * s, 25. * s);
-            p.p.rect_filled(box_, 4. * s, c.panel);
+            p.p.rect_filled(box_, 1.5 * s, c.panel);
             p.icon("user", box_.left_center() + vec2(13. * s, 0.), 13. * s, c.accent);
             let name = if d.seat == crew.seat {
                 "Вы"

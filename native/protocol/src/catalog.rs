@@ -318,6 +318,15 @@ pub struct Frame {
     pub grams: i64,
 }
 impl Hull {
+    /// Includes the protected primary station.
+    pub const fn gun_limit(self) -> usize {
+        match self {
+            Self::XS => 1,
+            Self::S => 2,
+            Self::M => 3,
+            Self::L => 5,
+        }
+    }
     pub fn spec(self) -> Frame {
         match self {
             Hull::XS => Frame {
@@ -383,6 +392,25 @@ pub struct Armament {
     pub ammo: &'static [Part],
 }
 impl Weapon {
+    pub fn module(self) -> Part {
+        match self {
+            Self::Light => Part::GunLight,
+            Self::Medium => Part::GunMedium,
+            Self::Heavy => Part::GunHeavy,
+            Self::Precision => Part::GunPrecision,
+            Self::Art => Part::Art,
+            Self::Aa => Part::AntiAir,
+        }
+    }
+    /// AA needs a radar lock. Artillery fires at a surveyed ground point.
+    pub fn can_target(self, airborne: bool) -> bool {
+        match self {
+            Self::Aa => airborne,
+            Self::Light => true,
+            Self::Art => false,
+            Self::Heavy | Self::Medium | Self::Precision => !airborne,
+        }
+    }
     /// Nominal damage to a command centre, before gun wear and splash falloff.
     pub fn against_center(self, ap: bool) -> i64 {
         match self {

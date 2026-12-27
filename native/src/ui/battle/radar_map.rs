@@ -241,6 +241,15 @@ impl Battle {
                 TITANIUM,
             );
         }
+        for b in w22_companion::formation::visible_shafts(v, &self.cam.map) {
+            let at = mini(area, b.at);
+            let size = (vec2(b.w as f32, b.d as f32) * (area.width() / EDGE as f32)).max(vec2(5., 4.) * s);
+            ink.rect_filled(Rect::from_center_size(at, size), 0., TITANIUM);
+            ink.line_segment(
+                [at - vec2(size.x * 0.31, 0.), at + vec2(size.x * 0.31, 0.)],
+                (s, super::overlay::INK),
+            );
+        }
         for item in v.piles.iter().filter(|x| !x.empty) {
             ink.circle_filled(
                 mini(area, item.at),

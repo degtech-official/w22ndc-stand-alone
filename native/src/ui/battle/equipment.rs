@@ -23,14 +23,14 @@ pub(super) fn height(u: &Unit, z: i64) -> Order {
 fn near(v: &View, u: &Unit) -> bool {
     v.shop.lanes.iter().any(|d| d.at.range2(u.body.at) <= sq(15000))
 }
-fn available(v: &View, u: &Unit) -> Vec<(Item, &'static str)> {
+fn available(v: &View, u: &Unit, number: usize) -> Vec<(Item, &'static str)> {
     let mut list = Vec::new();
     if near(v, u) {
-        let mounted = u.parts.iter().find(|k| k.id == u.mag);
+        let mounted = u.station(number).and_then(|a| a.magazine(u));
         list.extend(
             v.warehouse
                 .iter()
-                .filter(|k| k.kind.ammo() && carrying::magazine(u, **k, false).is_ok())
+                .filter(|k| k.kind.ammo() && carrying::magazine_for(u, **k, false, number).is_ok())
                 .map(|&k| (k, "Склад")),
         );
         list.sort_by_key(|(k, _)| {
@@ -45,15 +45,20 @@ fn available(v: &View, u: &Unit) -> Vec<(Item, &'static str)> {
     let mut reserve = u
         .cargo
         .iter()
-        .filter(|k| carrying::field_stock(u, u, k.id).is_ok())
+        .filter(|k| carrying::field_stock_for(u, u, k.id, Some(number)).is_ok())
         .copied()
         .collect::<Vec<_>>();
     reserve.sort_by_key(|p| (-p.rounds, -p.condition, p.id));
     list.extend(reserve.into_iter().map(|k| (k, "Груз")));
     list
 }
-fn best_magazine(v: &View, u: &Unit, reserved: &std::collections::BTreeSet<Id>) -> Option<Id> {
-    let current = u.magazine();
+fn best_magazine(
+    v: &View,
+    u: &Unit,
+    a: w22_protocol::armament::Station,
+    reserved: &std::collections::BTreeSet<Id>,
+) -> Option<Id> {
+    let current = a.magazine(u);
     let improves = |k: &Item| {
         k.kind.ammo()
             && !reserved.contains(&k.id)
@@ -62,11 +67,11 @@ fn best_magazine(v: &View, u: &Unit, reserved: &std::collections::BTreeSet<Id>) 
     let stock = near(v, u).then_some(v.warehouse.as_slice()).unwrap_or_default();
     stock
         .iter()
-        .filter(|k| improves(k) && carrying::magazine(u, **k, false).is_ok())
+        .filter(|k| improves(k) && carrying::magazine_for(u, **k, false, a.number).is_ok())
         .chain(
             u.cargo
                 .iter()
-                .filter(|k| improves(k) && carrying::field_stock(u, u, k.id).is_ok()),
+                .filter(|k| improves(k) && carrying::field_stock_for(u, u, k.id, Some(a.number)).is_ok()),
         )
         .max_by_key(|k| (k.rounds, k.condition, -k.id))
         .map(|k| k.id)
@@ -98,15 +103,17 @@ pub(super) fn reload_orders(v: &View, ids: &[Id], pending: &[Order]) -> Vec<Orde
     let mut guns: Vec<_> = ids
         .iter()
         .filter_map(|&id| unit(id))
-        .filter(|u| u.body.weapon.is_some() && !u.has(TaskKind::Reload))
+        .flat_map(|u| u.stations().map(move |a| (u, a)))
+        .filter(|(u, a)| a.barrel(u).is_some() && !a.busy(u, TaskKind::Reload))
         .collect();
-    guns.sort_by_key(|u| (!u.linked, u.rounds(), u.body.id));
+    guns.sort_by_key(|(u, a)| (!u.linked, a.rounds(u), u.body.id, a.number));
     let mut result = Vec::new();
-    for u in guns {
-        if let Some(item) = best_magazine(v, u, &used) {
+    for (u, a) in guns {
+        if let Some(item) = best_magazine(v, u, a, &used) {
             used.insert(item);
             result.push(Order {
                 item,
+                station: (!u.secondary.is_empty()).then_some(a.number),
                 ..Order::new(Reload).one(u.body.id)
             });
         }
@@ -290,7 +297,11 @@ impl Sheet {
         let u = v.unit(id).expect("selection");
         let mut order = Order::new(op.unwrap_or(Stop)).one(id).target(target);
         if op == Some(Reload) {
-            order.item = best_magazine(v, u, &Default::default()).unwrap_or(0)
+            let plan = reload_orders(v, &[id], &[]);
+            order.item = plan.first().map_or(0, |o| o.item);
+            if !u.secondary.is_empty() {
+                order.station = plan.first().and_then(|o| o.station).or(Some(1));
+            }
         }
         Self {
             order,
@@ -516,7 +527,15 @@ impl Sheet {
                 .parts
                 .iter()
                 .map(|k| {
-                    let mut record = row(k, "");
+                    let station = u.stations().find(|a| a.mag == k.id || a.gun == k.id);
+                    let tag = station.map_or_else(String::new, |a| {
+                        if a.number == 1 {
+                            "№1 · Основное".into()
+                        } else {
+                            format!("№{} · Вне брони", a.number)
+                        }
+                    });
+                    let mut record = row(k, &tag);
                     if let Some(h) = &u.systems.last_hit
                         && let Some((_, amount)) = h.wear.iter().find(|f| f.0 == k.id)
                     {
@@ -543,7 +562,11 @@ impl Sheet {
                     messages::clock(h.tick),
                     h.hull,
                     h.armor
-                )
+                );
+                if !h.detonations.is_empty() {
+                    let blast = h.detonations.iter().map(|d| d.damage).sum::<i64>();
+                    note += &format!("   ·   Из них от детонации  −{blast}");
+                }
             } else if u.body.air {
                 note += &format!(
                     "\nВысота  {:.1} м   ·   Ловушка  {}   ·   Связь  № {}",
@@ -704,7 +727,7 @@ impl Sheet {
                 "Совместимые магазины в грузе"
             }
             Reload => {
-                for (k, origin) in available(v, u) {
+                for (k, origin) in available(v, u, o.station.unwrap_or(1)) {
                     list.push(row(&k, origin))
                 }
                 "Подходящие магазины"
@@ -868,11 +891,39 @@ impl Sheet {
             return false;
         }
         let footer = r.bottom() - 73. * s;
-        let content = Rect::from_min_max(
+        let mut content = Rect::from_min_max(
             pos2(left, top + 74. * s),
             pos2(r.right() - 26. * s, footer - 17. * s),
         );
         let mut valid = true;
+        if op == Reload && !u.secondary.is_empty() {
+            for a in u.stations() {
+                let x = left + (a.number - 1) as f32 * 77. * s;
+                let active = self.order.station == Some(a.number);
+                let label = format!("№{} · {}", a.number, a.rounds(u));
+                let kind = if a.barrel(u).is_none() {
+                    Kind::Disabled
+                } else if active {
+                    Kind::Active
+                } else {
+                    Kind::Normal
+                };
+                if p.button(
+                    ui,
+                    ("mag-gun", a.number),
+                    box_at(x, content.top(), 71. * s, 33. * s),
+                    "",
+                    &label,
+                    kind,
+                ) && !active
+                {
+                    self.order.station = Some(a.number);
+                    self.order.item = 0;
+                    self.columns[0].offset = 0.;
+                }
+            }
+            content.min.y += 46. * s;
+        }
         if op == Repair {
             let line = box_at(r.right() - 167. * s, top + 22. * s, 88. * s, 35. * s);
             p.edit(ui, "points", line, &mut self.points, "Авто", mono(14. * s), 4);

@@ -1,18 +1,54 @@
 //! Count unreserved inventory once for the shelf and the collector picker.
 //! This list is about part kinds only. Exact fitting and reservations stay
 //! in the assembly planner and the engine.
-use w22_protocol::catalog::{Item, PARTS, Part};
+use w22_protocol::{
+    catalog::{Item, PARTS, Part},
+    orders::Op,
+    state::View,
+};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Available([usize; PARTS.len()]);
 
 impl Available {
     pub fn from(items: &[Item]) -> Self {
+        Self::count(items.iter())
+    }
+
+    fn count<'a>(items: impl Iterator<Item = &'a Item>) -> Self {
         let mut stock = Self([0; PARTS.len()]);
-        for k in items.iter().filter(|k| k.acceptable()) {
+        for k in items.filter(|k| k.acceptable()) {
             stock.0[k.kind as usize] += 1;
         }
         stock
+    }
+
+    pub fn copies(&self, kind: Part) -> usize {
+        self.0[kind as usize]
+    }
+
+    // Only items the workshop has actually taken. A collector can still
+    // change course or lose cargo before the service drone picks it up.
+    pub fn incoming(v: &View) -> Self {
+        let unloading = v.reception.flights.iter().flat_map(|f| f.items.iter());
+        let waiting = v.reception.parked.iter().map(|p| &p.item);
+        Self::count(unloading.chain(waiting))
+    }
+
+    pub fn reserved(v: &View) -> Self {
+        Self::count(
+            v.jobs()
+                .filter(|j| j.op == Op::Build)
+                .flat_map(|j| j.items.iter()),
+        )
+    }
+
+    /// Use only for sourcing. A flight is not a reservation or stock.
+    pub fn with_delivery(mut self, v: &View) -> Self {
+        for (total, count) in self.0.iter_mut().zip(Self::incoming(v).0) {
+            *total += count;
+        }
+        self
     }
 
     pub fn missing(mut self, parts: &[Part]) -> impl Iterator<Item = Part> + '_ {

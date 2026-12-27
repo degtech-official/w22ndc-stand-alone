@@ -39,9 +39,11 @@ fn order() -> Value {
     obj(
         json!({
             "type":choices(json!(allowed)),"units":array(id(),1,420),"x":coord(),"y":coord(),
+            "station":integer(1,w22_protocol::catalog::Hull::L.gun_limit() as i64),
             "z":integer(0,24000),"targetPart":id(),"points":integer(1,1920),
             "metal":integer(0,1000000),"electronics":integer(0,1000000),
             "target":id(),"item":id(),"command":id(),"job":id(),"append":{"type":"boolean"},
+            "threshold":integer(1,100),"exclude":array(part(),0,42),
             "limit":integer(1,8000),"filter":array(part(),0,42),"repeat":{"type":"boolean"},
             "on":{"type":"boolean"},"kind":part(),"items":array(id(),1,32),"name":string(40)
         }),
@@ -130,7 +132,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_units",
-            "Own units, parts, cargo, tasks, radio and autoCollect as in observe_side. program.assisted marks a trip chosen by automatic collection. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
+            "Own units, parts, cargo, tasks, radio and autoCollect as in observe_side. stations carries each gun, magazine, aim, target, condition and rounds. totalRounds counts installed magazines. systems.last_hit.detonations lists blasts. program.assisted marks a trip chosen by automatic collection. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
             page(),
             true,
         ),
@@ -148,7 +150,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_map",
-            "A window of the observed terrain. Centre x/y in mm and radius in 3 m cells. Unknown cells are null.",
+            "A window of the observed terrain. Centre x/y in mm and radius in 3 m cells. Unknown cells are null. Explored sealed shafts are solid terrain with no available actions.",
             obj(
                 json!({"center":point(),"radius":integer(1,32)}),
                 &["center", "radius"],
@@ -157,13 +159,13 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_workshop",
-            "Owned warehouse, construction, resources, lines, doors and rally point. Reception lists ground carts, occupied berths, flights, pickup and arrival ticks. Two carriers per line, vehicle beds first. Items become available on arrival.",
+            "Owned warehouse, construction, resources, lines, doors and rally point. Reception lists ground carts, occupied berths, flights, pickup and arrival ticks. Two carriers per line, vehicle beds first. Items become available on arrival. autoScrap is shared by the side. Jobs flagged automatic can be cancelled to stop it.",
             page(),
             true,
         ),
         tool(
             "list_parts",
-            "Part names, assembly requirements, costs and known order formats.",
+            "Part names, allowed targets, assembly requirements, frame.guns (including the primary), costs and known order formats.",
             none(),
             true,
         ),
@@ -175,7 +177,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "plan_assembly",
-            "Preview an assembly from available items. No orders. Pick the best parts unless explicit inventory IDs are supplied.",
+            "Preview an assembly without ordering. Inspect issues for missing or excess parts, limits and unmatched guns. First gun is primary. Each gun takes the first free compatible magazine in blueprint order. Supply inventory IDs to pin every part.",
             obj(
                 json!({"parts":array(part(),1,32),"items":array(id(),1,32)}),
                 &["parts"],
@@ -184,7 +186,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "send_orders",
-            "Full control only. Normal player orders, in input order. Use units for unit commands, target for a known object, x and y in mm for a point, z for absolute altitude. Consult list_parts for per-order fields. Review receipts with order_status.",
+            "Full control only. Normal player orders, in input order. Use units for unit commands, target for a known object, x and y in mm for a point, z for absolute altitude. Use optional station (1 = main) for attack, salvo or reload. Omit for all compatible barrels on attack and salvo. autoScrap accepts on, threshold (strictly below, percent), and exclude (part types). Omitted settings persist. Consult list_parts for per-order fields. Review receipts with order_status.",
             obj(
                 json!({"orders":array(order(),1,32),"tick":integer(0,i64::MAX)}),
                 &["orders", "tick"],
@@ -199,7 +201,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "set_auto_collect",
-            "Full control only. Enable or disable automatic trips for your collectors. Shared by all commanders, enabled by default. Use a recent observation tick. Read autoCollect again after synchronization. Does not cancel a manual trip.",
+            "Full control only. Enable or disable automatic trips for your collectors. Shared by all commanders. Enabled initially on collectors, off on combat units equipped with manipulators. Use a recent observation tick. Read autoCollect again after synchronization. Does not cancel a manual trip.",
             obj(
                 json!({"units":array(id(),1,420),"enabled":{"type":"boolean"},"tick":integer(0,i64::MAX)}),
                 &["units", "enabled", "tick"],

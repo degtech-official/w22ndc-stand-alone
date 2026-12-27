@@ -39,7 +39,8 @@ impl Picker {
     ) {
         let c = p.c;
         let s = p.s;
-        let stock = Available::from(&v.warehouse);
+        let shelf = Available::from(&v.warehouse);
+        let stock = shelf.with_delivery(v);
         let dy = 55. * s;
         p.scroll(
             ui,
@@ -58,8 +59,10 @@ impl Picker {
             if !item.intersects(area) {
                 continue;
             }
-            let n = stock.missing(&b.parts).count();
-            let need = stock.kinds(&b.parts);
+            let request = crate::ui::editor::shopping_list(b);
+            let parts = request.as_deref().unwrap_or(&b.parts);
+            let n = stock.missing(parts).count();
+            let need = stock.kinds(parts);
             let hit = pp.hit(ui, ("supply-preset", i), item, n > 0);
             let ink = if hit.hovered() && n > 0 {
                 c.focused
@@ -83,8 +86,10 @@ impl Picker {
             if n == 0 {
                 pp.left(
                     list,
-                    if b.parts.is_empty() {
-                        "Пустой проект"
+                    if parts.is_empty() {
+                        "Проверьте состав пресета"
+                    } else if shelf.missing(parts).next().is_some() {
+                        "Осталось дождаться приёмки"
                     } else {
                         "Все виды деталей есть на складе"
                     },
@@ -145,9 +150,25 @@ impl Battle {
     // When opened in the workshop the player may be inspecting the building.
     // Prefer a selected carrier and show the actual recipient before applying.
     pub(in crate::ui) fn open_filter(&mut self, v: &View, project: Option<&Blueprint>) -> bool {
+        let filter = project.map(|b| {
+            let request = crate::ui::editor::shopping_list(b);
+            let parts = request.as_deref().unwrap_or(&b.parts);
+            (
+                b.name.clone(),
+                Available::from(&v.warehouse).with_delivery(v).kinds(parts),
+            )
+        });
+        self.prepare_filter(v, filter)
+    }
+
+    pub(in crate::ui) fn find_part(&mut self, v: &View, part: Part) -> bool {
+        self.prepare_filter(v, Some((String::new(), vec![part])))
+    }
+
+    fn prepare_filter(&mut self, v: &View, request: Option<(String, Vec<Part>)>) -> bool {
         let mut targets = self.eligible(v, Op::Filter);
         if targets.is_empty()
-            && project.is_some()
+            && request.is_some()
             && let Some(u) = v
                 .units
                 .iter()
@@ -159,14 +180,10 @@ impl Battle {
         let Some(u) = targets.first().and_then(|&id| v.unit(id)) else {
             return false;
         };
-        let (mut name, mut kinds) = (String::new(), u.filter.clone());
-        if let Some(b) = project {
-            kinds = Available::from(&v.warehouse).kinds(&b.parts);
-            if kinds.is_empty() {
-                return false;
-            }
-            name = b.name.clone();
+        if request.as_ref().is_some_and(|(_, parts)| parts.is_empty()) {
+            return false;
         }
+        let (name, kinds) = request.unwrap_or_else(|| (String::new(), u.filter.clone()));
         self.mode = None;
         self.custom = None;
         self.filters = Some(Picker {
@@ -240,7 +257,7 @@ impl Battle {
             f.projects = !f.projects;
         }
         let note = if f.projects {
-            "Учитываются свободные детали на складе. Можно изменить список перед отправкой.".to_owned()
+            "Учтены склад и приёмка. Лишние детали исключены. Список можно изменить.".to_owned()
         } else if !f.name.is_empty() {
             format!(
                 "«{}»  ·  Выбраны недостающие виды деталей. Список можно менять.",

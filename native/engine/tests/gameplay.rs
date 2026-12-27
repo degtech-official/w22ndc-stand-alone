@@ -154,6 +154,90 @@ fn recycler_is_separate_and_recovers_resources_with_losses() {
 }
 
 #[test]
+fn shared_recycling_uses_free_stock_after_manual_work_and_cancels_once() {
+    use Part::*;
+    let mut w = World::new(73, 2).unwrap();
+    let ids = stock(&mut w, &[Cpu, Cpu, Wave, Locator, Cell]);
+    for (item, condition) in w.players[0].warehouse.iter_mut().zip([51, 50, 49, 20, 90]) {
+        item.condition = condition;
+    }
+    let policy = Order {
+        threshold: Some(51),
+        exclude: Some(vec![Locator]),
+        ..Order::new(Op::AutoScrap).toggle(true)
+    };
+    let encoded = serde_json::to_string(&policy).unwrap();
+    assert!(encoded.contains("autoScrap"));
+    let decoded: Order = serde_json::from_str(&encoded).unwrap();
+    assert!(!w.view(0).auto_scrap.on);
+    w.submit(0, &decoded).unwrap();
+    steps(&mut w, HZ);
+    assert_eq!(w.view(0).warehouse.len(), 5);
+    assert!(!w.view(1).auto_scrap.on);
+    w.players[0].recycler = Some(Default::default());
+    let manual = Order {
+        item: ids[4],
+        ..Order::new(Op::Scrap)
+    };
+    w.submit(0, &manual).unwrap();
+    steps(&mut w, BATCH);
+    let j = w.players[0].jobs().next().unwrap();
+    assert!(!j.automatic && j.items[0].id == ids[4]);
+    assert_eq!(w.players[0].jobs().count(), 1);
+    steps(&mut w, Cell.spec().cut);
+    let j = w.players[0].jobs().next().unwrap();
+    assert!(j.automatic && j.items[0].id == ids[2]);
+    assert_eq!(
+        w.submit(
+            0,
+            &Order {
+                item: ids[2],
+                ..Order::new(Op::Scrap)
+            }
+        ),
+        Err("RESERVED")
+    );
+    w.submit(0, &Order::new(Op::AutoScrap).toggle(false)).unwrap();
+    steps(&mut w, HZ * 2);
+    assert_eq!(w.players[0].warehouse.len(), 3);
+    assert_eq!(w.players[0].jobs().count(), 0);
+    w.submit(0, &Order::new(Op::AutoScrap).toggle(true)).unwrap();
+    steps(&mut w, BATCH);
+    let job = w.players[0].jobs().next().unwrap();
+    assert_eq!(job.items[0].id, ids[1]);
+    let cancel = Order {
+        job: job.id,
+        ..Order::new(Op::CancelJob)
+    };
+    w.submit(0, &cancel).unwrap();
+    steps(&mut w, HZ * 2);
+    assert_eq!(w.view(0).warehouse.len(), 3);
+    assert!(!w.view(0).auto_scrap.on);
+    assert_eq!(w.view(0).auto_scrap.exclude, vec![Locator]);
+    assert_eq!(
+        w.submit(
+            0,
+            &Order {
+                threshold: Some(0),
+                ..policy.clone()
+            }
+        ),
+        Err("INTENT")
+    );
+    assert_eq!(
+        w.submit(
+            0,
+            &Order {
+                exclude: Some(vec![Cpu, Cpu]),
+                ..policy
+            }
+        ),
+        Err("INTENT")
+    );
+    assert_eq!(w.view(0).auto_scrap.threshold, 51);
+}
+
+#[test]
 fn movement_locator_and_magazine_run_together_and_second_leg_waits() {
     let mut w = World::new(123456, 2).unwrap();
     let b = &defaults()[2];

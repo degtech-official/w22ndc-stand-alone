@@ -28,7 +28,7 @@ fn available(u: &Unit) -> bool {
         && u.online()
         && u.program.is_none()
         && u.body.weapon.is_some()
-        && u.rounds() > 0
+        && u.total_rounds() > 0
         && u.energy * 100 >= u.max_energy * 16
         && (!u.charging || u.energy * 100 >= u.max_energy * 40)
 }
@@ -186,7 +186,7 @@ impl Group {
         if u.program.is_some() {
             return;
         }
-        if u.rounds() == 0
+        if u.total_rounds() == 0
             && (u.has(TaskKind::Reload) || u.cargo.iter().any(|k| carrying::field_stock(u, u, k.id).is_ok()))
         {
             return;
@@ -222,7 +222,12 @@ impl Group {
             .filter(|c| {
                 !c.body.is_center()
                     && c.body.weapon.is_some()
-                    && b.at.range2(c.body.at) <= sq(u.reach + c.body.radius)
+                    && u.stations().any(|a| {
+                        a.weapon.can_target(c.body.air && c.body.lift > 0)
+                            && a.barrel(u).is_some()
+                            && a.rounds(u) > 0
+                            && b.at.range2(c.body.at) <= sq(a.weapon.spec().reach + c.body.radius)
+                    })
             })
             .min_by_key(|c| (c.body.hp, b.at.range2(c.body.at), c.body.id));
         if let Some(mark) = danger.or(near_center) {
@@ -314,7 +319,7 @@ fn barrage(v: &View, u: &Unit, r: &Route, out: &mut Vec<Order>) {
         .min_by_key(|c| {
             (
                 !c.body.is_center(),
-                c.body.weapon != Some(Weapon::Aa),
+                !c.modules.contains(&Part::AntiAir),
                 c.body.hp,
                 c.body.id,
             )

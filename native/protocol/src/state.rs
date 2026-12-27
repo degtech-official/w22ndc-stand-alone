@@ -279,6 +279,8 @@ impl Work {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Task {
+    #[serde(default)]
+    pub station: usize,
     pub work: Work,
     pub started: i64,
     pub origin: Pos,
@@ -308,6 +310,10 @@ pub struct Task {
 impl Task {
     pub fn new(kind: TaskKind) -> Self {
         Self {
+            station: usize::from(matches!(
+                kind,
+                TaskKind::Fire | TaskKind::Reload | TaskKind::Salvo
+            )),
             work: Work::default(),
             started: -1,
             origin: Pos::default(),
@@ -411,7 +417,16 @@ pub struct Systems {
     pub velocity: i64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Detonation {
+    pub station: usize,
+    pub mag: Id,
+    pub rounds: i64,
+    pub damage: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hit {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detonations: Vec<Detonation>,
     pub tick: i64,
     pub hull: i64,
     pub armor: i64,
@@ -458,6 +473,8 @@ pub struct Unit {
     pub speed_limit: i64,
     pub mag: Id,
     pub gun: Id,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<crate::armament::Station>,
     pub feed: i64,
     pub remainder: i64,
     pub charging: bool,
@@ -500,7 +517,7 @@ impl Unit {
     pub fn reserve(&self) -> i64 {
         self.parts
             .iter()
-            .filter(|p| p.id != self.mag && p.kind.ammo())
+            .filter(|p| p.kind.ammo() && !self.stations().any(|a| a.mag == p.id))
             .map(|p| p.rounds)
             .sum()
     }
@@ -555,6 +572,8 @@ pub struct Aim {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Contact {
     pub body: Body,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<crate::armament::Orientation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wagons: Vec<Trailer>,
     pub modules: Vec<Part>,
@@ -620,6 +639,8 @@ pub struct Job {
     pub total: i64,
     pub remaining: i64,
     pub blocked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Line {
@@ -657,6 +678,7 @@ pub enum EffectKind {
     Shot,
     Miss,
     Hit,
+    Detonation,
     Burst,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -667,6 +689,8 @@ pub struct Effect {
     pub at: Pos,
     pub end: Pos,
     pub source: Id,
+    #[serde(default)]
+    pub station: usize,
     pub hit: Id,
     pub start_z: i64,
     pub end_z: i64,
@@ -735,6 +759,8 @@ pub struct View {
     pub reception: Reception,
     pub lines: Vec<Line>,
     pub recycler: Option<Line>,
+    #[serde(default)]
+    pub auto_scrap: crate::orders::AutoScrap,
     pub queue: Vec<Job>,
     pub warehouse: Vec<Item>,
     pub originals: Vec<Part>,

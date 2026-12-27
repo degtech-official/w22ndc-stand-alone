@@ -50,6 +50,7 @@ fn an_artillery_round_remains_in_the_view_for_the_whole_flight() {
             at,
             end: at.offset(40000, 0),
             source: 1,
+            station: 1,
             hit: 0,
             start_z: 500,
             end_z: 50,

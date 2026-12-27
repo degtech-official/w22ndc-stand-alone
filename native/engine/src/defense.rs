@@ -102,7 +102,7 @@ impl World {
         }
     }
     pub(crate) fn locks(&mut self) {
-        if !self.units.iter().any(|u| u.body.weapon == Some(Weapon::Aa)) {
+        if !self.units.iter().any(|u| u.has_weapon(Weapon::Aa)) {
             self.defenses.clear();
             return;
         }
@@ -112,18 +112,15 @@ impl World {
         // Both loops follow serial order, so the lookup key is stable across
         // removal, capture, loss of a signal and re-establishment of contact.
         for aa in self.units.iter().filter(|u| {
-            u.body.weapon == Some(Weapon::Aa)
-                && !u.body.air
+            u.has_weapon(Weapon::Aa)
                 && u.online()
                 && u.component(Part::AntiAir)
                 && !self.players[u.body.side].eliminated
         }) {
             let gun = aa.body;
-            for air in self
-                .units
-                .iter()
-                .filter(|v| v.body.air && v.body.side != gun.side && v.body.hp > 0 && v.falling == 0)
-            {
+            for air in self.units.iter().filter(|v| {
+                v.body.air && v.body.lift > 0 && v.body.side != gun.side && v.body.hp > 0 && v.falling == 0
+            }) {
                 let b = air.body;
                 if self.players[b.side].eliminated
                     || b.at.range2(gun.at) > sq(44000 + air.altitude)
@@ -149,20 +146,30 @@ impl World {
         if tick % BATCH != 0 {
             return;
         }
-        for u in self.units.iter_mut().filter(|u| {
-            u.body.weapon == Some(Weapon::Aa)
-                && u.linked
-                && u.auto_fire
-                && u.rounds() > 0
-                && !u.has(TaskKind::Fire)
-        }) {
+        for u in self
+            .units
+            .iter_mut()
+            .filter(|u| u.has_weapon(Weapon::Aa) && u.linked && u.auto_fire)
+        {
             if let Some(lock) = self
                 .defenses
                 .iter()
                 .filter(|a| a.gun == u.body.id && !a.distracted)
                 .min_by_key(|a| (a.since, a.plane))
             {
-                let _ = self.players[u.body.side].assign(u, Task::new(TaskKind::Fire).at(lock.plane));
+                for number in 1..=1 + u.secondary.len() {
+                    let Some(a) = u.station(number) else { continue };
+                    if a.weapon != Weapon::Aa
+                        || a.barrel(u).is_none()
+                        || a.rounds(u) == 0
+                        || a.busy(u, TaskKind::Fire)
+                    {
+                        continue;
+                    }
+                    let mut t = Task::new(TaskKind::Fire).at(lock.plane);
+                    t.station = number;
+                    let _ = self.players[u.body.side].assign(u, t);
+                }
             }
         }
     }

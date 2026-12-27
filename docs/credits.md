@@ -12,7 +12,7 @@
 
 Для плит, обломков и отражений использованы материалы Poly Haven [Concrete Floor 01](https://polyhaven.com/a/concrete_floor_01), [Preconcrete Wall 001](https://polyhaven.com/a/preconcrete_wall_001), [Rubble](https://polyhaven.com/a/rubble) и [Workshop](https://polyhaven.com/a/workshop). Действует [лицензия CC0](https://polyhaven.com/license). Для настройки материалов и последующей обработки использовали студийные образцы, в том числе созданные с помощью ImageGen. Нейросети для воспроизведения ролика на компьютере игрока не требуются.
 
-Шрифты интерфейса входят в поставку с условиями [Unbounded](../assets/type/Unbounded-OFL.txt), [Golos Text](../assets/type/GolosText-OFL.txt) и [IBM Plex Mono](../assets/type/IBMPlexMono-OFL.txt). Для заголовков использовано начертание 700 из [исходного вариативного шрифта](https://github.com/google/fonts/tree/main/ofl/unbounded), подготовленное с помощью FontTools. Версии библиотек зафиксированы в [Cargo.lock](../native/Cargo.lock).
+В клиенте 0.0.51+1 для заголовков, кнопок и основного текста используется [Manrope](https://github.com/google/fonts/tree/main/ofl/manrope). Из вариативного исходника подготовлены статические начертания 510, 660 и 780 с помощью FontTools. Для числовых показаний сохранён IBM Plex Mono. Условия лицензий входят в комплект игры — [Manrope](../assets/type/Manrope-OFL.txt), [IBM Plex Mono](../assets/type/IBMPlexMono-OFL.txt), а также [Unbounded](../assets/type/Unbounded-OFL.txt) и [Golos Text](../assets/type/GolosText-OFL.txt) из предыдущих версий. Версии библиотек зафиксированы в [Cargo.lock](../native/Cargo.lock).
 
 ## Макеты и исходные материалы концепта
 

@@ -45,6 +45,7 @@ fn recorded_scene() {
     ))
     .unwrap();
     eprintln!("GPU {}", rs.adapter.get_info().name);
+    assert!(report.quality <= 2, "expected economy 0, balanced 1 or high 2");
     let mut quality = Quality::level(report.quality);
     quality.scale = 100;
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
@@ -108,17 +109,26 @@ fn recorded_scene() {
             draw(&mut renderer);
         }
         let data = renderer.gpu.read_scene();
-        assert_eq!(data.len(), (report.width * report.height * 4) as usize);
+        let [w, h] = renderer.gpu.scene_size();
+        assert!(
+            w >= report.width && h >= report.height,
+            "unexpected low-res frame"
+        );
         assert!(data.chunks_exact(4).any(|p| p[0] != data[0] || p[1] != data[1]));
-        let output = root.join(format!("frame-{i:04}.png"));
-        image::save_buffer(
-            output,
-            &data,
-            report.width,
-            report.height,
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
+        let buffer = image::RgbaImage::from_raw(w, h, data).expect("GPU readback extent");
+        // Close-ups at high quality intentionally render above display
+        // resolution. Capture the filtered image the player actually sees.
+        let output = if (w, h) == (report.width, report.height) {
+            buffer
+        } else {
+            image::imageops::resize(
+                &buffer,
+                report.width,
+                report.height,
+                image::imageops::FilterType::Triangle,
+            )
+        };
+        output.save(root.join(format!("frame-{i:04}.png"))).unwrap();
         if i % 10 == 0 {
             eprintln!(
                 "scene {i} tick {} elapsed {:.1}",

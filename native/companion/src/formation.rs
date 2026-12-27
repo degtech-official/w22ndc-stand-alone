@@ -22,6 +22,12 @@ pub fn known(v: &View, p: Pos) -> u8 {
 pub fn visible_rocks<'a>(v: &'a View, map: &'a Map) -> impl Iterator<Item = &'a w22_protocol::math::Block> {
     map.rocks.iter().filter(|b| known(v, b.at) != 0)
 }
+pub fn visible_shafts<'a>(v: &'a View, map: &'a Map) -> impl Iterator<Item = &'a w22_protocol::math::Block> {
+    map.shafts.iter().filter(|b| known(v, b.at) != 0)
+}
+pub fn obstacles<'a>(v: &'a View, map: &'a Map) -> impl Iterator<Item = &'a w22_protocol::math::Block> {
+    visible_rocks(v, map).chain(visible_shafts(v, map))
+}
 fn local(shape: Shape, n: i64, i: i64, gap: i64) -> (i64, i64) {
     match shape {
         Shape::Column => (-i * gap, 0),
@@ -129,7 +135,7 @@ impl Escort {
             v.shop.yard.contains(point, self.radius)
                 || v.shops.iter().any(|b| b.shop.yard.contains(point, self.radius))
                 || v.center.at.dist(point) < self.radius + v.center.radius
-                || visible_rocks(v, map).any(|b| b.contains(point, self.radius))
+                || obstacles(v, map).any(|b| b.contains(point, self.radius))
         };
         let mut layout = slots;
         // A column is temporary. Re-evaluate the requested shape after each

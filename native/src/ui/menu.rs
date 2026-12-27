@@ -248,11 +248,11 @@ impl Client {
         let floor = r.bottom() - 42. * s;
         let row_at = |offset, height| box_at(x, y + offset * s, width, height * s);
         Self::wordmark(pen, pos2(x, y + 6. * s), 18. * s);
-        pen.headline(row_at(43., 64.), "Stand-alone", 44. * s);
+        pen.headline(row_at(36., 70.), "Stand-alone", 52. * s);
         pen.left(
             row_at(107., 27.),
             "Полное уничтожение  ·  2–4 стороны",
-            font(16. * s),
+            font(15. * s),
             c.soft,
         );
         let rows = [
@@ -281,13 +281,13 @@ impl Client {
             let ink = if first { c.action } else { c.text };
             if first {
                 pen.paint_button(row, Kind::Primary, hot);
-            } else {
-                if hot {
-                    pen.p.rect_filled(row, 5. * s, c.raised);
-                }
-                if i > 1 {
-                    pen.line(row.left_top(), row.right_top(), c.rule);
-                }
+            } else if hot {
+                pen.p.rect_filled(row, 1.5 * s, c.raised);
+                pen.p.rect_filled(
+                    box_at(row.left(), row.top() + 10. * s, 2. * s, row.height() - 20. * s),
+                    0.,
+                    c.brand,
+                );
             }
             pen.icon(
                 ic,
@@ -302,12 +302,14 @@ impl Client {
                 bold(if first { 18. } else { 17. } * s),
                 ink,
             );
-            pen.icon(
-                if first { "next" } else { "chev" },
-                row.right_center() - vec2(25. * s - shift, 0.),
-                if first { 22. } else { 16. } * s,
-                if first || hot { ink } else { c.muted },
-            );
+            if first || hot {
+                pen.icon(
+                    "next",
+                    row.right_center() - vec2(25. * s - shift, 0.),
+                    20. * s,
+                    ink,
+                );
+            }
             if response.clicked() {
                 if page == Page::Replays {
                     self.request(Request::Library);

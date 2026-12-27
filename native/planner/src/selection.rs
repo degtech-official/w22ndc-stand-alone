@@ -202,7 +202,10 @@ pub fn choose(project: &Blueprint, stock: &[Item], tier: i64, locks: &Locks) -> 
             return first;
         }
         let mut work = slots.clone();
-        let mut budget = (frame.grams, frame.cm2);
+        let mut budget = (
+            frame.grams,
+            frame.cm2 + w22_protocol::fitting::external_allowance(&project.parts),
+        );
         for (&i, _) in locks {
             if let Some(k) = slots.get(i).and_then(|k| *k) {
                 budget.0 -= k.grams;

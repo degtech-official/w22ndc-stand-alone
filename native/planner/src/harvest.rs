@@ -84,9 +84,18 @@ impl Trip {
     }
 }
 
+/// The same classification drives the automatic battle groups. Fitting a
+/// manipulator to a combat unit for resupply does not make it a collector.
+pub fn armed(u: &Unit) -> bool {
+    u.body.weapon.is_some()
+        || u.component(Part::Contact)
+        || u.component(Part::Drop)
+        || u.component(Part::Press)
+}
+
 #[derive(Default)]
 struct State {
-    disabled: bool,
+    setting: Option<bool>,
     resume: bool,
     trip: Option<Trip>,
     delay: i64,
@@ -94,6 +103,9 @@ struct State {
 }
 
 impl State {
+    fn enabled(&self, u: &Unit) -> bool {
+        self.setting.unwrap_or_else(|| !armed(u)) && (!u.held || self.resume)
+    }
     fn avoid(&mut self, now: i64, target: Id) {
         self.skipped.retain(|&(id, until)| id != target && until > now);
         self.skipped.push((target, now + 30 * HZ));
@@ -131,10 +143,10 @@ impl State {
         }
         let stuck = now - trip.moved >= 24 * HZ
             && matches!(u.blocked, Wait::Path | Wait::Drive | Wait::Slope | Wait::Traffic);
-        if (!self.disabled && !stuck) || !u.linked || !u.online() {
+        let target = trip.target;
+        if (self.enabled(u) && !stuck) || !u.linked || !u.online() {
             return None;
         }
-        let target = trip.target;
         self.trip = None;
         self.delay = now + HZ;
         if stuck {
@@ -164,16 +176,19 @@ pub struct Harvest {
 }
 
 impl Harvest {
+    pub fn initial(u: &Unit) -> bool {
+        !armed(u) && !u.held
+    }
     pub fn enabled(&self, u: &Unit) -> bool {
         self.state
             .get(&u.body.id)
-            .map_or(!u.held, |s| !s.disabled && (!u.held || s.resume))
+            .map_or_else(|| Self::initial(u), |s| s.enabled(u))
     }
     pub fn toggle(&mut self, ids: &[Id], on: bool) {
         self.next = 0;
         for &id in ids {
             let state = self.state.entry(id).or_default();
-            state.disabled = !on;
+            state.setting = Some(on);
             state.resume = on;
             state.skipped.clear();
             state.delay = 0;
@@ -237,7 +252,7 @@ impl Harvest {
             }
             if let Some(cancel) = state.observe(v.tick, u) {
                 orders.push(cancel);
-            } else if !state.disabled
+            } else if state.enabled(u)
                 && state.trip.is_none()
                 && state.delay <= v.tick
                 && u.linked
@@ -246,7 +261,6 @@ impl Harvest {
                 && u.program.is_none()
                 && u.queue.is_empty()
                 && u.guard == 0
-                && (!u.held || state.resume)
                 && u.cargo.is_empty()
                 && u.systems.metal == 0
                 && u.systems.electronics == 0

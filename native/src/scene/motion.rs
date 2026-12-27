@@ -34,11 +34,17 @@ impl Rigs {
     }
 }
 
+pub const GUNS: usize = w22_protocol::catalog::Hull::L.gun_limit();
 #[derive(Default, Clone, Copy)]
-pub struct Pose {
+pub struct GunPose {
     pub turn: f32,
     pub pitch: f32,
     pub kick: f32,
+    pub detached: bool,
+}
+#[derive(Default, Clone, Copy)]
+pub struct Pose {
+    pub guns: [GunPose; GUNS],
     pub travel: f32,
     pub turning: f32,
     pub time: f32,
@@ -223,7 +229,7 @@ fn elbow(node: &str, arm: usize, pose: Pose) -> Mat4 {
     }
 }
 
-fn cradle(key: &str, pose: Pose, radius: f32) -> Mat4 {
+fn cradle(key: &str, pose: GunPose, radius: f32) -> Mat4 {
     let (x, y, rest, low, high) = match key {
         "gun-precision" => (0.338, 0.509, 0., -0.34, 1.15),
         "art" => (0.467, 0.621, 0.23, -0.06, 1.12),
@@ -285,9 +291,14 @@ fn actuator(k: &str, node: &str, pose: Pose) -> Mat4 {
 }
 const NORMAL: Vec4 = Vec4::new(0., 1., 0., 0.);
 
+#[derive(Clone, Copy)]
+pub struct GunOrigin {
+    pub muzzle: Vec3,
+    pub bearing: Vec3,
+}
 pub struct DrawnUnit {
     pub frame: bool,
-    pub muzzle: Option<Vec3>,
+    pub origins: [Option<GunOrigin>; GUNS],
 }
 pub fn unit(
     g: &mut Gpu,
@@ -301,7 +312,7 @@ pub fn unit(
 ) -> DrawnUnit {
     let mut arm = 0usize;
     let mut frame = false;
-    let mut muzzle = None;
+    let mut origins = [None; GUNS];
     if rig.walker {
         stride::animate(g, world, tint, lod > 0 && ppm > 105., &pose);
     }
@@ -311,8 +322,10 @@ pub fn unit(
             g,
             at(brace.from),
             at(brace.to),
-            brace.size,
-            Vec3::new(0.237, 0.273, 0.305),
+            // A subpixel bar on a distant unit would leave the gun floating.
+            // Retain a thin silhouette up to the tactical icon transition.
+            brace.size.max((1.45 / ppm.max(1.)).min(2.5 * brace.size)),
+            Vec3::new(0.346, 0.37, 0.396),
             1.,
             false,
         );
@@ -333,9 +346,13 @@ pub fn unit(
         let mut matrix = world * p.matrix();
         if p.slot == "frame" {
             frame = g.articulate(&asset, matrix, tint, NORMAL, |n| n.local);
-        } else if p.slot == "turret"
+        } else if let Some(index) = p.gun_index()
             && let Some(gun) = book.weapons.get(k)
         {
+            let pose = pose.guns[index];
+            if pose.detached {
+                continue;
+            }
             let base = world * p.turret(pose.turn, gun.pivot);
             let pitched = matches!(k, "gun-precision" | "anti-air" | "art") && lod > 0;
             let shift = if pitched {
@@ -344,7 +361,10 @@ pub fn unit(
                 Mat4::from_translation(Vec3::X * pose.kick * gun.radius)
             };
             let at = base * shift;
-            muzzle = Some(at.transform_point3(gun.muzzle.into()));
+            origins[index] = Some(GunOrigin {
+                muzzle: at.transform_point3(gun.muzzle.into()),
+                bearing: base.transform_point3(Vec3::X * gun.pivot),
+            });
             g.articulate(&asset, if pitched { base } else { at }, tint, NORMAL, |n| {
                 if pitched && raises(&n.name) {
                     shift * n.local
@@ -434,7 +454,7 @@ pub fn unit(
             g.draw(&asset, matrix, tint, 0., 1.);
         }
     }
-    DrawnUnit { frame, muzzle }
+    DrawnUnit { frame, origins }
 }
 
 #[cfg(test)]

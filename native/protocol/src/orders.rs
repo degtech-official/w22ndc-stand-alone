@@ -52,12 +52,13 @@ pub enum Op {
     InstallRecycler,
     Make,
     Scrap,
+    AutoScrap,
     CancelJob,
     Rally,
     Resign,
 }
 impl Op {
-    pub const ALL: [Self; 46] = {
+    pub const ALL: [Self; 47] = {
         use Op::*;
         [
             Move,
@@ -103,6 +104,7 @@ impl Op {
             InstallRecycler,
             Make,
             Scrap,
+            AutoScrap,
             CancelJob,
             Rally,
             Resign,
@@ -138,6 +140,36 @@ impl Op {
         self >= Self::Build && self <= Self::CancelJob
     }
 }
+/// One shared policy per side. The threshold is exclusive, in percent.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoScrap {
+    pub on: bool,
+    pub threshold: i64,
+    pub exclude: Vec<Part>,
+}
+impl Default for AutoScrap {
+    fn default() -> Self {
+        Self {
+            on: false,
+            threshold: 75,
+            exclude: crate::catalog::PARTS
+                .into_iter()
+                .filter(|p| p.hull().is_some() || p.spec().unique)
+                .collect(),
+        }
+    }
+}
+impl AutoScrap {
+    pub fn accepts(&self, item: &crate::catalog::Item) -> bool {
+        item.condition < self.threshold && !self.exclude.contains(&item.kind)
+    }
+    pub fn candidate<'a>(&self, stock: &'a [crate::catalog::Item]) -> Option<&'a crate::catalog::Item> {
+        stock
+            .iter()
+            .filter(|k| self.accepts(k))
+            .min_by_key(|k| (k.condition, k.id))
+    }
+}
 fn zero(n: &Id) -> bool {
     *n == 0
 }
@@ -167,6 +199,8 @@ pub struct Order {
     pub item: Id,
     #[serde(default, skip_serializing_if = "zero", rename = "targetPart")]
     pub target_part: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station: Option<usize>,
     #[serde(default, skip_serializing_if = "zero")]
     pub metal: i64,
     #[serde(default, skip_serializing_if = "zero")]
@@ -185,6 +219,10 @@ pub struct Order {
     pub assisted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<Part>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<Part>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -219,6 +257,7 @@ impl Order {
             target: 0,
             item: 0,
             target_part: 0,
+            station: None,
             metal: 0,
             electronics: 0,
             points: 0,
@@ -228,6 +267,8 @@ impl Order {
             repeat: None,
             assisted: false,
             on: None,
+            threshold: None,
+            exclude: None,
             kind: None,
             items: vec![],
             name: String::new(),
@@ -302,6 +343,9 @@ impl Order {
                 self.item == 0
                     || matches!(k, Collect | Repair | Supply | Refit | Service | Reload) && id(self.item)
             })
+            && self.station.is_none_or(|n| {
+                matches!(k, Attack | Salvo | Reload) && (1..=crate::catalog::Hull::L.gun_limit()).contains(&n)
+            })
             && (self.target_part == 0 || matches!(k, Attack | Repair | Refit) && id(self.target_part))
             && (k != Refit || self.target_part != 0 || self.item != 0)
             && (self.points == 0 || k == Repair && (1..=1920).contains(&self.points))
@@ -322,7 +366,18 @@ impl Order {
                     && self.item == 0
                     && self.filter.is_none()
                     && self.repeat == Some(false)))
-            && (k == Resign || matches!(k, Repeat | AutoFire | Pursue) == self.on.is_some())
+            && (if k == AutoScrap {
+                (self.on.is_some() || self.threshold.is_some() || self.exclude.is_some())
+                    && self.threshold.is_none_or(|n| (1..=100).contains(&n))
+                    && self
+                        .exclude
+                        .as_ref()
+                        .is_none_or(|list| list.len() <= crate::catalog::PARTS.len() && unique(list))
+            } else {
+                self.threshold.is_none()
+                    && self.exclude.is_none()
+                    && (k == Resign || matches!(k, Repeat | AutoFire | Pursue) == self.on.is_some())
+            })
             && matches!(k, Stock | Make) == self.kind.is_some()
             && match &self.filter {
                 Some(f) => matches!(k, Filter | Collect) && f.len() <= 42 && unique(f),

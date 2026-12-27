@@ -14,9 +14,11 @@ struct Need {
 pub(super) struct Watch {
     pub open: bool,
     tick: Option<i64>,
+    original: Vec<Part>,
     parts: Vec<Part>,
     needs: Vec<Need>,
     found: usize,
+    receiving: usize,
     sites: Vec<(i64, Id, usize)>,
     cursor: Option<(Part, Id)>,
     offset: usize,
@@ -31,8 +33,12 @@ impl Watch {
     }
 
     fn refresh(&mut self, v: &View, project: &Blueprint) {
-        if self.parts != project.parts {
-            self.parts.clone_from(&project.parts);
+        if self.original != project.parts {
+            self.original.clone_from(&project.parts);
+            let request = crate::ui::editor::shopping_list(project);
+            self.parts.clear();
+            self.parts
+                .extend_from_slice(request.as_deref().unwrap_or(&project.parts));
             self.tick = None;
             self.cursor = None;
             self.offset = 0;
@@ -43,10 +49,11 @@ impl Watch {
         self.tick = Some(v.tick);
         let stock = Available::from(&v.warehouse);
         let mut counts = [0usize; w22_protocol::catalog::PARTS.len()];
-        self.found = self.parts.len();
-        for kind in stock.missing(&self.parts) {
+        self.found = self.parts.len() - stock.missing(&self.parts).count();
+        self.receiving = self.parts.len() - self.found;
+        for kind in stock.with_delivery(v).missing(&self.parts) {
             counts[kind as usize] += 1;
-            self.found -= 1;
+            self.receiving -= 1;
         }
         // Keep the existing buffers on the usual frame, where the order of
         // missing part kinds hasn't changed.
@@ -188,7 +195,7 @@ impl Battle {
         };
         p.clip(title).left(title, name, bold(14. * s), c.text);
         p.hit(ui, "tracking-name", title, false).on_hover_text(name);
-        let color = if watch.needs.is_empty() && !project.parts.is_empty() {
+        let color = if watch.needs.is_empty() && watch.receiving == 0 && !watch.parts.is_empty() {
             c.good
         } else {
             c.accent
@@ -196,24 +203,35 @@ impl Battle {
         let count = area(242., 5., 48., 26.);
         p.right(
             count,
-            format!("{}/{}", watch.found, project.parts.len()),
+            format!("{}/{}", watch.found, watch.parts.len()),
             mono(13. * s),
             color,
         );
-        p.hit(ui, "tracking-count", count, false)
-            .on_hover_text("Сколько из нужных деталей уже на складе");
+        p.hit(ui, "tracking-count", count, false).on_hover_text(format!(
+            "На складе {} · На приёмке {}",
+            watch.found, watch.receiving
+        ));
         if p.button(ui, "tracking-close", area(300., 6., 25., 23.), "x", "", kind) {
             watch.toggle();
             return;
         }
         let line = area(11., 35., 312., 3.);
         p.p.rect_filled(line, 1., c.border);
+        if watch.receiving > 0 {
+            let from = line.width() * watch.found as f32 / watch.parts.len() as f32;
+            let size = line.width() * watch.receiving as f32 / watch.parts.len() as f32;
+            p.p.rect_filled(
+                Rect::from_min_size(line.min + vec2(from, 0.), vec2(size, line.height())),
+                1.,
+                c.soft,
+            );
+        }
         if watch.found > 0 {
             p.p.rect_filled(
                 Rect::from_min_size(
                     line.min,
                     vec2(
-                        line.width() * watch.found as f32 / project.parts.len() as f32,
+                        line.width() * watch.found as f32 / watch.parts.len() as f32,
                         line.height(),
                     ),
                 ),
@@ -224,8 +242,10 @@ impl Battle {
 
         let mut go = None;
         if watch.needs.is_empty() {
-            let label = if project.parts.is_empty() {
+            let label = if watch.parts.is_empty() {
                 "Добавьте детали в проект"
+            } else if watch.receiving > 0 {
+                "Осталось дождаться приёмки"
             } else {
                 "Нужное количество есть на складе"
             };

@@ -10,11 +10,10 @@ pub(super) fn usable(u: &Unit, op: Op) -> bool {
         DetachTrain => u.body.trailer.is_some() && u.body.lift <= 100 && u.body.riding == 0,
         Repair | Refit => u.component(Part::Tool),
         Attack | AttackMove | AutoFire | Pursue => u
-            .body
-            .weapon
-            .is_some_and(|w| w != w22_protocol::catalog::Weapon::Art),
+            .stations()
+            .any(|a| a.weapon != w22_protocol::catalog::Weapon::Art && a.barrel(u).is_some()),
         Reload => u.body.weapon.is_some(),
-        Salvo => u.body.weapon == Some(w22_protocol::catalog::Weapon::Art),
+        Salvo => u.has_weapon(w22_protocol::catalog::Weapon::Art),
         Service => u.body.air && (u.systems.dropped || !u.systems.flare),
         Flare => u.body.air && u.systems.flare,
         Touch => u.component(Part::Contact),
@@ -84,6 +83,7 @@ pub(super) fn order_name(op: Op) -> &'static str {
         InstallRecycler => "Переработка",
         Make => "Изготовление",
         Scrap => "Разборка",
+        AutoScrap => "Автопереработка",
         CancelJob => "Отмена",
         Rally => "Сбор у точки",
         Resign => "Сдаться",
@@ -196,11 +196,22 @@ impl Battle {
             Some(Focus::Workshop | Focus::Center) => Op::Return,
             Some(Focus::Unit(id)) if !self.selection.contains(&id) && self.any(v, Op::Attack) => Op::Guard,
             Some(Focus::Unit(id)) if self.quick_stock(v, id).is_some() => Op::Supply,
-            Some(Focus::Contact(id)) if self.any(v, Op::Attack) && self.observed(v, id) => Op::Attack,
             Some(Focus::Contact(id))
-                if self.any(v, Op::Salvo) && v.contact(id).is_some_and(|c| c.visible) =>
+                if self.observed(v, id) && self.units(v).any(|u| self.targetable(v, u, id)) =>
+            {
+                Op::Attack
+            }
+            Some(Focus::Contact(id))
+                if self.any(v, Op::Salvo) && v.contact(id).is_some_and(|c| c.visible && !c.body.air) =>
             {
                 Op::Salvo
+            }
+            // A click on a plane without a suitable gun should explain the
+            // incompatibility, never launch an area strike beneath it.
+            Some(Focus::Contact(id))
+                if self.observed(v, id) && (self.any(v, Op::Attack) || self.any(v, Op::Salvo)) =>
+            {
+                Op::Attack
             }
             Some(Focus::Contact(id))
                 if self.any(v, Op::BoardSwap)
@@ -229,7 +240,7 @@ impl Battle {
                     && u.body.id != target
                     && match op {
                         Some(Op::Move) => u.body.air,
-                        Some(Op::Attack) => u.body.weapon == Some(w22_protocol::catalog::Weapon::Precision),
+                        Some(Op::Attack) => u.has_weapon(w22_protocol::catalog::Weapon::Precision),
                         _ => true,
                     }
             })
@@ -241,6 +252,7 @@ impl Battle {
         self.sheet = Some(Sheet::new(v, id, op, target));
     }
     pub(super) fn arm(&mut self, v: &View, op: Op, out: &mut Vec<Action>) {
+        let already = self.mode == Some(op) && self.special == Mode::Normal;
         self.special = Mode::Normal;
         self.custom = None;
         self.dragging = None;
@@ -271,14 +283,16 @@ impl Battle {
                 let busy = self
                     .units(v)
                     .filter(|u| u.body.weapon.is_some())
-                    .all(|u| u.has(TaskKind::Reload));
+                    .all(|u| u.stations().all(|a| a.busy(u, TaskKind::Reload)));
                 out.push(Action::Tip(if busy {
                     "Магазин уже меняется"
                 } else {
                     "Нет подходящей замены. Проверьте запас в кузове и на складе."
                 }));
             } else {
-                let partial = orders.len() < group.len();
+                let partial = group
+                    .iter()
+                    .any(|id| !orders.iter().any(|o| o.units.contains(id)));
                 out.extend(orders.into_iter().map(Action::Send));
                 if partial {
                     out.push(Action::Tip(
@@ -290,7 +304,7 @@ impl Battle {
             return;
         }
         if op.destination() || op.object() {
-            self.mode = (self.mode != Some(op)).then_some(op);
+            self.mode = (!already).then_some(op);
             return;
         }
         self.mode = None;
@@ -349,9 +363,18 @@ impl Battle {
         }
         let op = self.context(v, hover);
         let mut order = Order::new(op);
+        if let Mode::Mount(id, number) = self.special {
+            if self.selection != [id] || !matches!(op, Op::Attack | Op::Salvo) {
+                return;
+            }
+            order.station = Some(number);
+        }
         if op.unit() {
             let ids = self.eligible(v, op);
             if ids.is_empty() {
+                if op == Op::Attack {
+                    out.push(Action::Tip("По воздуху стреляют только лёгкий модуль и ПВО"));
+                }
                 return;
             }
             order = order.group(ids)
@@ -391,9 +414,15 @@ impl Battle {
             if op == Op::Attack {
                 order
                     .units
-                    .retain(|&id| v.unit(id).is_some_and(|u| Self::targetable(v, u, entity)));
+                    .retain(|&id| v.unit(id).is_some_and(|u| self.targetable(v, u, entity)));
                 if order.units.is_empty() {
-                    out.push(Action::Tip("ПВО нужна воздушная цель на сопровождении"));
+                    let air = v.contact(entity).is_some_and(|c| c.body.air && c.body.lift > 0)
+                        || v.radar.iter().any(|r| r.unit == entity);
+                    out.push(Action::Tip(if air {
+                        "Нужен лёгкий модуль или захват цели ПВО"
+                    } else {
+                        "ПВО поражает только цели в воздухе"
+                    }));
                     return;
                 }
             }
@@ -419,6 +448,7 @@ impl Battle {
         }
         self.target = Some((at, Instant::now(), op));
         self.mode = None;
+        self.special = Mode::Normal;
         out.push(Action::Send(order));
     }
 }

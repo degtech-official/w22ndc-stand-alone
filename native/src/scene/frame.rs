@@ -1,18 +1,43 @@
-use super::motion::Pose;
+use super::motion::{GUNS, GunPose, Pose};
 use std::f32::consts::PI;
 use w22_protocol::{
+    armament::Orientation,
     catalog::{Part, Weapon},
     math::{HZ, Id, delta, pt},
-    state::{Body, TaskKind, Trailer, Unit, View, Wait},
+    state::{Body, Contact, TaskKind, Trailer, Unit, View, Wait},
 };
 
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Own(&'a Unit),
-    Seen(&'a [Part]),
+    Seen(&'a Contact),
 }
 
 impl<'a> Source<'a> {
+    fn body(self) -> Body {
+        match self {
+            Self::Own(u) => u.body,
+            Self::Seen(c) => c.body,
+        }
+    }
+    fn arm(self, index: usize) -> Option<Orientation> {
+        match self {
+            Self::Own(u) => u.station(index + 1).map(|a| a.orientation()),
+            Self::Seen(c) if index == 0 => {
+                let b = c.body;
+                let weapon = b.weapon?;
+                let attached = c.modules.iter().filter(|k| k.gun().is_some()).count()
+                    > c.secondary.iter().filter(|a| a.attached).count();
+                Some(Orientation {
+                    weapon,
+                    attached,
+                    aim: b.aim,
+                    shot_tick: b.shot_tick,
+                })
+            }
+            Self::Seen(c) => c.secondary.get(index - 1).copied(),
+        }
+    }
     fn unit(self) -> Option<&'a Unit> {
         match self {
             Self::Own(unit) => Some(unit),
@@ -34,14 +59,31 @@ impl<'a> Actor<'a> {
     }
     // Resolve only the assemblies actually visible in the viewport.
     pub(super) fn parts<'b>(&'b self, scratch: &'b mut Vec<Part>) -> &'b [Part] {
+        let incomplete = self.pose.guns.iter().any(|g| g.detached);
+        scratch.clear();
         match self.source {
-            Source::Seen(parts) => parts,
-            Source::Own(u) => {
-                scratch.clear();
-                scratch.extend(u.parts.iter().map(|p| p.kind));
-                scratch
+            Source::Seen(c) if !incomplete => return &c.modules,
+            Source::Seen(c) => scratch.extend_from_slice(&c.modules),
+            Source::Own(u) => scratch.extend(u.parts.iter().map(|p| p.kind)),
+        }
+        // Reserve the empty bearing in the drawing only. An absent primary
+        // must never move a remaining magazine or barrel into its position.
+        if incomplete {
+            for i in 0..GUNS {
+                if self.pose.guns[i].detached
+                    && let Some(a) = self.source.arm(i)
+                {
+                    let before = scratch
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, k)| k.gun().is_some())
+                        .nth(i)
+                        .map_or(scratch.len(), |(j, _)| j);
+                    scratch.insert(before, a.weapon.module());
+                }
             }
         }
+        scratch
     }
 }
 
@@ -207,13 +249,14 @@ impl<'a> Sample<'a> {
         let lead = by_id(earlier, |b| b.id);
         let mut actors = Vec::with_capacity(v.units.len() + v.contacts.len());
         let current_contacts = by_id(&v.contacts, |c| c.body.id);
-        let mut add = |current: Body, prev: Option<Body>, source: Source<'a>| {
+        let mut add = |prev: Option<Source<'_>>, source: Source<'a>| {
+            let current = source.body();
             let u = source.unit();
             if current.hull.is_none() || current.hp <= 0 {
                 return;
             }
-            let prior = prev.unwrap_or(current);
-            let b = displayed(lead(current.id).copied(), prev, current, f);
+            let prior = prev.map_or(current, Source::body);
+            let b = displayed(lead(current.id).copied(), prev.map(Source::body), current, f);
             let travel = current.travel - prior.travel;
             let peak = u.map_or(520., |u| (u.speed * gap / HZ).max(1) as f32);
             let speed = (travel as f32 / peak).clamp(0., 1.);
@@ -241,27 +284,50 @@ impl<'a> Sample<'a> {
                         )
                 })
             });
-            let elapsed = tick - b.shot_tick as f32;
-            let kick = if b.shot_tick >= 0 && elapsed >= 0. {
-                (1. - elapsed / if b.weapon == Some(Weapon::Art) { 18. } else { 8. })
-                    .max(0.)
-                    .powi(2)
-            } else {
-                0.
-            };
-            let target = u
-                .and_then(|u| current_contacts(u.target))
-                .filter(|c| c.visible)
-                .map(|c| c.body);
-            let mut pitch = target.map_or(0., |t| {
-                ((t.lift + t.height / 2 - b.lift - b.height) as f32).atan2(b.at.dist(t.at) as f32)
-            });
-            if b.weapon == Some(Weapon::Art)
-                && (target.is_some()
-                    || (0.0..=17.).contains(&elapsed) && b.shot_tick >= 0
-                    || u.is_some_and(|u| u.queue.iter().any(|t| t.kind == TaskKind::Salvo && t.running)))
-            {
-                pitch = (pitch.tan() + 1.04).atan();
+            let mut guns = [GunPose::default(); GUNS];
+            for (index, pose) in guns.iter_mut().enumerate() {
+                let Some(now) = source.arm(index) else { break };
+                let weapon = now.weapon;
+                let aim = if index == 0 {
+                    b.aim
+                } else {
+                    prev.and_then(|s| s.arm(index))
+                        .filter(|a| a.weapon == weapon && a.attached == now.attached)
+                        .map_or(now.aim, |then| angle(then.aim, now.aim, f.max(0.)))
+                };
+                let elapsed = tick - now.shot_tick as f32;
+                let kick = if now.shot_tick >= 0 && elapsed >= 0. {
+                    (1. - elapsed / if weapon == Weapon::Art { 18. } else { 8. })
+                        .max(0.)
+                        .powi(2)
+                } else {
+                    0.
+                };
+                let target = u
+                    .and_then(|unit| unit.station(index + 1))
+                    .and_then(|a| current_contacts(a.target))
+                    .filter(|c| c.visible)
+                    .map(|c| c.body);
+                let mut pitch = target.map_or(0., |t| {
+                    ((t.lift + t.height / 2 - b.lift - b.height) as f32).atan2(b.at.dist(t.at) as f32)
+                });
+                if weapon == Weapon::Art
+                    && (target.is_some()
+                        || (0.0..=17.).contains(&elapsed) && now.shot_tick >= 0
+                        || u.is_some_and(|u| {
+                            u.queue
+                                .iter()
+                                .any(|t| t.kind == TaskKind::Salvo && t.station == index + 1 && t.running)
+                        }))
+                {
+                    pitch = (pitch.tan() + 1.04).atan();
+                }
+                *pose = GunPose {
+                    turn: delta(b.heading, aim) as f32 * RAD,
+                    pitch,
+                    kick,
+                    detached: !now.attached,
+                };
             }
             let (charge, stroke) = u.map_or((0., 0.), |u| {
                 let task = u
@@ -271,9 +337,7 @@ impl<'a> Sample<'a> {
                 ram(tick, task.map(|t| t.started), u.systems.next_pulse)
             });
             let pose = Pose {
-                turn: delta(b.heading, b.aim) as f32 * RAD,
-                pitch,
-                kick,
+                guns,
                 travel: b.travel as f32 * 0.001,
                 turning: b.turning as f32 * RAD,
                 time: tick / HZ as f32 + (b.id % 19) as f32 * 0.513,
@@ -298,14 +362,13 @@ impl<'a> Sample<'a> {
         };
         let units = by_id(old.map_or(&[][..], |a| &a.units), |u| u.body.id);
         for u in &v.units {
-            let last = units(u.body.id).map(|a| a.body);
-            add(u.body, last, Source::Own(u));
+            add(units(u.body.id).map(Source::Own), Source::Own(u));
         }
         // Never blend towards an unobserved point, even when a sighting is recent.
         let contacts = by_id(old.map_or(&[][..], |a| &a.contacts), |c| c.body.id);
         for c in v.contacts.iter().filter(|c| c.visible) {
-            let last = contacts(c.body.id).filter(|a| a.visible).map(|a| a.body);
-            add(c.body, last, Source::Seen(&c.modules));
+            let last = contacts(c.body.id).filter(|a| a.visible).map(Source::Seen);
+            add(last, Source::Seen(c));
         }
         Self { actors, tick }
     }

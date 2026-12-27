@@ -506,3 +506,126 @@ fn the_same_mcp_pursuit_cannot_follow_two_different_hidden_paths() {
     assert_ne!(w.unit(id).unwrap().body.at, start);
     assert_eq!(w.unit(id).unwrap().shot, 0);
 }
+
+// A real production line and a relay of scouts reveal the lift. The only
+// fixture here is the starting inventory. No map flags or units are injected.
+#[test]
+fn the_same_mcp_plan_builds_a_battery_and_discovers_a_sealed_shaft() {
+    use w22_protocol::catalog::{Part::*, defaults};
+    let mut w = World::new(482731, 2).unwrap();
+    let mut s = Session::default();
+    s.role = Role::Pilot;
+    let shaft = w.field.map.shafts[2];
+    let request = json!({"center":shaft.at,"radius":6});
+    let v = w.view(0);
+    let c = ctx(&v, &w.field.map);
+    assert_eq!(
+        data(&mut s, &c, "observe_map", request.clone())["result"]["shafts"],
+        json!([])
+    );
+    let mut bad = defaults()[3].parts.clone();
+    bad.remove(5);
+    bad.extend([RightMedium, AntiAir]);
+    let invalid = data(&mut s, &c, "plan_assembly", json!({"parts":bad}));
+    let issues = invalid["result"]["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|e| e["reason"] == "missing" && e["kind"] == "motor-heavy" && e["count"] == 1)
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|e| e["reason"] == "excess" && e["kind"] == "right-medium")
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|e| e["reason"] == "magazine" && e["number"] == 2)
+    );
+    assert!(invalid["result"]["order"].is_null());
+    let policy = json!({"type":"autoScrap","on":true,"threshold":64,"exclude":["hull-l","cpu"]});
+    let Effect::Submit(orders) = s
+        .call(&call("send_orders", json!({"orders":[policy],"tick":v.tick})), &c)
+        .unwrap()
+    else {
+        panic!()
+    };
+    w.submit(0, &orders[0]).unwrap();
+    w.step();
+    let v = w.view(0);
+    let c = ctx(&v, &w.field.map);
+    let policy = data(&mut s, &c, "observe_workshop", json!({}))["result"]["autoScrap"].clone();
+    assert_eq!(
+        policy,
+        json!({"on":true,"threshold":64,"exclude":["hull-l","cpu"]})
+    );
+    assert!(!w.view(1).auto_scrap.on);
+    let id = v.units.iter().find(|u| u.body.air).unwrap().body.id;
+    w.submit(0, &Order::new(Op::Move).one(id).at(pt(-175_000, 202_000)))
+        .unwrap();
+    let mut target = 0;
+    for (i, dest) in [
+        pt(-132_000, 186_000),
+        pt(-89_000, 171_000),
+        pt(-46_000, 155_000),
+        pt(-14_000, 144_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut parts = defaults()[if i == 3 { 2 } else { 0 }].parts.clone();
+        if i == 3 {
+            parts.extend([GunLight, AmmoLight]);
+        }
+        let team = &mut w.players[0];
+        let supply = team.allocate(&parts);
+        team.warehouse.extend(supply.into_iter().rev());
+        let v = w.view(0);
+        let c = ctx(&v, &w.field.map);
+        let plan = data(&mut s, &c, "plan_assembly", json!({"parts":parts}));
+        let result = &plan["result"];
+        assert!(result["reason"].is_null(), "{result}");
+        assert_eq!(result["issues"], json!([]));
+        let Effect::Submit(orders) = s
+            .call(
+                &call("send_orders", json!({"orders":[result["order"]],"tick":v.tick})),
+                &c,
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        w.submit(0, &orders[0]).unwrap();
+        for _ in 0..800 {
+            w.step();
+        }
+        let v = w.view(0);
+        assert_eq!(v.units.len(), 3 + i);
+        target = v.units.iter().map(|u| u.body.id).max().unwrap();
+        w.submit(0, &Order::new(Op::Move).one(target).at(dest)).unwrap();
+    }
+    for _ in 0..3000 {
+        w.step();
+    }
+    let v = w.view(0);
+    let unit = v.unit(target).unwrap();
+    assert!(
+        unit.linked && unit.body.at.dist(shaft.at) < 20_000,
+        "final position {:?}",
+        unit.body.at
+    );
+    let c = ctx(&v, &w.field.map);
+    let detail = data(&mut s, &c, "observe_units", json!({"offset":5,"limit":1}));
+    let row = &detail["result"]["rows"][0];
+    assert_eq!(row["stations"][0]["exposed"], false);
+    assert_eq!(row["stations"][1]["exposed"], true);
+    assert_ne!(row["stations"][0]["mag"], row["stations"][1]["mag"]);
+    let seen = data(&mut s, &c, "observe_map", request);
+    assert_eq!(seen["result"]["shafts"], json!([shaft]));
+    assert!(v.site(shaft.id).is_none() && v.contact(shaft.id).is_none());
+    if let Some(path) = std::env::var_os("W22_SHAFT_VIEW") {
+        let file = std::fs::File::create_new(path).unwrap();
+        serde_json::to_writer(file, &v).unwrap();
+    }
+}

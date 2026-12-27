@@ -172,7 +172,7 @@ pub(super) fn strike(v: &View, u: &Unit, goal: Pos, gaps: usize, out: &mut Vec<O
     if u.program.is_some() {
         return;
     }
-    if u.rounds() + u.reserve() == 0 || u.energy * 100 < u.max_energy * 16 {
+    if u.total_rounds() + u.reserve() == 0 || u.energy * 100 < u.max_energy * 16 {
         // A manual fire order may still include pursuit. End that order
         // before a trip to the depot so it cannot pull the unit back out.
         if u.queue.iter().any(|t| t.kind == TaskKind::Fire && !t.automatic) {

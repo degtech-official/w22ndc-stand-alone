@@ -37,7 +37,7 @@ pub(super) fn board(ctx: &Context, seed: u64) -> TextureHandle {
             ]);
         }
     }
-    for b in map.rocks {
+    for b in map.rocks.into_iter().chain(map.shafts) {
         let pixel =
             |d: i64| (((d + EDGE) * (SIDE as i64 - 1)) / (EDGE * 2)).clamp(0, SIDE as i64 - 1) as usize;
         for y in pixel(b.at.y - b.d)..=pixel(b.at.y + b.d) {

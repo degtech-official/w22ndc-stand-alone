@@ -197,11 +197,26 @@ fn outcrops(corners: &[usize]) -> Vec<Block> {
     rocks
 }
 
+/// Four sealed lift houses outside the starting yards. Their long sides
+/// run along the rim, so all four approaches are rotationally equivalent.
+fn shafts() -> [Block; 4] {
+    const R: i64 = 140_000;
+    [pt(0, -R), pt(R, 0), pt(0, R), pt(-R, 0)].map(|at| {
+        let (index, w, d) = if at.x == 0 {
+            (if at.y < 0 { 0 } else { 2 }, 9_000, 6_000)
+        } else {
+            (if at.x > 0 { 1 } else { 3 }, 6_000, 9_000)
+        };
+        Block::new(940 + index, at, w, d, 5_200)
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Map {
     pub seed: u64,
     pub heights: Vec<i16>,
     pub rocks: Vec<Block>,
+    pub shafts: [Block; 4],
 }
 impl Map {
     pub fn new(seed: u64) -> Self {
@@ -215,6 +230,7 @@ impl Map {
             seed,
             heights: terrain(),
             rocks: outcrops(corners),
+            shafts: shafts(),
         }
     }
     pub fn ground(&self, p: Pos) -> i64 {

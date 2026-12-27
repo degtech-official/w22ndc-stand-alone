@@ -218,7 +218,7 @@ impl Party {
                                 // An automatic trip must not lock a teammate
                                 // out of issuing a manual route in this window.
                                 if active.len() > 1 && !c.assisted {
-                                    window.assign(seat, c.op, unit)
+                                    window.assign(seat, c, unit)
                                 }
                                 if side == roster.team(book.me) {
                                     self.note(tick, seat, &roster.members[seat].card.name, unit, c.op);
@@ -251,7 +251,7 @@ impl Party {
 struct Window {
     count: usize,
     bytes: usize,
-    issued: BTreeMap<Id, [u16; SEATS]>,
+    issued: BTreeMap<Id, [u32; SEATS]>,
 }
 impl Window {
     fn reserve(&mut self, c: &Order) -> bool {
@@ -267,7 +267,7 @@ impl Window {
         true
     }
     fn conflict(&self, seat: usize, c: &Order) -> bool {
-        let mask = resources(c.op);
+        let mask = resources(c);
         let busy = |unit: &Id| {
             self.issued.get(unit).is_some_and(|prior| {
                 prior
@@ -282,22 +282,23 @@ impl Window {
             busy(&0)
         }
     }
-    fn assign(&mut self, seat: usize, op: Op, unit: Id) {
-        let mask = resources(op);
+    fn assign(&mut self, seat: usize, c: &Order, unit: Id) {
+        let mask = resources(c);
         if mask != 0 {
             self.issued.entry(unit).or_default()[seat] |= mask;
         }
     }
 }
 
-fn resources(op: Op) -> u16 {
+fn resources(c: &Order) -> u32 {
     use Op::*;
+    let op = c.op;
     let drive = TaskKind::Move.devices();
     let arm = TaskKind::Load.devices();
-    match op {
+    u32::from(match op {
         Move | Formation | Patrol | AttackMove | Guard | Hold | Return => drive,
-        Attack | Salvo => TaskKind::Fire.devices(),
-        Reload => TaskKind::Reload.devices(),
+        Attack | Salvo => return crate::actions::devices(TaskKind::Fire, c.station),
+        Reload => return crate::actions::devices(TaskKind::Reload, c.station),
         Scan => TaskKind::Scan.devices(),
         Collect | Inspect | Deliver | Stock | Supply | LoadId | LoadRaw | UnloadRaw | Handoff | PassRaw => {
             drive | arm
@@ -313,8 +314,30 @@ fn resources(op: Op) -> u16 {
         AutoFire => 1 << 12,
         Touch | Release => 1 << 13,
         Flare => 1 << 14,
-        Stop | Cancel | Rally => u16::MAX,
+        AutoScrap => 1 << 15,
+        Stop | Cancel | Rally => return u32::MAX,
         // The workshop checks the exact stock, job and production line.
         Build | Expand | InstallRecycler | Make | Scrap | CancelJob | Resign => 0,
+    })
+}
+
+#[cfg(test)]
+mod weapon_windows {
+    use super::*;
+    #[test]
+    fn allied_commanders_can_target_distinct_mounts_in_the_same_window() {
+        let mut window = Window::default();
+        let mut shot = Order::new(Op::Attack).one(73);
+        shot.station = Some(2);
+        window.assign(0, &shot, 73);
+        assert!(window.conflict(1, &shot));
+        shot.station = Some(3);
+        assert!(!window.conflict(1, &shot));
+        shot.station = None;
+        assert!(window.conflict(1, &shot));
+        assert!(window.conflict(1, &Order::new(Op::Stop).one(73)));
+        assert!(!window.conflict(1, &Order::new(Op::Reload).one(73)));
+        shot.station = Some(usize::MAX);
+        assert!(!window.conflict(1, &shot));
     }
 }

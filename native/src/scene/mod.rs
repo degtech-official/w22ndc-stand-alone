@@ -23,6 +23,7 @@ mod regression;
 pub(crate) static GRAPHICS_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod levels;
 mod salvage;
+mod shaft;
 mod terrain;
 mod textures;
 #[cfg(all(test, debug_assertions))]
@@ -168,9 +169,17 @@ impl Renderer {
         self.gpu.begin(q, None, &[]);
         let aspect = wh[0] as f32 / wh[1].max(1) as f32;
         let size = rig.bounds.size();
-        let span = (size.x.hypot(size.z) * 0.63 + size.y * 0.89).max(size.x.hypot(size.z) / aspect) * 1.13;
+        // A slightly higher eye separates the near pair of raised
+        // outriggers from the main bearing in a rotating preview.
+        let battery = rig.stations.iter().any(|m| m.gun_index() == Some(1));
+        let eye = Vec3::new(yaw.sin(), if battery { 1.19 } else { 0.645 }, yaw.cos()).normalize();
+        let diagonal = size.x.hypot(size.z);
+        let span = if battery {
+            (diagonal * eye.y + size.y * eye.x.hypot(eye.z)).max(diagonal / aspect) * 1.07
+        } else {
+            (diagonal * 0.63 + size.y * 0.89).max(diagonal / aspect) * 1.13
+        };
         let origin = rig.bounds.center();
-        let eye = Vec3::new(yaw.sin(), 0.645, yaw.cos()).normalize();
         let view = camera(origin, eye, Vec3::Y, span, aspect, 80.);
         let (near, far) = lights(origin, span * aspect.max(1.) * 1.23, q);
         let ppm = wh[1] as f32 / span;
@@ -191,8 +200,14 @@ impl Renderer {
             charge: 0.14 * (time * 1.32).sin().abs(),
             travel: time * 0.16,
             fold: 0.63 + 0.12 * (time * 0.7).sin(),
-            turn: (time * 0.50).sin() * 0.49,
-            pitch: 0.2 + 0.075 * time.sin(),
+            guns: std::array::from_fn(|i| {
+                let phase = time + i as f32 * 2.4;
+                motion::GunPose {
+                    turn: (phase * 0.50).sin() * 0.49,
+                    pitch: 0.2 + 0.075 * phase.sin(),
+                    ..Default::default()
+                }
+            }),
             ..Default::default()
         };
         motion::contact(

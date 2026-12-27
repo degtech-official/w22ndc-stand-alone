@@ -21,7 +21,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Own units, parts, cargo, tasks, radio and autoCollect as in observe_side. program.assisted marks a trip chosen by automatic collection. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
+      "description": "Own units, parts, cargo, tasks, radio and autoCollect as in observe_side. stations carries each gun, magazine, aim, target, condition and rounds. totalRounds counts installed magazines. systems.last_hit.detonations lists blasts. program.assisted marks a trip chosen by automatic collection. body.trailer leads wagons. Use deliver at the workshop. detachTrain in the field makes each cart a separate one-item pile. Paged.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -99,7 +99,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "A window of the observed terrain. Centre x/y in mm and radius in 3 m cells. Unknown cells are null.",
+      "description": "A window of the observed terrain. Centre x/y in mm and radius in 3 m cells. Unknown cells are null. Explored sealed shafts are solid terrain with no available actions.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -143,7 +143,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Owned warehouse, construction, resources, lines, doors and rally point. Reception lists ground carts, occupied berths, flights, pickup and arrival ticks. Two carriers per line, vehicle beds first. Items become available on arrival.",
+      "description": "Owned warehouse, construction, resources, lines, doors and rally point. Reception lists ground carts, occupied berths, flights, pickup and arrival ticks. Two carriers per line, vehicle beds first. Items become available on arrival. autoScrap is shared by the side. Jobs flagged automatic can be cancelled to stop it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -169,7 +169,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Part names, assembly requirements, costs and known order formats.",
+      "description": "Part names, allowed targets, assembly requirements, frame.guns (including the primary), costs and known order formats.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -199,7 +199,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Preview an assembly from available items. No orders. Pick the best parts unless explicit inventory IDs are supplied.",
+      "description": "Preview an assembly without ordering. Inspect issues for missing or excess parts, limits and unmatched guns. First gun is primary. Each gun takes the first free compatible magazine in blueprint order. Supply inventory IDs to pin every part.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -279,7 +279,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Full control only. Normal player orders, in input order. Use units for unit commands, target for a known object, x and y in mm for a point, z for absolute altitude. Consult list_parts for per-order fields. Review receipts with order_status.",
+      "description": "Full control only. Normal player orders, in input order. Use units for unit commands, target for a known object, x and y in mm for a point, z for absolute altitude. Use optional station (1 = main) for attack, salvo or reload. Omit for all compatible barrels on attack and salvo. autoScrap accepts on, threshold (strictly below, percent), and exclude (part types). Omitted settings persist. Consult list_parts for per-order fields. Review receipts with order_status.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -299,6 +299,58 @@
                   "maximum": 1000000,
                   "minimum": 0,
                   "type": "integer"
+                },
+                "exclude": {
+                  "items": {
+                    "enum": [
+                      "hull-xs",
+                      "hull-s",
+                      "hull-m",
+                      "hull-l",
+                      "jet",
+                      "cell",
+                      "traction-cell",
+                      "cpu",
+                      "locator",
+                      "wave",
+                      "motor-light",
+                      "motor-heavy",
+                      "left-light",
+                      "right-light",
+                      "left-medium",
+                      "right-medium",
+                      "left-large",
+                      "right-large",
+                      "gun-light",
+                      "ammo-light",
+                      "gun-medium",
+                      "ammo-medium",
+                      "gun-heavy",
+                      "ammo-heavy",
+                      "manipulator",
+                      "conveyor-components",
+                      "bridge-crane",
+                      "tool",
+                      "plate",
+                      "anti-air",
+                      "ammo-aa",
+                      "contact",
+                      "drop",
+                      "art",
+                      "ammo-art",
+                      "press",
+                      "rotor",
+                      "regulator",
+                      "bearing",
+                      "gun-precision",
+                      "ammo-ap",
+                      "plate-light"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 42,
+                  "minItems": 0,
+                  "type": "array"
                 },
                 "filter": {
                   "items": {
@@ -445,6 +497,11 @@
                 "repeat": {
                   "type": "boolean"
                 },
+                "station": {
+                  "maximum": 5,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "target": {
                   "maximum": 2147483647,
                   "minimum": 1,
@@ -452,6 +509,11 @@
                 },
                 "targetPart": {
                   "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "threshold": {
+                  "maximum": 100,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -500,6 +562,7 @@
                     "installRecycler",
                     "make",
                     "scrap",
+                    "autoScrap",
                     "cancelJob",
                     "rally"
                   ],
@@ -575,7 +638,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Full control only. Enable or disable automatic trips for your collectors. Shared by all commanders, enabled by default. Use a recent observation tick. Read autoCollect again after synchronization. Does not cancel a manual trip.",
+      "description": "Full control only. Enable or disable automatic trips for your collectors. Shared by all commanders. Enabled initially on collectors, off on combat units equipped with manipulators. Use a recent observation tick. Read autoCollect again after synchronization. Does not cancel a manual trip.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -673,6 +736,58 @@
                   "minimum": 0,
                   "type": "integer"
                 },
+                "exclude": {
+                  "items": {
+                    "enum": [
+                      "hull-xs",
+                      "hull-s",
+                      "hull-m",
+                      "hull-l",
+                      "jet",
+                      "cell",
+                      "traction-cell",
+                      "cpu",
+                      "locator",
+                      "wave",
+                      "motor-light",
+                      "motor-heavy",
+                      "left-light",
+                      "right-light",
+                      "left-medium",
+                      "right-medium",
+                      "left-large",
+                      "right-large",
+                      "gun-light",
+                      "ammo-light",
+                      "gun-medium",
+                      "ammo-medium",
+                      "gun-heavy",
+                      "ammo-heavy",
+                      "manipulator",
+                      "conveyor-components",
+                      "bridge-crane",
+                      "tool",
+                      "plate",
+                      "anti-air",
+                      "ammo-aa",
+                      "contact",
+                      "drop",
+                      "art",
+                      "ammo-art",
+                      "press",
+                      "rotor",
+                      "regulator",
+                      "bearing",
+                      "gun-precision",
+                      "ammo-ap",
+                      "plate-light"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 42,
+                  "minItems": 0,
+                  "type": "array"
+                },
                 "filter": {
                   "items": {
                     "enum": [
@@ -818,6 +933,11 @@
                 "repeat": {
                   "type": "boolean"
                 },
+                "station": {
+                  "maximum": 5,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "target": {
                   "maximum": 2147483647,
                   "minimum": 1,
@@ -825,6 +945,11 @@
                 },
                 "targetPart": {
                   "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "threshold": {
+                  "maximum": 100,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -873,6 +998,7 @@
                     "installRecycler",
                     "make",
                     "scrap",
+                    "autoScrap",
                     "cancelJob",
                     "rally"
                   ],
@@ -1555,5 +1681,5 @@
       "name": "undo_client"
     }
   ],
-  "version": "0.0.50+1"
+  "version": "0.0.51+1"
 }

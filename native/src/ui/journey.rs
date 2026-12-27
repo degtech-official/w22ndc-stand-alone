@@ -309,6 +309,9 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_WORKBENCH").is_some() {
+        return design::workbench(&mut s);
+    }
     if env::var_os("W22_CONTROL_DESIGN").is_some() {
         return design::exercise(&mut s);
     }
@@ -339,8 +342,9 @@ fn run(approved: bool) {
     if let Some(bin) = env::var_os("W22_CONTROL_MCP") {
         return controller::exercise(&mut s, std::path::Path::new(&bin));
     }
-    if env::var_os("W22_CONTROL_MAGAZINES").is_some() {
-        return ammunition::exercise(&mut s);
+    let mixed = env::var_os("W22_CONTROL_BATTERY").is_some();
+    if mixed || env::var_os("W22_CONTROL_MAGAZINES").is_some() {
+        return ammunition::exercise(&mut s, mixed);
     }
     if env::var_os("W22_CONTROL_CRANE").is_some() {
         return hauling(&mut s);
@@ -1225,7 +1229,7 @@ fn assembly_point(s: &Session) -> (Pos2, Pos2) {
             && at.valid()
             && !v.shop.yard.contains(at, 9600)
             && v.center.at.dist(at) > v.center.radius + 9600
-            && !w22_companion::formation::visible_rocks(v, &cam.map).any(|b| b.contains(at, 9600))
+            && !w22_companion::formation::obstacles(v, &cam.map).any(|b| b.contains(at, 9600))
         {
             return (from, to);
         }

@@ -218,6 +218,7 @@ impl World {
                             .skip(1)
                             .collect(),
                         modules,
+                        secondary: u.secondary.iter().map(|a| a.orientation()).collect(),
                         installed: u
                             .parts
                             .iter()
@@ -244,6 +245,7 @@ impl World {
                             body: b,
                             wagons: Vec::new(),
                             modules: vec![],
+                            secondary: vec![],
                             installed: vec![],
                             seen: now,
                             visible: true,
@@ -372,6 +374,7 @@ impl World {
             reception: p.reception.clone(),
             lines: p.lines.clone(),
             recycler: p.recycler.clone(),
+            auto_scrap: p.auto_scrap.clone(),
             queue: p.queue.clone(),
             warehouse: p.warehouse.clone(),
             originals: p.originals.clone(),

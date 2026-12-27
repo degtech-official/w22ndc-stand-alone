@@ -95,7 +95,7 @@ impl Client {
                 let cue = match fx.kind {
                     EffectKind::Shot => Cue::Gun,
                     EffectKind::Hit => Cue::Impact,
-                    EffectKind::Burst => Cue::Explosion,
+                    EffectKind::Burst | EffectKind::Detonation => Cue::Explosion,
                     _ => continue,
                 };
                 let center = if cue == Cue::Gun { fx.at } else { fx.end };

@@ -1,10 +1,25 @@
 # W22NDC Stand-alone
 
-**Клиент 0.0.50+1 · Ядро 0.0.50** · Нативная RTS для Windows и macOS. В «Полном уничтожении» от двух до четырёх сторон борются за последний уцелевший командный центр. Можно играть с компьютером или с друзьями. Каждый участник рассчитывает матч у себя.
+Нативная RTS для Windows и macOS. В «Полном уничтожении» от двух до четырёх сторон борются за последний уцелевший командный центр. Можно играть с компьютером или с друзьями. Каждый участник рассчитывает матч у себя.
 
 [Страница игры и загрузки для Windows и macOS](https://w22ndc.sknt.ru/stand-alone/)
 
-[Новый интерфейс и кадры из клиента](docs/interface-50.md) · [Тренировка от первых рейсов до штурма](docs/training-50.md)
+[Интерфейс опубликованного клиента 0.0.50+1](docs/interface-50.md) · [Тренировка от первых рейсов до штурма](docs/training-50.md)
+
+**В разработке · Клиент 0.0.51+1 · Ядро 0.0.51**
+
+В [обзоре изменений](docs/armament-51.md) показаны проверка сборки, выносные орудия, снабжение и автопереработка. Для сетевой игры используйте опубликованную сборку из раздела «Архивы выпуска».
+
+<details>
+<summary>Адреса для проверки следующего выпуска после публикации</summary>
+
+Ссылки на [выпуск 0.0.51+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.51%2B1) и его файлы станут доступны после подписания и публикации.
+
+- [Windows x64](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-win32-x64.zip)
+- [Mac с Apple Silicon](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-darwin-arm64.zip)
+- [Mac с Intel](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-darwin-x64.zip)
+
+</details>
 
 ## Архивы выпуска
 

@@ -28,6 +28,7 @@ enum Mode {
     Relay,
     Component,
     Serial,
+    Mount(Id, usize),
 }
 use w22_companion::controls::{Aim, Gesture, Layout};
 pub(super) fn command_name(op: Op) -> &'static str {
@@ -72,11 +73,7 @@ pub(super) enum Focus {
 }
 
 fn role(u: &Unit) -> usize {
-    if u.body.weapon.is_some()
-        || u.component(Part::Contact)
-        || u.component(Part::Drop)
-        || u.component(Part::Press)
-    {
+    if harvest::armed(u) {
         3
     } else if u.component(Part::Manipulator) {
         1
@@ -134,8 +131,8 @@ impl Battle {
     pub(super) fn schedule(&mut self, v: &View, order: Order) -> Result<(Vec<Order>, usize), &'static str> {
         let spread = order.units.len() > 1 && matches!(order.op, Op::Move | Op::AttackMove | Op::Patrol);
         let slots = if spread {
-            let rocks = w22_companion::formation::visible_rocks(v, &self.cam.map);
-            let Some(result) = arrival::destinations(v, rocks, &order) else {
+            let obstacles = w22_companion::formation::obstacles(v, &self.cam.map);
+            let Some(result) = arrival::destinations(v, obstacles, &order) else {
                 self.target = None;
                 return Err("Для отряда мало места. Укажите свободный участок.");
             };
@@ -176,8 +173,21 @@ impl Battle {
         self.presets.retain(|&id, _| lookup(id).is_some());
         for u in &v.units {
             self.presets.entry(u.body.id).or_insert_with(|| {
-                let mut kinds: Vec<_> = u.parts.iter().map(|p| p.kind).collect();
+                let mut kinds: Vec<_> = u
+                    .parts
+                    .iter()
+                    .map(|p| p.kind)
+                    .filter(|k| k.gun().is_none() && !k.ammo())
+                    .collect();
                 kinds.sort_unstable();
+                // Main vs exposed is a different configuration, even when
+                // the same two modules were used and the names match.
+                for mount in u.stations() {
+                    kinds.push(mount.weapon.module());
+                    if let Some(m) = u.parts.iter().find(|k| k.id == mount.mag) {
+                        kinds.push(m.kind);
+                    }
+                }
                 kinds
             });
             let n = role(u);
@@ -351,6 +361,14 @@ impl Battle {
             _ => false,
         }) {
             self.focus = self.selection.first().copied().map(Focus::Unit)
+        }
+        if let Mode::Mount(id, number) = self.special
+            && (self.selection != [id]
+                || v.unit(id)
+                    .is_none_or(|u| u.station(number).and_then(|a| a.barrel(u)).is_none()))
+        {
+            self.special = Mode::Normal;
+            self.mode = None;
         }
         if self.mode == Some(Op::Formation) && (self.selection.len() < 2 || v.eliminated) {
             self.mode = None;

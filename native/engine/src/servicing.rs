@@ -43,15 +43,24 @@ fn service(a: &mut Unit, b: &mut Unit, t: &mut Task, commit: bool) -> Check<(i64
                     a.cargo.push(k)
                 }
                 b.parts = plan.kit;
-                b.gun = b
-                    .parts
-                    .iter()
-                    .find(|p| p.kind.gun().is_some())
-                    .map_or(0, |p| p.id);
-                if b.gun == 0 {
-                    b.loaded = false;
-                    b.target = 0;
-                    b.feed = 0
+                let replacement = b.parts.iter().find(|k| k.id == t.work.item).copied();
+                let removed = plan.returned.filter(|p| p.kind.gun().is_some());
+                let new_gun = replacement.filter(|p| p.kind.gun().is_some());
+                if removed.is_some() || new_gun.is_some() {
+                    let slot = b.stations().find(|s| {
+                        removed.map_or_else(
+                            || s.gun == 0 && new_gun.and_then(|k| k.kind.gun()) == Some(s.weapon),
+                            |old| old.id == s.gun,
+                        )
+                    });
+                    if let Some(mut slot) = slot {
+                        slot.gun = new_gun.map_or(0, |k| k.id);
+                        slot.loaded = false;
+                        slot.target = 0;
+                        slot.feed = 0;
+                        b.queue.retain(|q| q.station != slot.number);
+                        b.write_station(slot);
+                    }
                 }
                 crate::power::balance(b);
             }

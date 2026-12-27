@@ -100,29 +100,45 @@ pub fn load(u: &Unit, k: Item) -> Option<bool> {
     (k.kind.spec().tow && arms(u) > 0 && !u.body.air).then_some(true)
 }
 
-pub fn magazine(gunner: &Unit, incoming: Item, field: bool) -> Check<(usize, Item)> {
-    let w = gunner.body.weapon.ok_or("NO_GUN")?;
-    if !gunner.parts.iter().any(|k| k.id == gunner.gun && k.condition > 0) {
-        return Err("NO_GUN");
+pub fn magazine_for(gunner: &Unit, incoming: Item, field: bool, number: usize) -> Check<(usize, Item)> {
+    let a = gunner.station(number).ok_or("NO_GUN")?;
+    a.barrel(gunner).ok_or("NO_GUN")?;
+    if incoming.tow || !incoming.acceptable() || !a.weapon.spec().ammo.contains(&incoming.kind) {
+        return Err("NO_AMMO");
     }
-    let i = gunner
-        .parts
-        .iter()
-        .position(|k| k.id == gunner.mag)
-        .ok_or("NO_AMMO")?;
+    let i = gunner.parts.iter().position(|k| k.id == a.mag).ok_or("NO_AMMO")?;
     let old = gunner.parts[i];
     if field && old.rounds > 0 && old.condition > 0 {
         return Err("NOT_EMPTY");
-    }
-    if incoming.tow || !incoming.acceptable() || !w.spec().ammo.contains(&incoming.kind) {
-        return Err("NO_AMMO");
     }
     let mut list = gunner.parts.clone();
     list[i] = incoming;
     envelope(&list, gunner.hull)?;
     Ok((i, old))
 }
-pub fn field_stock(carrier: &Unit, gunner: &Unit, id: Id) -> Check<Item> {
+
+pub fn magazine(gunner: &Unit, incoming: Item, field: bool) -> Check<(usize, Item)> {
+    let mut reason = if gunner.body.weapon.is_none() {
+        "NO_GUN"
+    } else {
+        "NO_AMMO"
+    };
+    gunner
+        .stations()
+        .filter(|a| a.weapon.spec().ammo.contains(&incoming.kind))
+        .filter_map(|a| match magazine_for(gunner, incoming, field, a.number) {
+            Ok(slot) => Some(((a.rounds(gunner), a.number), slot)),
+            Err(e) => {
+                reason = e;
+                None
+            }
+        })
+        .min_by_key(|s| s.0)
+        .map(|s| s.1)
+        .ok_or(reason)
+}
+
+pub fn field_stock_for(carrier: &Unit, gunner: &Unit, id: Id, number: Option<usize>) -> Check<Item> {
     if arms(carrier) == 0 {
         return Err("NO_ARM");
     }
@@ -132,17 +148,25 @@ pub fn field_stock(carrier: &Unit, gunner: &Unit, id: Id) -> Check<Item> {
         .find(|k| k.id == id)
         .copied()
         .ok_or("MISSING")?;
-    let (_, old) = magazine(gunner, k, true)?;
+    let (_, old) = match number {
+        Some(n) => magazine_for(gunner, k, true, n)?,
+        None => magazine(gunner, k, true)?,
+    };
     if old.rounds > 0 && !fits(carrier, old, id) {
         return Err("CARGO_FULL");
     }
     Ok(k)
 }
-pub fn depot_stock(stock: &[Item], u: &Unit, id: Id) -> Check<Item> {
-    let old = u.parts.iter().find(|k| k.id == u.mag).ok_or("NO_AMMO")?;
+pub fn field_stock(carrier: &Unit, gunner: &Unit, id: Id) -> Check<Item> {
+    field_stock_for(carrier, gunner, id, None)
+}
+
+pub fn depot_stock_for(stock: &[Item], u: &Unit, id: Id, number: usize) -> Check<Item> {
+    let a = u.station(number).ok_or("NO_GUN")?;
+    let old = u.parts.iter().find(|k| k.id == a.mag).ok_or("NO_AMMO")?;
     if id != 0 {
         let item = *stock.iter().find(|k| k.id == id).ok_or("STOCK")?;
-        magazine(u, item, false)?;
+        magazine_for(u, item, false, number)?;
         return Ok(item);
     }
     stock
@@ -150,8 +174,26 @@ pub fn depot_stock(stock: &[Item], u: &Unit, id: Id) -> Check<Item> {
         .find(|k| {
             k.kind == old.kind
                 && (old.condition == 0 || k.rounds > old.rounds)
-                && magazine(u, **k, false).is_ok()
+                && !u
+                    .queue
+                    .iter()
+                    .any(|t| t.kind == crate::state::TaskKind::Reload && t.work.item == k.id)
+                && magazine_for(u, **k, false, number).is_ok()
         })
         .copied()
+        .ok_or("NO_AMMO")
+}
+
+pub fn depot_stock(stock: &[Item], u: &Unit, id: Id) -> Check<Item> {
+    if u.secondary.is_empty() {
+        return depot_stock_for(stock, u, id, 1);
+    }
+    u.stations()
+        .filter_map(|a| {
+            let k = depot_stock_for(stock, u, id, a.number).ok()?;
+            Some(((a.rounds(u), a.number), k))
+        })
+        .min_by_key(|q| q.0)
+        .map(|p| p.1)
         .ok_or("NO_AMMO")
 }

@@ -375,7 +375,14 @@ impl Editor {
             .iter()
             .enumerate()
             .map(|(i, l)| (format!("Линия {}", i + 1), l.job.as_ref()))
-            .chain(v.recycler.iter().map(|l| ("Утилизация".into(), l.job.as_ref())))
+            .chain(v.recycler.iter().map(|l| {
+                let name = if l.job.as_ref().is_some_and(|j| j.automatic) {
+                    "Авторазбор"
+                } else {
+                    "Утилизация"
+                };
+                (name.into(), l.job.as_ref())
+            }))
             .chain(
                 v.queue
                     .iter()
@@ -397,7 +404,7 @@ impl Editor {
             if !line.intersects(table) {
                 continue;
             }
-            pp.p.rect(line, 7. * s, c.field, (s, c.rule), StrokeKind::Inside);
+            pp.p.rect(line, 1.5 * s, c.field, (s, c.rule), StrokeKind::Inside);
             pp.left(column(line, 14. * s, 110. * s), name, bold(13.8 * s), c.text);
             let work = column(line, 145. * s, line.width() - 228. * s);
             if let Some(j) = job {
@@ -551,6 +558,12 @@ impl Editor {
     ) -> Option<usize> {
         let s = p.s;
         let c = p.c;
+        if let Some(panel) = &mut self.recycling {
+            if panel.show(ui, p, area, footer, v, orders) {
+                self.recycling = None;
+            }
+            return None;
+        }
         let show = if self.tab == Tab::Factory {
             self.lines(ui, p, area, v, orders)
         } else {
@@ -568,8 +581,30 @@ impl Editor {
         };
         summary(12., "metal", format!("Металл   {} кг", cost(v.metal)));
         summary(234., "cpu", format!("Электроника   {} кг", cost(v.electronics)));
-        summary(472., "box", format!("На складе   {}", v.warehouse.len()));
-        summary(661., "factory", format!("Заказы   {}", v.jobs().count()));
+        let tools = Rect::from_min_size(footer.right_center() - vec2(506., 17.) * s, vec2(289., 34.) * s);
+        if footer.width() > 1165. * s {
+            summary(472., "box", format!("На складе   {}", v.warehouse.len()));
+        }
+        let rule = &v.auto_scrap;
+        let mut on = rule.on;
+        let label = format!("Автопереработка  < {}%", rule.threshold);
+        if p.check(ui, "auto-scrap", column(tools, 0., 245. * s), &label, &mut on) {
+            *orders = Some(Order::new(AutoScrap).toggle(on));
+        }
+        let gear = column(tools, 251. * s, 38. * s);
+        if p.button(ui, "scrap-settings", gear, "gear", "", Kind::Normal) {
+            self.recycling = Some(recycling::Panel::new(rule));
+        }
+        if ui.rect_contains_pointer(tools) {
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("scrap-tip"),
+                tools).show(|ui| {
+                ui.label(if v.recycler.is_none() {
+                    "Начнёт работу после установки секции утилизации на вкладке «Линии»."
+                } else {
+                    "Настроить порог и исключения для всей стороны. Текущий разбор завершится после отключения."
+                });
+            });
+        }
         let r = box_at(
             footer.right() - 201. * s,
             footer.center().y - 17. * s,

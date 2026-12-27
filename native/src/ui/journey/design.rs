@@ -1,6 +1,85 @@
 //! Exercise the two themes, top bar and navigation with the real input path.
 use super::*;
 
+/// Reproduce a missing motor, surplus track, a gun without a magazine and
+/// a change of the primary bearing entirely through the visible editor.
+pub(super) fn workbench(s: &mut Session) {
+    fn append(s: &mut Session, k: Part) {
+        let old = s.app.editor.as_ref().unwrap().project().parts.len();
+        s.click("add-part");
+        s.click(("text", "part-filter"));
+        s.frame(vec![Event::Text(k.name().to_owned())]);
+        s.click(("choose-part", 0usize));
+        let parts = &s.app.editor.as_ref().unwrap().project().parts;
+        assert_eq!(parts.len(), old + 1);
+        assert_eq!(parts.last(), Some(&k));
+    }
+    s.area = Rect::from_min_size(Pos2::ZERO, vec2(1600., 900.));
+    s.click(("row", 2usize));
+    s.page(Page::Presets);
+    s.click(("project", "MEDIUM"));
+    s.click(("remove", 5usize));
+    append(s, Part::RightMedium);
+    append(s, Part::AntiAir);
+    s.click("why-assembly");
+    s.frame(vec![Event::PointerGone]);
+    s.wait("assembly error preview", |c| {
+        c.scene.as_ref().is_some_and(|r| !r.busy())
+    });
+    review(s, "assembly-diagnostics");
+    for pending in (1..=3).rev() {
+        let parts = &s.app.editor.as_ref().unwrap().project().parts;
+        assert_eq!(w22_protocol::fitting::issues(parts).len(), pending);
+        s.click(("remedy", 0usize));
+    }
+    let parts = &s.app.editor.as_ref().unwrap().project().parts;
+    assert!(w22_protocol::fitting::inspect(parts).is_ok());
+    assert_eq!(parts.last(), Some(&Part::AmmoAa));
+    s.click(("main-gun", 2usize));
+    let parts = &s.app.editor.as_ref().unwrap().project().parts;
+    assert_eq!(parts.iter().find(|k| k.gun().is_some()), Some(&Part::AntiAir));
+    s.click(("project", "LARGE"));
+    for k in [
+        Part::AntiAir,
+        Part::AmmoAa,
+        Part::GunPrecision,
+        Part::AmmoAp,
+        Part::GunLight,
+        Part::AmmoLight,
+        Part::AntiAir,
+        Part::AmmoAa,
+    ] {
+        append(s, k);
+    }
+    let parts = &s.app.editor.as_ref().unwrap().project().parts;
+    assert_eq!(w22_protocol::fitting::pairs(parts).len(), 5);
+    assert!(w22_protocol::fitting::inspect(parts).is_ok());
+    s.frame(vec![Event::PointerGone]);
+    s.wait("fully equipped L", |c| {
+        c.scene.as_ref().is_some_and(|r| !r.busy())
+    });
+    review(s, "assembly-battery");
+    append(s, Part::GunLight);
+    assert_eq!(
+        w22_protocol::fitting::issues(&s.app.editor.as_ref().unwrap().project().parts).len(),
+        1
+    );
+    s.click("review-draft");
+    review(s, "assembly-limit");
+    s.click(("remedy", 0usize));
+    assert!(w22_protocol::fitting::inspect(&s.app.editor.as_ref().unwrap().project().parts).is_ok());
+    s.click(("project", "WALKER"));
+    s.click(("remove", 2usize));
+    s.click("review-draft");
+    s.click(("drive", Part::Tool.key()));
+    let parts = &s.app.editor.as_ref().unwrap().project().parts;
+    assert_eq!(parts.last(), Some(&Part::Tool));
+    assert!(w22_protocol::fitting::inspect(parts).is_ok());
+    s.click("editor-close");
+    s.page(Page::Home);
+    assert_eq!(Profile::load().projects, w22_protocol::catalog::defaults());
+}
+
 pub(super) fn exercise(s: &mut Session) {
     for (mode, light) in [("dark", false), ("light", true)] {
         if light {
@@ -319,9 +398,76 @@ fn field(s: &mut Session) {
         s.wait("workbench", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
         s.frame(vec![Event::PointerGone]);
         review(s, &format!("{name}-workshop"));
+        s.click("build-once");
+        s.idle();
+        review(s, &format!("{name}-missing"));
+        if name == "dark" {
+            // The fourth shortage in the stock-less XS kit is its CPU.
+            // Inspecting the pre-filled filter alone must not issue an order.
+            for apply in [false, true] {
+                s.click(("remedy", 3usize));
+                s.page(Page::Battle);
+                assert!(
+                    s.app
+                        .view
+                        .as_deref()
+                        .unwrap()
+                        .units
+                        .iter()
+                        .all(|u| u.filter.is_empty())
+                );
+                if apply {
+                    s.click("filter-apply");
+                    s.wait("only the missing processor", |c| {
+                        c.view
+                            .as_deref()
+                            .unwrap()
+                            .units
+                            .iter()
+                            .any(|u| u.filter == [Part::Cpu])
+                    });
+                } else {
+                    s.click("filter-cancel");
+                    assert!(
+                        s.app
+                            .view
+                            .as_deref()
+                            .unwrap()
+                            .units
+                            .iter()
+                            .all(|u| u.filter.is_empty())
+                    );
+                }
+                s.key(Key::B, false);
+                s.page(Page::Workshop);
+                s.click(("project", "SCOUT"));
+                s.click("build-once");
+            }
+        }
+        s.click("check-back");
         for (i, key) in ["storage", "parts", "lines"].into_iter().enumerate() {
             s.click(("worktab", i + 1));
             review(s, &format!("{name}-{key}"));
+            if key == "storage" {
+                s.click("scrap-settings");
+                s.click(("threshold", -10i64));
+                s.click(("exclude", w22_protocol::catalog::Part::HullXs));
+                s.click("recycle-on");
+                review(s, &format!("{name}-recycle"));
+                s.click("recycle-apply");
+                s.wait("shared recycling", |client| {
+                    let settings = &client.view.as_ref().unwrap().auto_scrap;
+                    settings.on && settings.threshold == 65 && settings.exclude.len() == 6
+                });
+                s.click("auto-scrap");
+                s.wait("recycling off", |c| !c.view.as_ref().unwrap().auto_scrap.on);
+                s.click("scrap-settings");
+                s.click("recycle-reset");
+                s.click("recycle-apply");
+                s.wait("default recycling", |c| {
+                    c.view.as_ref().unwrap().auto_scrap == Default::default()
+                });
+            }
         }
         s.click("editor-close");
         s.page(Page::Battle);

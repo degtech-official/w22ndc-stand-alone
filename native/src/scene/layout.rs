@@ -1,3 +1,4 @@
+mod racks;
 use super::mesh::{cargo_bed, cradle::Style};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::Deserialize;
@@ -203,14 +204,32 @@ impl Catalog {
     }
     pub fn assemble(&self, parts: &[Part]) -> Option<Layout> {
         let h = parts.iter().find_map(|p| p.hull())?;
-        let mut keys = parts.iter().map(|p| p.spec().key).collect::<Vec<_>>();
+        let arms = w22_protocol::fitting::pairs(parts);
+        let extra = arms.get(1..).unwrap_or_default();
+        let base: Vec<_> = parts
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(i, _)| !extra.iter().any(|&(g, m)| g == *i || m == Some(*i)))
+            .map(|(_, p)| p)
+            .collect();
+        let mut keys = base.iter().map(|p| p.spec().key).collect::<Vec<_>>();
         keys.sort_unstable();
         let mut posts = vec![];
-        let stations = if let Some(row) = self.exact.get(&keys.join("/")) {
+        let mut stations = if let Some(row) = self.exact.get(&keys.join("/")) {
             row.iter().map(|&i| self.parts[i].clone()).collect()
         } else {
-            self.fit(h, parts, &mut posts)
+            self.fit(h, &base, &mut posts)
         };
+        // Mission rails in old authored kits also carry a rotating gun.
+        for p in &mut stations {
+            if self.weapons.contains_key(&p.key) && p.slot != "turret" {
+                p.slot = "turret".into();
+            }
+        }
+        if !extra.is_empty() {
+            self.outriggers(h, parts, extra, &mut stations, &mut posts);
+        }
         let mut bounds = Bounds::empty();
         for p in &stations {
             let b = self.bounds(p);
@@ -329,7 +348,7 @@ impl Catalog {
         // Add auxiliary loads to alternating port/starboard rail sockets.
         // The metal arm itself spans the inner attachment point and the bay.
         for &part in parts {
-            if left[part as usize] == 0 || part.hull().is_some() {
+            if left[part as usize] == 0 || part.hull().is_some() || part.gun().is_some() {
                 continue;
             }
             let key = part.spec().key;
@@ -372,6 +391,9 @@ impl Catalog {
                 left[part as usize] -= 1;
                 break;
             }
+        }
+        if let Some(&main) = parts.iter().find(|p| p.gun().is_some() && left[**p as usize] > 0) {
+            self.bearing(h, main, &mut positions, posts);
         }
         let clearance = positions
             .iter()

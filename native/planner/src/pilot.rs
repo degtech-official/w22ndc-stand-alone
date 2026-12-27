@@ -23,7 +23,10 @@ pub struct Pilot {
 
 fn exposed(v: &View, at: Pos) -> bool {
     v.contacts.iter().any(|c| {
-        c.visible && c.body.weapon.is_some_and(|w| w != Weapon::Aa) && c.body.at.range2(at) < sq(63000)
+        c.visible
+            && c.body.at.range2(at) < sq(63000)
+            && (c.body.weapon.is_some_and(|w| w != Weapon::Aa)
+                || c.secondary.iter().any(|a| a.attached && a.weapon != Weapon::Aa))
     })
 }
 

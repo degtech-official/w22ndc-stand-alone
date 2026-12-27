@@ -60,11 +60,23 @@ fn circle(p: &Pen, cam: &Camera, at: Pos, r: i64, ink: Color, s: f32) {
 }
 
 impl Battle {
-    pub(super) fn targetable(v: &View, u: &Unit, id: Id) -> bool {
-        match u.body.weapon {
-            None | Some(Weapon::Art) => false,
-            Some(Weapon::Aa) => v.radar.iter().any(|r| r.defense == u.body.id && r.unit == id),
-            _ => v.contact(id).is_some_and(|c| c.visible),
+    fn selected_mount(&self, u: &Unit, n: usize) -> bool {
+        match self.special {
+            Mode::Mount(id, number) => u.body.id == id && n == number,
+            _ => true,
+        }
+    }
+    pub(super) fn targetable(&self, v: &View, u: &Unit, id: Id) -> bool {
+        u.stations().any(|a| {
+            self.selected_mount(u, a.number) && a.barrel(u).is_some() && Self::can_engage(v, u, id, a.weapon)
+        })
+    }
+    fn can_engage(v: &View, u: &Unit, id: Id, w: Weapon) -> bool {
+        if w == Weapon::Aa {
+            v.radar.iter().any(|r| r.defense == u.body.id && r.unit == id)
+        } else {
+            v.contact(id)
+                .is_some_and(|c| c.visible && w.can_target(c.body.air && c.body.lift > 0))
         }
     }
 
@@ -101,8 +113,11 @@ impl Battle {
         let mut covered = 0usize;
         let mut ready = 0usize;
         let mut guide = None;
-        for u in self.units(v) {
-            let Some(w) = u.body.weapon else { continue };
+        for (u, a) in self.units(v).flat_map(|u| u.stations().map(move |a| (u, a))) {
+            if !self.selected_mount(u, a.number) || a.barrel(u).is_none() {
+                continue;
+            }
+            let w = a.weapon;
             if self.mode == Some(Op::Salvo) && w != Weapon::Art
                 || matches!(self.mode, Some(Op::Attack | Op::AttackMove)) && w == Weapon::Art
             {
@@ -112,11 +127,17 @@ impl Battle {
             let section = focus.map(|dest| {
                 // UI interpolation should not move the edge of a firing arc.
                 let d2 = u.body.at.range2(dest);
-                (d2.isqrt(), band(w, u.reach, d2, radius))
+                (d2.isqrt(), band(w, w.spec().reach, d2, radius))
             });
             let in_range = section.is_some_and(|(_, distance)| distance == Band::Inside);
-            let eligible = target.is_none_or(|id| w == Weapon::Art || Self::targetable(v, u, id));
-            let ink = if !eligible || u.rounds() == 0 || !u.online() || !u.linked {
+            let eligible = target.is_none_or(|id| {
+                if w == Weapon::Art {
+                    visible.is_some_and(|c| !c.body.air)
+                } else {
+                    Self::can_engage(v, u, id, w)
+                }
+            });
+            let ink = if !eligible || a.rounds(u) == 0 || !u.online() || !u.linked {
                 AMBER
             } else if in_range {
                 GREEN
@@ -124,7 +145,7 @@ impl Battle {
                 BLUE
             };
             if total < 6 {
-                circle(p, &self.cam, b.at, u.reach, ink, r.s);
+                circle(p, &self.cam, b.at, w.spec().reach, ink, r.s);
                 if w == Weapon::Art {
                     circle(p, &self.cam, b.at, INNER, AMBER, r.s)
                 }
@@ -132,27 +153,32 @@ impl Battle {
             if total == 0
                 && let Some((distance, part)) = section
             {
-                guide = Some((w, u, part, distance, eligible, ink))
+                guide = Some((w, a, u, part, distance, eligible, ink))
             }
             total += 1;
             covered += usize::from(in_range && eligible);
-            ready += usize::from(in_range && eligible && u.linked && u.online() && u.rounds() > 0);
+            ready += usize::from(in_range && eligible && u.linked && u.online() && a.rounds(u) > 0);
         }
-        let (Some((w, u, part, distance, eligible, mut ink)), Some(cursor)) = (guide, mouse) else {
+        let (Some((w, a, u, part, distance, eligible, mut ink)), Some(cursor)) = (guide, mouse) else {
             return;
         };
         let text = if total > 1 {
             ink = if ready > 0 { GREEN } else { AMBER };
-            format!("В пределах дальности  {covered}/{total}    ·    На связи с боезапасом  {ready}")
+            format!("Орудий в радиусе  {covered}/{total}    ·    На связи с боезапасом  {ready}")
         } else {
             let note = if !eligible {
-                "Нет захвата ПВО".to_string()
+                if w == Weapon::Aa {
+                    "Нет захвата ПВО"
+                } else {
+                    "Орудие только для наземных целей"
+                }
+                .to_string()
             } else if !u.linked {
                 "Нет связи".to_string()
             } else if !u.online() {
                 "Машина недоступна".to_string()
-            } else if u.rounds() == 0 {
-                if u.has(TaskKind::Reload) {
+            } else if a.rounds(u) == 0 {
+                if a.busy(u, TaskKind::Reload) {
                     "Смена магазина"
                 } else {
                     "Магазин пуст"
@@ -168,7 +194,7 @@ impl Battle {
             format!(
                 "{}  ·  Дальность {}  ·  {note}",
                 metres(distance),
-                reach_label(w, u.reach)
+                reach_label(w, w.spec().reach)
             )
         };
         let s = r.s;

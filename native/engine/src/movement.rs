@@ -183,7 +183,10 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         t.wait = Wait::Takeoff;
         return false;
     }
-    if t.attack_move && u.target != 0 && u.loaded {
+    if t.attack_move
+        && u.stations()
+            .any(|s| s.target != 0 && s.loaded && s.barrel(u).is_some())
+    {
         t.wait = Wait::Engaging;
         return false;
     }

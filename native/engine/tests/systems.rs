@@ -11,6 +11,9 @@ use w22_core::{
     world::World,
 };
 
+#[path = "systems/battery.rs"]
+mod battery;
+
 fn arena() -> World {
     let mut w = World::new(73, 2).unwrap();
     w.units.clear();

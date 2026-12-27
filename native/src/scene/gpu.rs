@@ -452,6 +452,11 @@ impl Gpu {
         true
     }
     #[cfg(test)]
+    pub(super) fn scene_size(&self) -> [u32; 2] {
+        self.screen.wh
+    }
+
+    #[cfg(test)]
     pub(super) fn read_scene(&self) -> Vec<u8> {
         read_rgba(&self.rs, self.screen.image.texture())
     }

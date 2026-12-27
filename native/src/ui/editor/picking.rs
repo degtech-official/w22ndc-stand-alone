@@ -12,9 +12,34 @@ pub(super) fn health_bar(p: &Pen<'_>, area: Rect, s: f32, n: i64) {
     );
     p.bar(r, n as f32 / 100., color);
 }
-fn slot_preview(p: &Pen<'_>, r: Rect, s: f32, kind: Part, k: Option<Item>, stock: bool) {
+fn slot_preview(
+    p: &Pen<'_>,
+    r: Rect,
+    s: f32,
+    kind: Part,
+    k: Option<Item>,
+    stock: bool,
+    marker: Option<(usize, bool)>,
+    missing: &str,
+) {
     let c = p.c;
-    p.art.part(&p.p, kind.key(), column(r, 4. * s, 43. * s));
+    if let Some((n, gun)) = marker {
+        let at = column(r, 3. * s, 42. * s).shrink2(vec2(0., 4. * s));
+        let color = if n == 1 { c.good } else { c.amber };
+        if gun {
+            p.label(at, &format!("№{n}"), color);
+        } else {
+            p.text(
+                at.center(),
+                Align2::CENTER_CENTER,
+                format!("№{n}"),
+                mono(12.5 * s),
+                color,
+            );
+        }
+    } else {
+        p.art.part(&p.p, kind.key(), column(r, 4. * s, 43. * s));
+    }
     let text = column(r, 52. * s, r.width() - 52. * s);
     let pp = &p.clip(text);
     pp.left(row(text, 3.8 * s, 18. * s), kind.name(), bold(12.7 * s), c.text);
@@ -29,7 +54,7 @@ fn slot_preview(p: &Pen<'_>, r: Rect, s: f32, kind: Part, k: Option<Item>, stock
             };
             format!("{} · {}{}", label_item(t), kilogram(t.grams), suffix)
         }
-        (None, true) => "Нужно выбрать экземпляр".into(),
+        (None, true) => missing.into(),
         _ => {
             if kind.hull().is_some() {
                 format!("{} · {}", kilogram(kind.spec().grams), "Основание")
@@ -47,11 +72,11 @@ fn slot_preview(p: &Pen<'_>, r: Rect, s: f32, kind: Part, k: Option<Item>, stock
 }
 
 impl Editor {
-    fn detail(&mut self, mode: Detail) {
+    pub(super) fn detail(&mut self, mode: Detail) {
         self.detail = mode;
         self.detail_y = 0.;
         self.term.clear();
-        if mode != Detail::Rows {
+        if !matches!(mode, Detail::Rows | Detail::Review) {
             self.editing = true
         }
     }
@@ -62,12 +87,19 @@ impl Editor {
         area: Rect,
         stock: Option<&View>,
         eval: &Evaluation,
-    ) {
+    ) -> Option<Part> {
         let s = p.s;
         let c = p.c;
+        if self.detail == Detail::Review {
+            if eval.problems.is_empty() {
+                self.detail = Detail::Rows;
+            } else {
+                return self.checklist(ui, p, area, eval);
+            }
+        }
         if self.detail != Detail::Rows {
             self.pick_part(ui, p, area, stock, eval);
-            return;
+            return None;
         }
         let title = row(area, 0., 30. * s);
         p.left(
@@ -80,19 +112,21 @@ impl Editor {
             bold(15.7 * s),
             c.text,
         );
-        let good = eval.choice.status.is_ok();
+        let good = eval.problems.is_empty();
         let badge = column(title, title.width() - 118. * s, 118. * s);
-        p.label(
+        if good {
+            p.label(badge, "Совместимо", c.good);
+        } else if p.button(
+            ui,
+            "review-draft",
             badge,
-            if good {
-                "Совместимо"
-            } else if eval.choice.missing.is_empty() {
-                "Черновик"
-            } else {
-                "Не хватает"
-            },
-            if good { c.good } else { c.amber },
-        );
+            "warn",
+            &format!("Проверить · {}", eval.problems.len()),
+            Kind::Normal,
+        ) {
+            self.detail(Detail::Review);
+            return None;
+        }
         let list = Rect::from_min_max(
             title.left_bottom() + vec2(0., 13. * s),
             area.max - vec2(0., 84. * s),
@@ -108,6 +142,9 @@ impl Editor {
                 c.soft,
             );
         }
+        let arms = w22_protocol::fitting::pairs(&self.draft.parts);
+        let complete = arms.iter().all(|(_, mag)| mag.is_some());
+        let mut primary = None;
         let mut action = None;
         let mut remove = None;
         for (i, &part) in self.draft.parts.iter().enumerate() {
@@ -124,9 +161,35 @@ impl Editor {
             let locked = self.locks.contains_key(&i);
             let block = if stock.is_some() { 181. } else { 77. };
             let label = column(line, 0., line.width() - block * s);
-            let hot = pp.hit(ui, ("row", i), label, true);
+            let marker = if arms.len() > 1 {
+                arms.iter()
+                    .enumerate()
+                    .find_map(|(n, &(gun, mag))| (gun == i || mag == Some(i)).then_some((n + 1, gun == i)))
+            } else {
+                None
+            };
+            let mut clickable = label;
+            if let Some((number, true)) = marker {
+                let badge = column(label, 0., 49. * s);
+                clickable.min.x = badge.right();
+                let text = if number == 1 {
+                    "Основное орудие. Защищено бронёй при её наличии"
+                } else if complete {
+                    "Орудие и магазин вынесены за броню. Нажмите, чтобы сделать орудие основным"
+                } else {
+                    "Поставьте магазины ко всем орудиям, чтобы сменить основное"
+                };
+                if pp
+                    .hit(ui, ("main-gun", number), badge, number > 1 && complete)
+                    .on_hover_text(text)
+                    .clicked()
+                {
+                    primary = Some(number - 1);
+                }
+            }
+            let hot = pp.hit(ui, ("row", i), clickable, true);
             if hot.hovered() || locked {
-                pp.p.rect_filled(line, 6. * s, if locked { c.focused } else { c.control });
+                pp.p.rect_filled(line, 1.5 * s, if locked { c.focused } else { c.control });
             }
             if hot.clicked() {
                 action = Some(if stock.is_some() {
@@ -135,7 +198,8 @@ impl Editor {
                     Detail::Replace(i)
                 })
             }
-            slot_preview(pp, label, s, part, item, stock.is_some());
+            let missing = eval.notes.get(i).map_or("", String::as_str);
+            slot_preview(pp, label, s, part, item, stock.is_some(), marker, missing);
             if stock.is_some() {
                 let left = line.width() - 174. * s;
                 let health = column(line, left, 53. * s);
@@ -182,6 +246,9 @@ impl Editor {
             }
             pp.line(line.left_bottom(), line.right_bottom(), c.rule);
         }
+        if let Some(i) = primary {
+            self.promote(i);
+        }
         if let Some(i) = remove {
             self.detach(i)
         }
@@ -220,7 +287,9 @@ impl Editor {
             }
             self.editing = true;
         }
-        let note = if stock.is_none() {
+        let note = if arms.len() > 1 {
+            "№1 — основное. Для смены нажмите номер другого орудия."
+        } else if stock.is_none() {
             "Номинальные размеры. Экземпляры выбираются в цехе."
         } else if self.draft.best {
             "Нажмите на деталь, чтобы закрепить её. Ресурс от 75%."
@@ -233,6 +302,7 @@ impl Editor {
             font(11.9 * s),
             c.muted,
         );
+        None
     }
 
     fn pick_part(&mut self, ui: &mut Ui, p: &Pen<'_>, area: Rect, stock: Option<&View>, eval: &Evaluation) {
@@ -344,10 +414,10 @@ impl Editor {
             let current = manual.is_some_and(|i| eval.choice.slots[i] == k)
                 || swap.is_some_and(|i| self.draft.parts[i] == kind);
             if current || hit.hovered() {
-                pp.p.rect_filled(line, 6. * s, if current { c.focused } else { c.control });
+                pp.p.rect_filled(line, 1.5 * s, if current { c.focused } else { c.control });
             }
             let text = column(line, 0., line.width() - 105. * s);
-            slot_preview(pp, text, s, kind, k, manual.is_some());
+            slot_preview(pp, text, s, kind, k, manual.is_some(), None, "");
             let right = column(line, line.width() - 97. * s, 58. * s);
             if let Some(item) = k {
                 health_bar(pp, right, s, item.condition)

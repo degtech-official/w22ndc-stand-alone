@@ -13,7 +13,7 @@ pub const fn rgb(v: u32) -> C {
 pub const DARK: C = rgb(0x111416);
 pub const STEEL: C = rgb(0x202529);
 pub const TITANIUM: C = rgb(0x41494d);
-pub const SILVER: C = rgb(0x929fa6);
+pub const SILVER: C = rgb(0xa0adb2);
 pub const WHITE: C = rgb(0xe9edeb);
 pub const SIGNAL: C = rgb(0xff3030);
 
@@ -41,7 +41,7 @@ pub fn title(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("display".into()))
 }
 pub fn display(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("brand".into()))
+    title(size)
 }
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
@@ -56,24 +56,19 @@ pub fn setup(ctx: &Context) {
         fonts.families.insert(family, vec![name.to_owned()]);
     };
     add(
-        "Golos",
+        "Manrope",
         FontFamily::Proportional,
-        include_bytes!("../../../assets/type/Golos-500.ttf"),
+        include_bytes!("../../../assets/type/Manrope-510.ttf"),
     );
     add(
-        "Golos 680",
+        "Manrope 660",
         FontFamily::Name("strong".into()),
-        include_bytes!("../../../assets/type/Golos-680.ttf"),
+        include_bytes!("../../../assets/type/Manrope-660.ttf"),
     );
     add(
-        "Golos 850",
+        "Manrope 780",
         FontFamily::Name("display".into()),
-        include_bytes!("../../../assets/type/Golos-850.ttf"),
-    );
-    add(
-        "Unbounded 700",
-        FontFamily::Name("brand".into()),
-        include_bytes!("../../../assets/type/Unbounded-700.ttf"),
+        include_bytes!("../../../assets/type/Manrope-780.ttf"),
     );
     add(
         "Plex",
@@ -123,13 +118,13 @@ impl Palette {
         if light {
             Self {
                 bg: WHITE,
-                panel: rgb(0xf9faf9),
-                field: rgb(0xe4e8e6),
+                panel: rgb(0xfafbfb),
+                field: rgb(0xe9eded),
                 control: C::WHITE,
                 raised: rgb(0xdce1df),
-                focused: rgb(0xd5dcda),
-                border: rgb(0xb7bfbb),
-                rule: rgb(0xd2d8d5),
+                focused: rgb(0xdfe6e7),
+                border: rgb(0xb6bfbf),
+                rule: rgb(0xd3dadb),
                 text: DARK,
                 soft: TITANIUM,
                 muted: rgb(0x505c60),
@@ -146,11 +141,11 @@ impl Palette {
                 bg: DARK,
                 panel: STEEL,
                 field: rgb(0x181c1e),
-                control: rgb(0x2a3033),
+                control: rgb(0x2a3135),
                 raised: rgb(0x303639),
-                focused: rgb(0x2d3337),
+                focused: rgb(0x353d40),
                 border: TITANIUM,
-                rule: rgb(0x343b3e),
+                rule: rgb(0x31383c),
                 text: WHITE,
                 soft: rgb(0xc0c9cb),
                 muted: SILVER,
@@ -168,7 +163,7 @@ impl Palette {
     // Tooltips, text selection and accessibility widgets share the painted UI palette.
     fn apply(self, style: &mut egui::Style) {
         let v = &mut style.visuals;
-        v.window_corner_radius = 6.into();
+        v.window_corner_radius = 2.into();
         v.window_fill = self.panel;
         v.panel_fill = self.bg;
         v.window_stroke = Stroke::new(1., self.border);
@@ -232,7 +227,7 @@ impl<'a> Pen<'a> {
     pub fn card(&self, r: Rect) {
         self.p.rect(
             r,
-            7. * self.s,
+            2. * self.s,
             self.c.panel,
             Stroke::new(1., self.c.border),
             StrokeKind::Inside,
@@ -290,7 +285,7 @@ impl<'a> Pen<'a> {
         self.p.line_segment([a, b], (1., c));
     }
     pub fn label(&self, r: Rect, label: &str, c: C) {
-        self.p.rect_filled(r, 4. * self.s, c.gamma_multiply(0.09));
+        self.p.rect_filled(r, 1. * self.s, c.gamma_multiply(0.09));
         self.text(r.center(), Align2::CENTER_CENTER, label, bold(12.5 * self.s), c);
     }
     pub fn hit(
@@ -311,7 +306,7 @@ impl<'a> Pen<'a> {
             if res.has_focus() && r.is_positive() {
                 self.p.rect_stroke(
                     r.expand(self.s),
-                    6. * self.s,
+                    2. * self.s,
                     Stroke::new((1.5 * self.s).max(1.25), self.c.text),
                     StrokeKind::Outside,
                 );
@@ -325,7 +320,7 @@ impl<'a> Pen<'a> {
         let c = self.c;
         if selected || hot {
             self.p
-                .rect_filled(row, 5. * self.s, if selected { c.focused } else { c.raised });
+                .rect_filled(row, 1. * self.s, if selected { c.focused } else { c.raised });
             if selected {
                 let edge = box_at(
                     row.left(),
@@ -333,10 +328,8 @@ impl<'a> Pen<'a> {
                     3. * self.s,
                     row.height() - 10. * self.s,
                 );
-                self.p.rect_filled(edge, self.s, c.brand);
+                self.p.rect_filled(edge, 0., c.brand);
             }
-        } else {
-            self.line(row.left_bottom(), row.right_bottom(), c.rule);
         }
     }
     pub fn paint_button(&self, r: Rect, k: Kind, hot: bool) {
@@ -344,13 +337,13 @@ impl<'a> Pen<'a> {
         let (bg, line) = match k {
             Kind::Primary => (c.brand, if hot { c.text } else { c.brand }),
             Kind::Quiet if !hot => (C::TRANSPARENT, C::TRANSPARENT),
-            Kind::Active => (if hot { c.raised } else { c.focused }, c.border),
+            Kind::Active => (if hot { c.raised } else { c.focused }, C::TRANSPARENT),
             Kind::Danger => (c.red.gamma_multiply(if hot { 0.15 } else { 0.07 }), c.red),
-            Kind::Disabled => (c.field, c.rule),
+            Kind::Disabled => (c.field, C::TRANSPARENT),
             _ if hot => (c.raised, c.muted),
-            _ => (c.control, c.border),
+            _ => (c.control, c.rule),
         };
-        let radius = (5. * self.s).min(r.height() * 0.18);
+        let radius = (1.5 * self.s).min(r.height() * 0.08);
         self.p
             .rect(r, radius, bg, Stroke::new(1., line), StrokeKind::Inside);
         if k == Kind::Active {

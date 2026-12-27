@@ -47,7 +47,7 @@ impl Select {
             Self::Harvesters => u.component(Part::Manipulator),
             Self::Damaged => u.body.hp < u.body.max_hp,
             Self::LowEnergy => u.energy * 4 < u.max_energy,
-            Self::EmptyMagazine => u.body.weapon.is_some() && u.rounds() == 0,
+            Self::EmptyMagazine => u.stations().any(|a| a.barrel(u).is_some() && a.rounds(u) == 0),
             Self::WithCargo => !u.cargo.is_empty(),
         }
     }

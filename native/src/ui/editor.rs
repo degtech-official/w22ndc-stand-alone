@@ -1,6 +1,8 @@
+mod diagnostics;
 mod library;
 mod picking;
 mod production;
+mod recycling;
 use super::*;
 use crate::scene::Renderer;
 use egui::{Color32, CursorIcon, Sense};
@@ -23,6 +25,7 @@ enum Tab {
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Detail {
     Rows,
+    Review,
     Add,
     Replace(usize),
     Manual(usize),
@@ -31,6 +34,7 @@ enum Detail {
 struct CacheKey {
     project: Blueprint,
     stock: Vec<Item>,
+    supply: Option<diagnostics::Supply>,
     tier: i64,
     locks: Locks,
 }
@@ -38,6 +42,9 @@ struct CacheKey {
 struct Evaluation {
     choice: Choice,
     actual: Vec<Item>,
+    problems: std::sync::Arc<[diagnostics::Problem]>,
+    shopping: Option<std::sync::Arc<[Part]>>,
+    notes: std::sync::Arc<[String]>,
 }
 impl Evaluation {
     fn new(project: &Blueprint, stock: Option<&View>, locks: &Locks) -> Self {
@@ -47,26 +54,41 @@ impl Evaluation {
             .enumerate()
             .map(|(i, &kind)| Item::new(kind, i as i64 + 1))
             .collect();
-        if let Some(v) = stock {
+        let (choice, actual) = if let Some(v) = stock {
             let choice = choose(project, &v.warehouse, v.tier, locks);
             let actual = nominal
                 .iter()
                 .enumerate()
                 .map(|(i, n)| choice.slots[i].unwrap_or(*n))
                 .collect();
-            Self { choice, actual }
+            (choice, actual)
         } else {
             let choice = Choice {
                 slots: nominal.iter().copied().map(Some).collect(),
                 missing: vec![],
                 status: measure(&nominal),
             };
-            Self {
-                choice,
-                actual: nominal,
-            }
+            (choice, nominal)
+        };
+        let mut eval = Self {
+            choice,
+            actual,
+            problems: Default::default(),
+            shopping: None,
+            notes: Default::default(),
+        };
+        if eval.choice.status.is_err() || !clean(&project.name, 40) {
+            diagnostics::explain(project, &mut eval, stock, locks);
         }
+        eval
     }
+}
+
+/// For presets opened directly from a collector, use the same repair list
+/// as the workshop. Exclude only the rows explicitly marked as surplus.
+pub(super) fn shopping_list(project: &Blueprint) -> Option<std::sync::Arc<[Part]>> {
+    w22_protocol::fitting::inspect(&project.parts).err()?;
+    Evaluation::new(project, None, &Locks::new()).shopping
 }
 
 pub(super) struct Editor {
@@ -90,6 +112,7 @@ pub(super) struct Editor {
     detail_y: f32,
     confirm: Option<String>,
     scrap: Option<Id>,
+    recycling: Option<recycling::Panel>,
     last_view: Option<String>,
     built: Option<u64>,
     scroll_parts: f32,
@@ -121,6 +144,7 @@ impl Editor {
             detail_y: 0.,
             confirm: None,
             scrap: None,
+            recycling: None,
             last_view: None,
             built: None,
             scroll_parts: 0.,
@@ -130,6 +154,7 @@ impl Editor {
         &self.draft
     }
     pub(super) fn show_project(&mut self) {
+        self.recycling = None;
         self.tab = Tab::Rig;
     }
     // Do not discard a personal draft or manual serial assignments just
@@ -171,12 +196,15 @@ impl Editor {
             self.locks.clear();
             self.cache = None;
             self.last_view = seed.map(str::to_owned);
+            self.recycling = None;
             self.selected = None;
             self.built = None;
         }
     }
     fn evaluate(&mut self, stock: Option<&View>) -> Evaluation {
+        let supply = stock.map(diagnostics::Supply::from);
         if let Some((key, value)) = &self.cache
+            && key.supply == supply
             && key.project == self.draft
             && key.locks == self.locks
             && key.tier == stock.map_or(-1, |v| v.tier)
@@ -185,6 +213,7 @@ impl Editor {
             return value.clone();
         }
         let key = CacheKey {
+            supply,
             project: self.draft.clone(),
             stock: stock.map(|v| v.warehouse.clone()).unwrap_or_default(),
             tier: stock.map_or(-1, |v| v.tier),
@@ -273,11 +302,48 @@ impl Editor {
         self.detail = Detail::Rows;
         self.editing = true;
     }
+    // Reorder only occupied weapon rows. Move the assigned serial with
+    // its part, even when two barrels share a calibre but not a magazine.
+    fn promote(&mut self, index: usize) {
+        let mut pairs = w22_protocol::fitting::pairs(&self.draft.parts);
+        if index == 0 || index >= pairs.len() || pairs.iter().any(|(_, m)| m.is_none()) {
+            return;
+        }
+        let primary = pairs.remove(index);
+        pairs.insert(0, primary);
+        let source: Vec<_> = pairs.iter().flat_map(|&(gun, mag)| [gun, mag.unwrap()]).collect();
+        let mut target = source.clone();
+        target.sort_unstable();
+        let parts = self.draft.parts.clone();
+        let locks = self.locks.clone();
+        for (old, new) in source.into_iter().zip(target) {
+            self.draft.parts[new] = parts[old];
+            self.locks.remove(&new);
+            if let Some(serial) = locks.get(&old) {
+                self.locks.insert(new, *serial);
+            }
+        }
+        self.editing = true;
+    }
     fn pick_lock(&mut self, i: usize, item: Id) {
         self.locks.retain(|_, v| *v != item);
         self.locks.insert(i, item);
         self.detail = Detail::Rows;
         self.editing = true;
+    }
+}
+
+// A second commander may reserve a serial between the preview and
+// acceptance. Explain that race without changing the open tab or draft.
+pub(super) fn refusal(code: &str) -> &'static str {
+    match code {
+        "RESERVED" | "MISSING" => {
+            "Склад изменился. Откройте «Что исправить» или соберите заново с доступными деталями"
+        }
+        "QUEUE" => "Очередь цеха заполнена. Дождитесь свободного места или отмените один из заказов",
+        "LIMIT" => "Достигнут лимит машин стороны с учётом уже заказанных",
+        "PRESS_LIMIT" => "Ударный пресс уже собран или заказан. Снимите его и детали механизма",
+        _ => messages::why(code),
     }
 }
 
@@ -322,7 +388,7 @@ fn tone(p: &Pen<'_>, score: i64) -> Color32 {
 
 impl Editor {
     pub(super) fn dismiss_detail(&mut self) -> bool {
-        if self.confirm.take().is_some() || self.scrap.take().is_some() {
+        if self.confirm.take().is_some() || self.scrap.take().is_some() || self.recycling.take().is_some() {
             true
         } else if self.detail != Detail::Rows {
             self.detail = Detail::Rows;
@@ -410,6 +476,7 @@ impl Editor {
                     },
                 ) {
                     self.tab = tab;
+                    self.recycling = None;
                     self.confirm = None;
                     self.scrap = None;
                 }
@@ -503,7 +570,7 @@ impl Client {
                 editor.shelf(ui, p, library, &local, stock);
             }
             let first = editor.evaluate(stock);
-            editor.rows(ui, p, right, stock, &first);
+            let wanted = editor.rows(ui, p, right, stock, &first);
             let value = editor.evaluate(stock);
             let q = self.profile.quality;
             let scene = self.scene.get_or_insert_with(|| {
@@ -583,14 +650,15 @@ impl Client {
                     }
                 }
                 let missing = crate::ui::stock::Available::from(&v.warehouse)
-                    .missing(&editor.draft.parts)
+                    .with_delivery(v)
+                    .missing(value.shopping.as_deref().unwrap_or(&editor.draft.parts))
                     .count();
                 let find = if compact {
                     "Найти"
                 } else {
                     "Найти детали"
                 };
-                if missing > 0
+                let find_all = missing > 0
                     && !v.eliminated
                     && p.button(
                         ui,
@@ -599,13 +667,12 @@ impl Client {
                         "filter",
                         &format!("{find}  ·  {missing}"),
                         Kind::Normal,
-                    )
-                {
-                    if self
-                        .battle
-                        .as_mut()
-                        .is_some_and(|b| b.open_filter(v, Some(&editor.draft)))
-                    {
+                    );
+                if !v.eliminated && (find_all || wanted.is_some()) {
+                    if self.battle.as_mut().is_some_and(|b| match wanted {
+                        Some(k) => b.find_part(v, k),
+                        None => b.open_filter(v, Some(&editor.draft)),
+                    }) {
                         source = true;
                     } else {
                         message = Some(("Для поиска нужен сборщик на связи".into(), true));
@@ -622,17 +689,32 @@ impl Client {
                 } else {
                     "Собрать"
                 };
+                let review = !value.problems.is_empty() && editor.built.is_none();
                 if p.button(
                     ui,
                     "build-once",
                     control(209., 209.),
-                    "plus",
-                    label,
-                    if filled { Kind::Primary } else { Kind::Disabled },
+                    if review { "warn" } else { "plus" },
+                    if review {
+                        "Что исправить"
+                    } else {
+                        label
+                    },
+                    if review {
+                        Kind::Normal
+                    } else if filled {
+                        Kind::Primary
+                    } else {
+                        Kind::Disabled
+                    },
                 ) {
-                    match value.choice.order(&editor.draft) {
-                        Ok(order) => send = Some(order),
-                        Err(why) => message = Some((messages::why(why).into(), true)),
+                    if review {
+                        editor.detail(Detail::Review);
+                    } else {
+                        match value.choice.order(&editor.draft) {
+                            Ok(order) => send = Some(order),
+                            Err(why) => message = Some((messages::why(why).into(), true)),
+                        }
                     }
                 }
                 if !editor.editing
@@ -811,6 +893,41 @@ mod tests {
         assert!(!order.items.contains(&50));
         editor.detach(old);
         assert_eq!(editor.locks.len(), first.assigned().len() - 1);
+    }
+    #[test]
+    fn promoting_a_gun_keeps_the_serial_locks_and_its_ammo() {
+        use Part::*;
+        let mut editor = Editor::new(&Profile::default());
+        editor.draft.parts = vec![
+            HullL,
+            GunLight,
+            AmmoAp,
+            GunMedium,
+            AmmoLight,
+            Cell,
+            GunPrecision,
+            AmmoMedium,
+        ];
+        editor.locks = Locks::from([(6, 307), (7, 308), (5, 201), (2, 445)]);
+        editor.promote(2);
+        assert_eq!(
+            editor.draft.parts,
+            [
+                HullL,
+                GunPrecision,
+                AmmoMedium,
+                GunLight,
+                AmmoLight,
+                Cell,
+                GunMedium,
+                AmmoAp
+            ]
+        );
+        assert_eq!(
+            editor.locks,
+            Locks::from([(1, 307), (2, 308), (5, 201), (7, 445)])
+        );
+        assert!(editor.editing);
     }
     #[test]
     fn drafts_report_missing_control_and_wrong_chassis() {

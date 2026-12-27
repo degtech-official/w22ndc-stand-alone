@@ -24,6 +24,7 @@ enum Tool {
     Module,
     Piece,
     Magazine,
+    Mount(usize),
     Blank,
 }
 impl Tool {
@@ -49,6 +50,7 @@ impl Tool {
             Self::Module => return ("focus", "По узлу", ""),
             Self::Piece => return ("pin", "По номеру", ""),
             Self::Magazine => return ("tray", "Выбрать БК", ""),
+            Self::Mount(_) => return ("focus", "Орудие", ""),
             Self::Blank => return ("", "", ""),
             Self::Home => return ("base", "Центр", ""),
         };
@@ -307,10 +309,17 @@ impl Battle {
                 list.push(t)
             }
         };
+        if self.selection.len() == 1
+            && let Some(u) = self.lead(v).filter(|u| !u.secondary.is_empty())
+        {
+            for a in u.stations() {
+                add(Mount(a.number));
+            }
+        }
         add(Details);
         if self
             .units(v)
-            .any(|u| u.body.weapon == Some(w22_protocol::catalog::Weapon::Precision))
+            .any(|u| u.has_weapon(w22_protocol::catalog::Weapon::Precision))
         {
             add(Module)
         }
@@ -569,7 +578,25 @@ impl Battle {
             let shortcut = custom
                 .and_then(|b| b.key.as_deref())
                 .unwrap_or_else(|| profile.key(key));
-            let name = if let Some(b) = custom {
+            let mount = if let Tool::Mount(n) = tool {
+                self.lead(v).and_then(|u| Some((u, u.station(n)?)))
+            } else {
+                None
+            };
+            let caption;
+            let name = if let Some((_, a)) = mount {
+                use w22_protocol::catalog::Weapon;
+                let kind = match a.weapon {
+                    Weapon::Light => "Лёгк.",
+                    Weapon::Medium => "Сред.",
+                    Weapon::Heavy => "Тяж.",
+                    Weapon::Precision => "Точн.",
+                    Weapon::Art => "Арт.",
+                    Weapon::Aa => "ПВО",
+                };
+                caption = format!("№{} {kind}", a.number);
+                &caption
+            } else if let Some(b) = custom {
                 b.label.as_str()
             } else if self.page > 0 && self.page + 1 >= pages && tool == Tool::More {
                 "Назад"
@@ -620,6 +647,10 @@ impl Battle {
                     }
                     active = self.mode == Some(op) && self.special == Mode::Normal
                         || count > 0 && self.units(v).filter(|u| usable(u, op)).all(|u| on(u, op));
+                }
+                Tool::Mount(n) => {
+                    disabled |= mount.is_none_or(|(u, a)| a.barrel(u).is_none());
+                    active = matches!(self.special,Mode::Mount(_,k) if n==k);
                 }
                 Tool::Personal(n) => active = self.custom == Some(n),
                 Tool::Chain => active = self.special == Mode::Relay,
@@ -743,6 +774,18 @@ impl Battle {
                     } else {
                         "Включить автосбор. Сборщики ищут ближайшую доступную кучу в поле зрения локаторов и учитывают фильтр.".into()
                     }
+                } else if let Some((u, a)) = mount {
+                    let what = if a.weapon == w22_protocol::catalog::Weapon::Art {
+                        "Указать точку залпа"
+                    } else {
+                        "Назначить отдельную цель"
+                    };
+                    format!(
+                        "№{} · {} · В магазине {}. {what}. Остальные орудия продолжат работу.",
+                        a.number,
+                        a.weapon.module().name(),
+                        a.rounds(u)
+                    )
                 } else if count > 0 && self.selection.len() > count {
                     format!("{}  ·  {} из {}", name, count, self.selection.len())
                 } else if let Some(b) = custom {
@@ -803,6 +846,19 @@ impl Battle {
                     Tool::Details => self.open_sheet(v, None, 0, out),
                     Tool::Altitude => self.open_sheet(v, Some(Move), 0, out),
                     Tool::Magazine => self.open_sheet(v, Some(Reload), 0, out),
+                    Tool::Mount(n) => {
+                        if let Some((u, a)) = mount {
+                            let which = Mode::Mount(u.body.id, n);
+                            let op = if a.weapon == w22_protocol::catalog::Weapon::Art {
+                                Salvo
+                            } else {
+                                Attack
+                            };
+                            self.custom = None;
+                            self.mode = (self.special != which).then_some(op);
+                            self.special = if self.mode.is_some() { which } else { Mode::Normal };
+                        }
+                    }
                     Tool::Chain | Tool::Module | Tool::Piece => {
                         let (op, flag) = match tool {
                             Tool::Chain => (Move, Mode::Relay),

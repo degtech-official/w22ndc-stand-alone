@@ -19,7 +19,15 @@ impl Stamp {
                     .iter()
                     .map(|u| {
                         (
-                            &u.parts, &u.systems, u.body.hp, u.body.aim, u.shot, u.loaded, u.mag, u.ready,
+                            &u.parts,
+                            &u.systems,
+                            u.body.hp,
+                            u.body.aim,
+                            u.shot,
+                            u.loaded,
+                            u.mag,
+                            u.ready,
+                            &u.secondary,
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -37,6 +45,7 @@ impl Stamp {
                             &p.queue,
                             &p.lines,
                             &p.recycler,
+                            &p.auto_scrap,
                             &p.reception,
                             p.metal,
                             p.electronics,

@@ -16,17 +16,20 @@ pub(super) fn available(u: &Unit) -> i64 {
 }
 
 pub(super) fn empty(u: &Unit) -> bool {
-    u.body.weapon.is_some()
-        && u.rounds() == 0
-        && !u.has(super::TaskKind::Reload)
-        && !u
-            .cargo
-            .iter()
-            .any(|k| k.kind.ammo() && carrying::field_stock(u, u, k.id).is_ok())
+    u.stations().any(|a| {
+        a.barrel(u).is_some()
+            && a.rounds(u) == 0
+            && !a.busy(u, super::TaskKind::Reload)
+            && !u
+                .cargo
+                .iter()
+                .any(|k| k.kind.ammo() && carrying::field_stock_for(u, u, k.id, Some(a.number)).is_ok())
+    })
 }
 
 pub(super) fn compatible(u: &Unit, kind: Part) -> bool {
-    u.body.weapon.is_some_and(|w| w.spec().ammo.contains(&kind))
+    u.stations()
+        .any(|a| a.weapon.spec().ammo.contains(&kind) && a.barrel(u).is_some())
 }
 
 pub(super) struct Load {

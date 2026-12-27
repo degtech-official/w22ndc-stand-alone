@@ -54,20 +54,20 @@ fn act(
         Stop => {
             release_drive(u);
             u.queue.clear();
-            u.target = 0;
+            u.clear_targets();
             u.auto_fire = false;
             u.held = true;
         }
         Cancel => {
             let t = u.queue.iter().find(|t| t.id == c.command).ok_or("ORDER")?;
-            let (cycle, fire) = (t.cycle, t.kind == TaskKind::Fire);
+            let (cycle, fire, station) = (t.cycle, t.kind == TaskKind::Fire, t.station);
             if cycle {
                 release_drive(u)
             }
             if fire {
-                u.target = 0;
+                u.target_for(station, 0);
                 u.auto_fire = false;
-                u.queue.retain(|t| !t.chase)
+                u.queue.retain(|t| !t.chase || t.station != station)
             }
             u.queue.retain(|t| t.id != c.command);
         }
@@ -92,8 +92,14 @@ fn act(
             if !on {
                 u.queue
                     .retain(|t| !(t.chase || kind == AutoFire && t.kind == TaskKind::Fire && t.automatic));
-                if !u.has(TaskKind::Fire) {
-                    u.target = 0
+                for number in 1..=1 + u.secondary.len() {
+                    if !u
+                        .queue
+                        .iter()
+                        .any(|t| t.kind == TaskKind::Fire && t.station == number)
+                    {
+                        u.target_for(number, 0);
+                    }
                 }
             }
         }
@@ -167,45 +173,99 @@ fn act(
             });
         }
         Attack => {
-            if u.body.weapon == Some(Weapon::Art) {
-                return Err("SALVO_POINT");
-            }
-            if u.body.weapon == Some(Weapon::Aa) {
-                if !radar {
-                    return Err("CONTACT");
-                }
-            } else if p.current(target).is_none() {
+            let contact = p.current(target);
+            if !radar && contact.is_none() {
                 return Err("CONTACT");
             }
             if c.target_part != 0
-                && (u.body.weapon != Some(Weapon::Precision)
-                    || !p.contacts.get(&target).is_some_and(|m| {
-                        m.visible
-                            && m.installed.iter().any(|k| {
-                                k.id == c.target_part
-                                    && k.condition > 0
-                                    && k.kind.hull().is_none()
-                                    && !matches!(k.kind, Part::Plate | Part::PlateLight)
-                            })
-                    }))
+                && !p.contacts.get(&target).is_some_and(|m| {
+                    m.visible
+                        && m.installed.iter().any(|k| {
+                            k.id == c.target_part
+                                && k.condition > 0
+                                && k.kind.hull().is_none()
+                                && !matches!(k.kind, Part::Plate | Part::PlateLight)
+                        })
+                })
             {
                 return Err("AIM_UNAVAILABLE");
             }
-            u.queue.retain(|t| t.kind != TaskKind::Fire && !t.chase);
-            if u.queue.len() >= 32 {
+            let airborne = contact.map_or(radar, |b| b.air && b.lift > 0);
+            let mut reason = "NO_GUN";
+            let mut selected = Vec::new();
+            for a in u
+                .stations()
+                .filter(|a| c.station.is_none_or(|n| n == a.number) && a.barrel(u).is_some())
+            {
+                if c.target_part != 0 && a.weapon != Weapon::Precision {
+                    reason = "AIM_UNAVAILABLE";
+                } else if a.weapon == Weapon::Art {
+                    if reason == "NO_GUN" {
+                        reason = "SALVO_POINT";
+                    }
+                } else if !a.weapon.can_target(airborne) {
+                    reason = if airborne { "GROUND_TARGET" } else { "AIR_TARGET" };
+                } else if if a.weapon == Weapon::Aa {
+                    radar
+                } else {
+                    contact.is_some()
+                } {
+                    selected.push(a.number);
+                } else {
+                    reason = "CONTACT";
+                }
+            }
+            if selected.is_empty() {
+                return Err(reason);
+            }
+            // Validate the entire battery before replacing existing orders.
+            // A ground attack cannot interrupt an independently tracked plane.
+            let keep = |t: &Task| !((t.kind == TaskKind::Fire || t.chase) && selected.contains(&t.station));
+            if u.queue.iter().filter(|t| keep(t)).count() + selected.len() > 32 {
                 return Err("QUEUE");
             }
-            u.target = target;
+            u.queue.retain(keep);
             u.auto_fire = true;
-            let mut task = Task::new(TaskKind::Fire).at(target);
-            task.automatic = false;
-            task.work = Work::from_order(c);
-            p.assign(u, task)?;
+            for number in selected {
+                u.target_for(number, target);
+                let mut task = Task::new(TaskKind::Fire).at(target);
+                task.station = number;
+                add(p, u, task)?;
+            }
         }
-        Pulse | Salvo | Service => {
-            let mut t = Task::new(match kind {
+        Salvo => {
+            let point = c.point().ok_or("POINT")?;
+            if !(sq(36000)..=sq(106000)).contains(&u.body.at.range2(point)) {
+                return Err("RANGE");
+            }
+            let guns: Vec<_> = u
+                .stations()
+                .filter(|a| {
+                    a.weapon == Weapon::Art
+                        && c.station.is_none_or(|n| a.number == n)
+                        && a.barrel(u).is_some()
+                })
+                .collect();
+            if guns.is_empty() {
+                return Err("NO_GUN");
+            }
+            if guns.iter().all(|a| a.busy(u, TaskKind::Salvo)) {
+                return Err("BUSY");
+            }
+            let free: Vec<_> = guns.into_iter().filter(|a| !a.busy(u, TaskKind::Salvo)).collect();
+            if u.queue.len() + free.len() > 32 {
+                return Err("QUEUE");
+            }
+            for a in free {
+                let mut t = Task::new(TaskKind::Salvo);
+                t.station = a.number;
+                t.to = Some(point);
+                add(p, u, t)?;
+            }
+        }
+        Pulse | Service => {
+            let t = Task::new(match kind {
                 Pulse => TaskKind::Pulse,
-                Salvo => TaskKind::Salvo,
                 _ => TaskKind::Service,
             });
             match kind {
@@ -216,16 +276,6 @@ fn act(
                     if !crate::operations::mechanism(u) {
                         return Err("MECHANISM");
                     }
-                }
-                Salvo => {
-                    if u.body.weapon != Some(Weapon::Art) {
-                        return Err("NO_GUN");
-                    }
-                    let point = c.point().ok_or("POINT")?;
-                    if !(sq(36000)..=sq(106000)).contains(&u.body.at.range2(point)) {
-                        return Err("RANGE");
-                    }
-                    t.to = Some(point)
                 }
                 _ => {
                     if !u.body.air || !p.near(u) {
@@ -246,19 +296,55 @@ fn act(
             }
             add(p, u, t)?;
         }
-        Reload | Scan => {
-            let task = if kind == Scan {
-                TaskKind::Scan
-            } else {
-                TaskKind::Reload
-            };
-            if kind == Scan && !u.component(Part::Locator) {
-                return Err("NO_LOCATOR");
-            }
-            if u.has(task) {
+        Reload => {
+            let mut t = Task::new(TaskKind::Reload);
+            let candidates = u
+                .stations()
+                .filter(|a| c.station.is_none_or(|n| n == a.number) && a.barrel(u).is_some());
+            if c.item != 0
+                && u.queue
+                    .iter()
+                    .any(|q| q.kind == TaskKind::Reload && q.work.item == c.item)
+            {
                 return Err("BUSY");
             }
-            add(p, u, Task::new(task))?;
+            let incoming = u.cargo.iter().chain(&p.warehouse).find(|p| p.id == c.item);
+            let mut busy = false;
+            let station = candidates
+                .filter(|a| {
+                    if incoming.is_some_and(|m| !a.weapon.spec().ammo.contains(&m.kind)) {
+                        return false;
+                    }
+                    if a.busy(u, TaskKind::Reload) {
+                        busy = true;
+                        return false;
+                    }
+                    true
+                })
+                .min_by_key(|a| {
+                    let empty = a.rounds(u) == 0;
+                    let supply = incoming.is_some()
+                        || w22_protocol::carrying::depot_stock_for(&p.warehouse, u, 0, a.number).is_ok();
+                    (!supply, !empty, a.rounds(u), a.number)
+                })
+                .ok_or(if busy {
+                    "BUSY"
+                } else if incoming.is_some() {
+                    "NO_AMMO"
+                } else {
+                    "NO_GUN"
+                })?;
+            t.station = station.number;
+            add(p, u, t)?;
+        }
+        Scan => {
+            if !u.component(Part::Locator) {
+                return Err("NO_LOCATOR");
+            }
+            if u.has(TaskKind::Scan) {
+                return Err("BUSY");
+            }
+            add(p, u, Task::new(TaskKind::Scan))?;
         }
         DetachTrain => {
             if u.body.trailer.is_none() {
@@ -399,7 +485,7 @@ impl World {
                     t
                 }
             });
-            let radar = unit.body.weapon == Some(Weapon::Aa)
+            let radar = unit.has_weapon(Weapon::Aa)
                 && self
                     .defenses
                     .iter()
@@ -458,11 +544,31 @@ impl World {
     }
 }
 
+// The same weapon channels are used for commander arbitration and for
+// scheduling. A command without a station applies to all eligible mounts.
+pub(crate) fn devices(kind: TaskKind, station: Option<usize>) -> u32 {
+    const LIMIT: usize = w22_protocol::catalog::Hull::L.gun_limit();
+    let base = match kind {
+        TaskKind::Fire | TaskKind::Salvo => 16,
+        TaskKind::Reload => 16 + LIMIT,
+        _ => return kind.devices().into(),
+    };
+    // A window can see a malformed order before the rule validator does.
+    match station {
+        Some(n) if (1..=LIMIT).contains(&n) => 1 << (base + n - 1),
+        Some(_) => 0,
+        None => ((1 << LIMIT) - 1) << base,
+    }
+}
+
 // One FIFO per drone, not one global serial queue. An operation that uses
 // two machines takes both reservations or neither. Earlier waiters retain
 // their places; devices they do not need continue independently.
 pub fn schedule(units: &mut [Unit]) {
-    let mut used = vec![0u16; units.len()];
+    // Each head and magazine owns a different device. Using the carrier's
+    // arm or receiving a replacement still reserves the shared equipment.
+    let magazines = devices(TaskKind::Reload, None);
+    let mut used = vec![0u32; units.len()];
     let mut pending = Vec::new();
     for (i, u) in units.iter().enumerate() {
         for (q, t) in u.queue.iter().enumerate() {
@@ -472,13 +578,13 @@ pub fn schedule(units: &mut [Unit]) {
     pending.sort_unstable();
     for (_, _, i, q) in pending {
         let t = &units[i].queue[q];
-        let mut mask = t.kind.devices();
+        let mut mask = devices(t.kind, Some(t.station));
         if t.kind == TaskKind::Reload && units[i].cargo.iter().any(|k| k.id == t.work.item) {
             mask |= 16
         }
         let other_mask = match t.kind {
-            TaskKind::Supply => 4 | 32,
-            TaskKind::Repair | TaskKind::Refit => 16 | 32 | 4,
+            TaskKind::Supply => magazines | 32,
+            TaskKind::Repair | TaskKind::Refit => 16 | 32 | magazines,
             TaskKind::Handoff | TaskKind::PassRaw => 16 | 32,
             _ => 0,
         };

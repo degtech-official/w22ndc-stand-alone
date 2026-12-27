@@ -283,7 +283,8 @@ impl Editor {
             totals.area as f32 / limit.max(1) as f32,
             color,
         );
-        let mut info = match result.choice.status {
+        let info = match result.choice.status {
+            _ if !result.problems.is_empty() => result.problems[0].text.clone(),
             Ok(kit) => format!(
                 "{} · Класс {:?} · {} деталей",
                 if kit.air {
@@ -298,25 +299,19 @@ impl Editor {
             ),
             Err(code) => messages::why(code).to_owned(),
         };
-        if result.choice.status == Err("MISSING") {
-            let absent = result
-                .choice
-                .missing
-                .iter()
-                .take(3)
-                .map(|p| p.name())
-                .collect::<Vec<_>>();
-            info = if self.draft.best {
-                format!("Нужны {}", absent.join(", "))
-            } else {
-                "Выберите экземпляры со склада вручную".into()
-            };
+        let notice = row(area, top + 102. * s, 57. * s);
+        if !result.problems.is_empty()
+            && p.hit(ui, "why-assembly", notice, true)
+                .on_hover_text("Показать весь список и варианты исправления")
+                .clicked()
+        {
+            self.detail(Detail::Review);
         }
         p.paragraph(
-            row(area, top + 103. * s, 56. * s),
+            notice,
             info,
             font(12.5 * s),
-            if result.choice.status.is_ok() {
+            if result.problems.is_empty() {
                 c.soft
             } else {
                 c.amber

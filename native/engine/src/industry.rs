@@ -67,6 +67,10 @@ impl Player {
         {
             self.originals.push(kind)
         }
+        if job.automatic {
+            // Cancelling must not immediately reselect the same item.
+            self.auto_scrap.on = false;
+        }
         self.metal += job.metal;
         self.electronics += job.electronics;
         self.release(job.items);
@@ -75,6 +79,21 @@ impl Player {
     }
     pub fn produce(&mut self, tick: i64, c: &Order, active: usize) -> Check {
         use Op::*;
+        if c.op == AutoScrap {
+            c.check()?;
+            if let Some(on) = c.on {
+                self.auto_scrap.on = on;
+            }
+            if let Some(n) = c.threshold {
+                self.auto_scrap.threshold = n;
+            }
+            if let Some(kinds) = &c.exclude {
+                self.auto_scrap.exclude.clone_from(kinds);
+                self.auto_scrap.exclude.sort_unstable();
+            }
+            self.event(tick, "AUTO_SCRAP", 0);
+            return Ok(());
+        }
         if c.op == CancelJob {
             return self.cancel(tick, c.job);
         }
@@ -93,6 +112,7 @@ impl Player {
             total: 0,
             remaining: 0,
             blocked: false,
+            automatic: false,
         };
         let pending = || self.jobs().filter(|j| j.op == c.op).count();
         match c.op {
@@ -217,7 +237,32 @@ impl Player {
         units.push(unit);
     }
 
+    fn recycle_idle(&mut self, tick: i64) {
+        if !self.auto_scrap.on
+            || tick % BATCH != 1
+            || !self
+                .recycler
+                .as_ref()
+                .is_some_and(|l| l.job.is_none() && tick >= l.until)
+            || self.queue.iter().any(|j| matches!(j.op, Op::Scrap | Op::Make))
+        {
+            return;
+        }
+        if let Some(item) = self.auto_scrap.candidate(&self.warehouse).map(|p| p.id) {
+            // Reserve exactly one free serial, using the manual order's costing
+            // and completion path. Later arrivals are considered at the next idle slot.
+            let order = Order {
+                item,
+                ..Order::new(Op::Scrap)
+            };
+            if self.produce(tick, &order, 0).is_ok() {
+                self.queue.last_mut().expect("queued scrap").automatic = true;
+            }
+        }
+    }
+
     fn work(&mut self, tick: i64, units: &mut Vec<Unit>, parked: &[Trailer]) -> bool {
+        self.recycle_idle(tick);
         let n = self.lines.len();
         let recycler = self.recycler.is_some();
         let mut expanded = false;

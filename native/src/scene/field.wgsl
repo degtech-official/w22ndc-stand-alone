@@ -226,6 +226,38 @@ fn scatter(point:vec3f)->vec3f{
         c=vec3f(0.062,0.066,0.065)*(0.80+0.34*grain_level-0.56*seam+0.92*trim-0.58*collar+1.24*fastener);
         rough=0.74-0.23*trim-0.30*fastener;metal=0.42;
     }else{
+        // Sealed pre-war lift. Project the same scanned aggregate on
+        // horizontal and vertical faces in metres. The ageing stays fixed
+        // when the camera moves. Reserve 9 for concrete, 10 for steel.
+        if k>8.5 && k<10.5 {
+            let steel=k>9.5;
+            let top=abs(n.y)>0.7;
+            let wall=select(f.world.xy,f.world.zy,abs(n.x)>0.7);
+            let xy=select(wall,f.world.xz,top);
+            let a=abs(f.local);
+            let rim=max(min(a.x,a.y),min(max(a.x,a.y),a.z));
+            let edge=smoothstep(0.469,0.499,rim);
+            let toe=select(smoothstep(-1.4,1.3,f.local.y),1.,top);
+            metal=select(0.03,0.54,steel);
+            rough=select(0.86,0.54,steel);
+            c*=select(0.81+0.29*toe,0.96,top)*(1.+edge*select(-0.19,0.26,steel));
+            if materials>0.5 {
+                let px=max(scene.volume.x,0.001);
+                let lod=log2(px*1024.);
+                let dirt=textureSampleLevel(silt,grain,xy*vec2f(0.096,0.075),lod-3.49);
+                let fines=textureSampleLevel(silt,grain,xy*0.473,lod-1.08);
+                let run=textureSampleLevel(silt,grain,xy*vec2f(0.198,0.025),lod-2.6);
+                let st=select(0.67*run.a+0.33*dirt.a,dirt.a,top);
+                let grit=fines.a-0.486;
+                let weather=(dirt.r-0.5)*1.21+grit*0.72+(st-0.48)*0.63;
+                c*=1.+weather*select(0.86,0.56,steel);
+                let patina=smoothstep(0.66,0.86,st+0.15*edge+grit*0.44);
+                c=mix(c,select(vec3f(0.14,0.118,0.099),vec3f(0.222,0.086,0.033),steel),0.66*patina);
+                let bump=(fines.gb-vec2f(0.465,0.53))*select(0.72,0.27,steel);
+                n=normalize(n+select(vec3f(bump,bump.y),vec3f(bump.x,0.,bump.y),top));
+                rough=clamp(rough+weather*0.28-0.18*edge,0.245,0.946);
+            }
+        }
         if k>7.05 && k<7.5 && n.y>0.792 {
             // Five pairs of precast slabs per lane. All edge distances and
             // paint widths below are in metres, with a pixel-wide falloff.

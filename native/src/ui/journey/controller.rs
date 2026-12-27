@@ -277,3 +277,92 @@ pub(super) fn exercise(s: &mut Session, bin: &Path) {
     s.wait("replay", |c| c.sessions.show_report && c.reel.is_none());
     s.capture("59-mcp-replay");
 }
+
+/// Same machine and pair of magazines as the mouse scenario, in the same
+/// training match. Use the actual stdio adapter and the player's consent UI.
+pub(super) fn battery(s: &mut Session, bin: &Path, id: Id, goal: Pos) {
+    use w22_protocol::catalog::{Part::*, defaults};
+    let mut mcp = Adapter::start(bin);
+    let handshake = mcp.request(s, "initialize", json!({}));
+    assert_eq!(handshake["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+    s.click("ai-hud");
+    s.page(Page::Assistant);
+    s.click(("granted", 0usize));
+    assert_eq!(s.app.ai.state.role, Role::Advisor);
+    let catalog = mcp.tool(s, "list_parts", json!({}));
+    let parts = catalog["data"]["parts"].as_array().unwrap();
+    let part = |kind: Part| parts.iter().find(|p| p["kind"] == json!(kind)).unwrap();
+    for (h, n) in [(HullXs, 1), (HullS, 2), (HullM, 3), (HullL, 5)] {
+        assert_eq!(part(h)["frame"]["guns"], n);
+    }
+    for kind in [GunLight, GunMedium, GunPrecision, GunHeavy, AntiAir, Art] {
+        assert_eq!(part(kind)["targets"]["air"], matches!(kind, GunLight | AntiAir));
+    }
+    let mut kit = defaults()[3].parts.clone();
+    kit.remove(5);
+    kit.extend([RightMedium, AntiAir]);
+    let plan = mcp.tool(s, "plan_assembly", json!({"parts":kit}));
+    let result = &plan["data"]["result"];
+    assert_eq!(
+        result["issues"],
+        json!([
+            {"reason":"excess","kind":"right-medium","count":1},
+            {"reason":"missing","kind":"motor-heavy","count":1},
+            {"reason":"magazine","gun":"anti-air","number":2}
+        ]),
+        "{plan}"
+    );
+    assert!(result["order"].is_null());
+
+    let units = mcp.tool(s, "observe_units", json!({}));
+    let u = units["data"]["result"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["body"]["id"] == id)
+        .unwrap();
+    assert_eq!(u["stations"][0]["number"], 1);
+    assert_eq!(u["stations"][0]["rounds"], 42);
+    assert_eq!(u["stations"][1]["exposed"], true);
+    assert_eq!(u["stations"][1]["rounds"], 5);
+    assert_eq!(u["totalRounds"], 47);
+    let policy = json!({"type":"autoScrap","on":true,"threshold":64,"exclude":["hull-l","cpu"]});
+    let now = units["data"]["tick"].clone();
+    let refused = mcp.tool(s, "send_orders", json!({"tick":now,"orders":[policy]}));
+    assert_eq!(refused["code"], "ROLE");
+    s.click(("granted", 1usize));
+    s.key(Key::Escape, false);
+    s.page(Page::Battle);
+    let scene = mcp.tool(s, "observe_side", json!({}));
+    let side = &scene["data"]["side"];
+    let right = side["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == id)
+        .unwrap();
+    assert_eq!(right["stations"][1]["mag"], u["stations"][1]["mag"]);
+    let send = mcp.tool(
+        s,
+        "send_orders",
+        json!({"tick":side["tick"],"orders":[policy,
+            {"type":"salvo","units":[id],"station":2,"x":goal.x,"y":goal.y}
+        ]}),
+    );
+    assert_eq!(send["ok"], true, "{send}");
+    s.wait("second barrel via stdio", |client| {
+        let v = client.view.as_ref().unwrap();
+        assert!(
+            v.tick - side["tick"].as_i64().unwrap() < 1800,
+            "the side did not receive both MCP orders"
+        );
+        v.unit(id).is_some_and(|u| u.secondary[0].shot == 2) && v.auto_scrap.on
+    });
+    let store = mcp.tool(s, "observe_workshop", json!({}));
+    let rule = &store["data"]["result"]["autoScrap"];
+    assert_eq!(rule["threshold"], 64);
+    assert_eq!(rule["exclude"], json!(["hull-l", "cpu"]));
+    let g = s.app.view.as_ref().unwrap().unit(id).unwrap();
+    assert_eq!(g.rounds(), 42);
+    assert_eq!(g.secondary[0].rounds(g), 4);
+}

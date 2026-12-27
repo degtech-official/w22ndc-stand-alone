@@ -15,88 +15,102 @@ use w22_protocol::{
     state::*,
 };
 
-fn eligible(w: Weapon, v: Body) -> bool {
-    match w {
-        Weapon::Aa => v.air && v.lift > 0,
-        Weapon::Art => !v.air || v.lift == 0,
-        _ => true,
-    }
-}
-fn barrel(u: &Unit) -> Option<Item> {
-    u.parts.iter().find(|k| k.id == u.gun && k.condition > 0).copied()
-}
-use w22_protocol::carrying::{depot_stock, field_stock, magazine};
+use w22_protocol::{
+    armament::Station,
+    carrying::{depot_stock_for, field_stock_for, magazine_for},
+};
 
-fn automatic(p: &Player, u: &Unit) -> Option<Id> {
+fn eligible(w: Weapon, v: Body) -> bool {
+    w.can_target(v.air && v.lift > 0)
+}
+
+fn automatic(p: &Player, u: &Unit, a: Station) -> Option<Id> {
     if u.component(Part::Manipulator)
-        && let Some(k) = u.cargo.iter().find(|k| field_stock(u, u, k.id).is_ok())
+        && let Some(k) = u.cargo.iter().find(|k| {
+            !u.queue
+                .iter()
+                .any(|t| t.kind == TaskKind::Reload && t.work.item == k.id)
+                && field_stock_for(u, u, k.id, Some(a.number)).is_ok()
+        })
     {
         return Some(k.id);
     }
     if p.near(u) {
-        return depot_stock(&p.warehouse, u, 0).ok().map(|k| k.id);
+        return depot_stock_for(&p.warehouse, u, 0, a.number).ok().map(|k| k.id);
     }
     None
 }
 
 pub(crate) fn mount(u: &mut Unit, index: usize, next: Item) {
+    let mut a = u
+        .stations()
+        .find(|s| s.mag == u.parts[index].id)
+        .expect("paired magazine");
     u.parts[index] = next;
-    u.mag = next.id;
-    u.loaded = false;
-    u.feed = 0;
+    a.mag = next.id;
+    a.loaded = false;
+    a.feed = 0;
+    u.write_station(a);
 }
 
 pub fn prepare(tick: i64, p: &mut Player, u: &mut Unit, guard: Option<Body>, field: &Field) {
-    let Some(w) = u.body.weapon else { return };
-    if u.energy == 0 || barrel(u).is_none() {
+    if u.energy == 0 || u.body.weapon.is_none() {
         return;
     }
-    let current = u.magazine().copied();
-    if !u.has(TaskKind::Reload) {
-        if let Some(m) = current.filter(|m| m.rounds > 0) {
-            if !u.loaded {
-                if u.feed == 0 {
-                    u.feed = div(w.spec().cycle * 27, m.condition.max(25))
+    for number in 1..=1 + u.secondary.len() {
+        let Some(mut a) = u.station(number).filter(|a| a.barrel(u).is_some()) else {
+            continue;
+        };
+        let w = a.weapon;
+        if !a.busy(u, TaskKind::Reload) {
+            if let Some(m) = a.magazine(u).filter(|m| m.rounds > 0) {
+                if !a.loaded {
+                    if a.feed == 0 {
+                        a.feed = div(w.spec().cycle * 27, m.condition.max(25));
+                    }
+                    a.feed -= 1;
+                    a.loaded = a.feed <= 0;
+                    u.write_station(a);
                 }
-                u.feed -= 1;
-                if u.feed <= 0 {
-                    u.loaded = true
-                }
+            } else if let Some(id) = automatic(p, u, a) {
+                let mut task = Task::new(TaskKind::Reload);
+                task.station = number;
+                task.work.item = id;
+                let _ = p.assign(u, task);
             }
-        } else if let Some(id) = automatic(p, u) {
-            let mut task = Task::new(TaskKind::Reload);
-            task.work.item = id;
+        }
+        if matches!(w, Weapon::Aa | Weapon::Art)
+            || !u.linked
+            || !u.auto_fire
+            || tick % BATCH != 0
+            || a.busy(u, TaskKind::Fire)
+            || a.rounds(u) == 0
+        {
+            continue;
+        }
+        let next = p
+            .contacts
+            .values()
+            .filter(|c| {
+                c.visible && c.seen == p.observed && eligible(w, c.body) && c.body.riding != u.body.id
+            })
+            .map(|c| c.body)
+            .filter(|v| u.body.at.range2(v.at) <= sq(w.spec().reach + v.radius) && field.visible(u.body, *v))
+            .min_by_key(|v| {
+                let priority = if guard.is_some_and(|b| b.at.range2(v.at) < sq(32000)) {
+                    0
+                } else if v.weapon.is_some() {
+                    1
+                } else {
+                    2
+                };
+                (priority, u.body.at.range2(v.at), v.id)
+            });
+        if let Some(v) = next {
+            let mut task = Task::new(TaskKind::Fire).at(v.id);
+            task.station = number;
             let _ = p.assign(u, task);
         }
-    }
-    if matches!(w, Weapon::Aa | Weapon::Art)
-        || !u.linked
-        || !u.auto_fire
-        || u.has(TaskKind::Fire)
-        || u.rounds() == 0
-        || tick % BATCH != 0
-    {
-        return;
-    }
-    let targets = p
-        .contacts
-        .values()
-        .filter(|c| c.seen == p.observed && eligible(w, c.body))
-        .map(|c| c.body);
-    let next = targets
-        .filter(|v| u.body.at.range2(v.at) <= sq(u.reach + v.radius) && field.visible(u.body, *v))
-        .min_by_key(|v| {
-            let priority = if guard.is_some_and(|b| b.at.range2(v.at) < sq(32000)) {
-                0
-            } else if v.weapon.is_some() {
-                1
-            } else {
-                2
-            };
-            (priority, u.body.at.range2(v.at), v.id)
-        });
-    if let Some(v) = next {
-        let _ = p.assign(u, Task::new(TaskKind::Fire).at(v.id));
     }
 }
 
@@ -104,9 +118,9 @@ pub fn reload(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task) -> bool {
     let id = if t.started < 0 { t.work.item } else { t.from };
     let own = u.cargo.iter().any(|k| k.id == id);
     let next = if own {
-        field_stock(u, u, id)
+        field_stock_for(u, u, id, Some(t.station))
     } else if p.near(u) {
-        depot_stock(&p.warehouse, u, id)
+        depot_stock_for(&p.warehouse, u, id, t.station)
     } else {
         Err("WORKSHOP")
     };
@@ -124,7 +138,7 @@ pub fn reload(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task) -> bool {
         if t.left > 0 {
             return Ok(false);
         }
-        let (i, old) = magazine(u, next, own)?;
+        let (i, old) = magazine_for(u, next, own, t.station)?;
         let location = if own { &mut u.cargo } else { &mut p.warehouse };
         location.retain(|p| p.id != next.id);
         if old.rounds > 0 {
@@ -174,6 +188,7 @@ impl World {
                 at,
                 end: at,
                 source: 0,
+                station: 0,
                 hit,
                 start_z: 0,
                 end_z: 0,
@@ -184,12 +199,12 @@ impl World {
         &mut self.effects.last_mut().unwrap().effect
     }
 
-    fn launch(&mut self, i: usize, v: Body, focus: Id, condition: i64) {
+    fn launch(&mut self, i: usize, v: Body, focus: Id, condition: i64, mut a: Station) {
         let u = &mut self.units[i];
         let b = u.body;
-        let weapon = b.weapon.unwrap();
-        let ap = u.magazine().unwrap().kind == Part::AmmoAp;
-        u.shot += 1;
+        let weapon = a.weapon;
+        let ap = a.magazine(u).unwrap().kind == Part::AmmoAp;
+        a.shot += 1;
         let flight = div(b.at.dist(v.at), 5200).max(1);
         let impact = v.at;
         self.shots.push(Projectile {
@@ -204,16 +219,18 @@ impl World {
             due: self.tick + flight,
             impact,
         });
-        u.loaded = false;
+        a.loaded = false;
         u.systems.flare_until = 0;
-        u.parts.iter_mut().find(|k| k.id == u.mag).unwrap().rounds -= 1;
-        u.body.shot_tick = self.tick;
-        u.shot_point = Some(impact);
-        u.ready = self.tick + weapon.spec().cycle;
+        u.parts.iter_mut().find(|k| k.id == a.mag).unwrap().rounds -= 1;
+        a.shot_tick = self.tick;
+        a.shot_point = Some(impact);
+        a.ready = self.tick + weapon.spec().cycle;
+        u.write_station(a);
         drain(u, 2400);
         let (z1, z2) = (self.field.altitude(b), self.field.altitude(v));
         let fx = self.flash(EffectKind::Shot, b.at, v.id);
         fx.source = b.id;
+        fx.station = a.number;
         fx.end = impact;
         fx.start_z = z1;
         fx.end_z = z2;
@@ -222,7 +239,11 @@ impl World {
     }
 
     pub fn fire(&mut self, i: usize, t: &mut Task) -> bool {
-        let lock = if self.units[i].body.weapon == Some(Weapon::Aa) {
+        let Some(mut a) = self.units[i].station(t.station) else {
+            return true;
+        };
+        let w = a.weapon;
+        let lock = if w == Weapon::Aa {
             self.defenses
                 .iter()
                 .find(|l| l.gun == self.units[i].body.id && l.plane == t.target)
@@ -233,7 +254,6 @@ impl World {
         let contact = lock.and_then(|_| self.live(t.target));
         let u = &mut self.units[i];
         let p = &mut self.players[u.body.side];
-        let Some(w) = u.body.weapon else { return true };
         if w == Weapon::Art {
             return true;
         }
@@ -249,27 +269,29 @@ impl World {
             })
         {
             p.event(self.tick, "AIM_UNAVAILABLE", u.body.id);
-            u.target = 0;
+            u.target_for(t.station, 0);
             return true;
         }
-        let (Some(mark), Some(gun)) = (target, barrel(u)) else {
+        let (Some(mark), Some(gun)) = (target, a.barrel(u).copied()) else {
             if !t.automatic {
                 p.event(self.tick, "CONTACT_LOST", u.body.id)
             }
-            u.target = 0;
-            u.queue.retain(|q| !q.chase);
+            u.target_for(t.station, 0);
+            u.queue.retain(|q| !q.chase || q.station != t.station);
             return true;
         };
-        u.target = t.target;
+        a.target = t.target;
+        u.target_for(t.station, t.target);
         if !u.linked {
             t.wait = Wait::Radio;
             return false;
         }
         let angle = bearing(mark.at.x - u.body.at.x, mark.at.y - u.body.at.y);
-        let diff = delta(u.body.aim, angle);
-        u.body.aim = turn(u.body.aim, angle, (20 * gun.condition).max(160));
+        let diff = delta(a.aim, angle);
+        a.aim = turn(a.aim, angle, (20 * gun.condition).max(160));
         if diff != 0 {
-            u.aim_tick = self.tick
+            a.aim_tick = self.tick;
+            u.write_station(a);
         }
         if let Some(lock) = lock {
             if self.tick < lock.ready() {
@@ -284,19 +306,35 @@ impl World {
         let distance = u.body.at.dist(mark.at);
         let high = w == Weapon::Heavy
             && (self.field.altitude(mark) - self.field.altitude(u.body)) * 1000 > distance * 268;
-        let far = distance > u.reach + mark.radius;
+        let far = distance > w.spec().reach + mark.radius;
         let wall = !far && !self.field.visible(u.body, mark);
         if far || wall || high {
             t.wait = if wall { Wait::Cover } else { Wait::Range };
             if t.automatic {
-                u.target = 0;
+                u.target_for(t.station, 0);
                 return true;
             }
-            if !high && u.pursue && !u.held && u.program.is_none() && u.guard == 0 && !u.has(TaskKind::Move) {
+            // A short-range auxiliary must not drag a firing long-range
+            // weapon into close combat or override a player's route.
+            let lead = !u.stations().any(|other| {
+                other.number != a.number
+                    && other.target == mark.id
+                    && other.barrel(u).is_some()
+                    && other.rounds(u) > 0
+                    && other.weapon.spec().reach > w.spec().reach
+            });
+            if lead
+                && !high
+                && u.pursue
+                && !u.held
+                && u.program.is_none()
+                && u.guard == 0
+                && !u.has(TaskKind::Move)
+            {
                 let gap = if wall {
-                    div(u.reach, 3)
+                    div(w.spec().reach, 3)
                 } else {
-                    div(u.reach * 4, 5)
+                    div(w.spec().reach * 4, 5)
                 };
                 let goal = mark.at.towards(u.body.at, gap.min((distance - 3000).max(0)));
                 travel(
@@ -304,29 +342,30 @@ impl World {
                     u,
                     Task {
                         chase: true,
+                        station: t.station,
                         ..Task::travel(goal)
                     },
                 );
             }
             return false;
         }
-        u.queue.retain(|q| !q.chase);
-        if u.rounds() == 0 {
+        u.queue.retain(|q| !q.chase || q.station != t.station);
+        if a.rounds(u) == 0 {
             t.wait = Wait::EmptyMag;
-            if !u.has(TaskKind::Reload) && !t.warned {
+            if !a.busy(u, TaskKind::Reload) && !t.warned {
                 p.event(self.tick, "EMPTY_MAG", u.body.id);
                 t.warned = true
             }
             if t.automatic {
-                u.target = 0
+                u.target_for(t.station, 0)
             }
             return t.automatic;
         }
-        if !u.loaded || u.ready > self.tick || u.has(TaskKind::Reload) || u.energy == 0 {
+        if !a.loaded || a.ready > self.tick || a.busy(u, TaskKind::Reload) || u.energy == 0 {
             t.wait = Wait::Cycle;
             return false;
         }
-        if angle != u.body.aim || diff.abs() > 2000 {
+        if angle != a.aim || diff.abs() > 2000 {
             t.wait = Wait::Aim;
             return false;
         }
@@ -352,10 +391,11 @@ impl World {
             })
         {
             self.players[shooter.side].event(self.tick, "AIM_UNAVAILABLE", shooter.id);
-            self.units[i].target = 0;
+            self.units[i].target_for(t.station, 0);
+            self.units[i].queue.retain(|q| !q.chase || q.station != t.station);
             return true;
         }
-        self.launch(i, v, t.work.part, gun.condition);
+        self.launch(i, v, t.work.part, gun.condition, a);
         false
     }
 
@@ -406,12 +446,23 @@ impl World {
         };
         let damage = s.damage.max(1);
         let mut hp = v.hp;
+        let mut blasts = Vec::new();
         if v.is_center() {
             hp = (hp - damage).max(0);
             self.players[v.side].center.hp = hp;
         } else if let Ok(i) = self.units.binary_search_by_key(&v.id, |u| u.body.id) {
             let u = &mut self.units[i];
-            let loss = crate::impact::distribute(self.tick, &mut u.parts, damage, s.ap, s.precision, s.focus);
+            let loss = crate::impact::damage_unit(self.tick, u, damage, s.ap, s.precision, s.focus);
+            for det in &loss.detonations {
+                blasts.push(det.station);
+                self.players[v.side].note(
+                    self.tick,
+                    "DETONATION",
+                    v.id,
+                    det.damage,
+                    &format!("№{}", det.station),
+                );
+            }
             hp = (hp - loss.hull).max(0);
             u.systems.last_hit = Some(Hit {
                 hull: loss.hull.min(v.hp),
@@ -477,15 +528,18 @@ impl World {
             }
         }
         let z = self.field.altitude(v);
-        let fx = self.flash(
-            if hp == 0 {
+        if hp == 0 || blasts.is_empty() {
+            let kind = if hp == 0 {
                 EffectKind::Burst
             } else {
                 EffectKind::Hit
-            },
-            v.at,
-            v.id,
-        );
-        fx.start_z = z;
+            };
+            self.flash(kind, v.at, v.id).start_z = z;
+        }
+        for number in blasts {
+            let fx = self.flash(EffectKind::Detonation, v.at, v.id);
+            fx.station = number;
+            fx.start_z = z;
+        }
     }
 }

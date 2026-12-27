@@ -119,7 +119,7 @@ fn allowed(b: &Unit, kit: &[Item], new: Part) -> bool {
             Hull::L => n(new) <= 8,
             _ => false,
         },
-        _ if new.gun().is_some() => new.gun() == b.body.weapon && n(new) == 1,
+        _ if new.gun().is_some() => n(new) <= b.stations().filter(|a| Some(a.weapon) == new.gun()).count(),
         _ => n(new) == 1,
     }
 }
@@ -151,6 +151,16 @@ pub fn refit(a: &Unit, b: &Unit, w: Work) -> Check<Refit> {
         }
         if let Some(slot) = kit.iter_mut().find(|k| k.id == w.part) {
             *slot = v
+        } else if let Some(weapon) = v.kind.gun() {
+            let mount = b
+                .stations()
+                .find(|a| a.gun == 0 && a.weapon == weapon)
+                .ok_or("INCOMPATIBLE")?;
+            let next = b.stations().find(|a| a.number > mount.number && a.gun != 0);
+            let before = next
+                .and_then(|a| kit.iter().position(|k| k.id == a.gun))
+                .unwrap_or(kit.len());
+            kit.insert(before, v);
         } else {
             kit.push(v)
         }

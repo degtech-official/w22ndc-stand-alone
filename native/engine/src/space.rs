@@ -38,7 +38,8 @@ impl Field {
     }
     pub fn refresh(&mut self, players: &[Player]) {
         self.cover.clone_from(&self.map.rocks);
-        self.blocks.clone_from(&self.map.rocks);
+        self.cover.extend(self.map.shafts);
+        self.blocks.clone_from(&self.cover);
         for p in players {
             let center = Block::new(p.center.id, p.center.at, CENTER_RADIUS, CENTER_RADIUS, 7500);
             self.cover.extend([center, p.shop.hall]);

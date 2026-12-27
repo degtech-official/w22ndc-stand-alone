@@ -181,7 +181,7 @@ impl World {
         b.queue.clear();
         b.program = None;
         b.guard = 0;
-        b.target = 0;
+        b.clear_targets();
         b.auto_fire = false;
         b.held = false;
         b.pursue = true;

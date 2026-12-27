@@ -207,7 +207,13 @@ impl Battle {
                     )
                 }
             }
-            if let Some(target) = v.contact(u.target).filter(|c| c.visible) {
+            for a in u.stations() {
+                if a.target == 0 || u.stations().take(a.number - 1).any(|p| p.target == a.target) {
+                    continue;
+                }
+                let Some(target) = v.contact(a.target).filter(|c| c.visible) else {
+                    continue;
+                };
                 trail(
                     p,
                     cam.project(b.at, b.lift + b.height),
@@ -277,6 +283,39 @@ impl Battle {
             }
         }
         self.routes(v, p, frame, s);
+        let cursor = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|pos| r.area.contains(*pos));
+        for b in w22_companion::formation::visible_shafts(v, &cam.map) {
+            if !cam.contains(b.at, 12_000) {
+                continue;
+            }
+            let at = cam.project(b.at, b.h / 2);
+            let size = vec2(2. * b.w as f32, 2. * b.d as f32 * cam.cos + b.h as f32) * cam.scale;
+            let hot = self.hover.is_none()
+                && cursor
+                    .is_some_and(|p| Rect::from_center_size(at, size.max(vec2(18., 18.) * s)).contains(p));
+            if cam.icons {
+                Outline::Round.draw(p, at, "shop", 9. * s, TITANIUM, hot);
+            }
+            if hot || labels {
+                captions.add(
+                    at - vec2(0., size.y * 0.5 + 13. * s),
+                    "shop",
+                    if hot {
+                        "Подземная шахта · Довоенный арсенал запечатан"
+                    } else {
+                        "Подземная шахта"
+                    },
+                    TITANIUM,
+                    if hot {
+                        Priority::Selected
+                    } else {
+                        Priority::Structure
+                    },
+                );
+            }
+        }
         for mark in &v.aim {
             if !cam.contains(mark.at, mark.radius) {
                 continue;
@@ -699,7 +738,7 @@ impl Battle {
                             if op == Op::Attack
                                 && let Some(Focus::Contact(id)) = self.hover
                             {
-                                Self::targetable(v, u, id)
+                                self.targetable(v, u, id)
                             } else {
                                 usable(u, op)
                             }
@@ -710,7 +749,9 @@ impl Battle {
                     } else {
                         BLUE
                     };
-                    let mut hint = if self.special != Mode::Normal {
+                    let mut hint = if let Mode::Mount(_, n) = self.special {
+                        format!("№{n} · {}", order_name(op))
+                    } else if self.special != Mode::Normal {
                         match self.special {
                             Mode::Relay => "Цепь связи",
                             Mode::Component => "Выбрать узел",
@@ -729,7 +770,7 @@ impl Battle {
                     } else {
                         order_name(op).into()
                     };
-                    if op == Op::Salvo && self.special == Mode::Normal {
+                    if op == Op::Salvo {
                         let at = Self::destination(v, self.hover, cam.pick(mouse));
                         let d = 8000. * cam.scale;
                         let center = cam.project(at, 0);

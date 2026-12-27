@@ -15,6 +15,38 @@ fn orders(h: &mut Harvest, v: &View) -> Vec<Order> {
 }
 
 #[test]
+fn ammunition_arm_waits_for_a_command_but_collectors_and_explicit_toggles_still_work() {
+    let mut w = World::new(482731, 2).unwrap();
+    let mut v = w.view(0);
+    let at = v.units[0].body.at;
+    let mut h = Harvest::default();
+    assert!(h.enabled(&v.units[0]));
+    let kit = w22_core::protocol::catalog::defaults().remove(3);
+    let stock = w.players[0].allocate(&kit.parts);
+    let gun = w.players[0].create_unit(stock, at, 0, "M").unwrap();
+    let id = gun.body.id;
+    assert!(!h.enabled(&gun));
+    v.units = vec![gun];
+    v.piles.truncate(1);
+    let pile = &mut v.piles[0];
+    pile.empty = false;
+    pile.visible = true;
+    pile.seen = v.tick;
+    pile.top = Some(Item::new(Cpu, 901));
+    pile.items.clear();
+    assert!(orders(&mut h, &v).is_empty());
+    assert!(!h.enabled(&v.units[0]));
+    h.toggle(&[id], true);
+    assert!(h.enabled(&v.units[0]));
+    let trip = orders(&mut h, &v);
+    assert_eq!(trip.len(), 1);
+    assert_eq!(trip[0].units, [id]);
+    assert!(trip[0].assisted);
+    h.toggle(&[id], false);
+    assert!(!h.enabled(&v.units[0]));
+}
+
+#[test]
 fn nearest_disclosed_compatible_load_has_a_stable_tie_break() {
     let mut v = World::new(482731, 2).unwrap().view(0);
     v.tick = 4 * BATCH;

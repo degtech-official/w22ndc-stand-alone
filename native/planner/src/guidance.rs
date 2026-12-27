@@ -53,7 +53,7 @@ fn scout(u: &Unit) -> bool {
 }
 
 fn combat(u: &Unit) -> bool {
-    u.body.weapon.is_some() && live(u) && u.parts.iter().any(|k| k.id == u.gun && k.condition > 0)
+    live(u) && u.stations().any(|a| a.barrel(u).is_some())
 }
 
 fn soldiers(v: &View, at: Pos, air: bool, assault: bool) -> Vec<Id> {
@@ -62,11 +62,11 @@ fn soldiers(v: &View, at: Pos, air: bool, assault: bool) -> Vec<Id> {
         .iter()
         .filter(|u| {
             combat(u)
-                && u.rounds() > 0
+                && u.stations()
+                    .any(|a| a.weapon.can_target(air && !assault) && a.rounds(u) > 0 && a.barrel(u).is_some())
                 && u.program.is_none()
                 && !u.held
                 && u.guard == 0
-                && !matches!(u.body.weapon, Some(Weapon::Aa | Weapon::Art))
         })
         .collect::<Vec<_>>();
     fighters.sort_unstable_by_key(|u| {
@@ -85,13 +85,13 @@ fn carrier(u: &Unit) -> bool {
     live(u) && u.component(Part::Manipulator) && u.body.weapon.is_none()
 }
 
-fn defense(v: &View, enemy: Option<Body>) -> Brief {
+fn defense(v: &View, enemy: Option<&Contact>) -> Brief {
     let base = v.center;
-    let at = enemy.map_or(base.at, |c| c.at);
-    let air = enemy.is_some_and(|c| c.air);
+    let at = enemy.map_or(base.at, |c| c.body.at);
+    let air = enemy.is_some_and(|c| c.body.air && c.body.lift > 0);
     let reason = match enemy {
-        Some(b) if b.weapon == Some(Weapon::Art) => "Уничтожьте артиллерию и её наводчика.".into(),
-        Some(b) if b.air => format!(
+        Some(c) if c.modules.contains(&Part::Art) => "Уничтожьте артиллерию и её наводчика.".into(),
+        Some(_) if air => format!(
             "Цель в {} м от центра. Прикройте цех ПВО.",
             base.at.dist(at) / 1000
         ),
@@ -267,7 +267,7 @@ pub fn opportunities(v: &View) -> Vec<Brief> {
         .filter(|c| !c.body.is_center() && c.body.weapon.is_some() && c.body.at.dist(v.center.at) <= 112000)
         .min_by_key(|c| {
             (
-                c.body.weapon != Some(Weapon::Art),
+                !c.modules.contains(&Part::Art),
                 c.body.at.range2(v.center.at),
                 c.body.id,
             )
@@ -280,7 +280,7 @@ pub fn opportunities(v: &View) -> Vec<Brief> {
             .iter()
             .any(|a| a.at.dist(v.center.at) <= a.radius + v.center.radius);
     if close.is_some() || alarm {
-        list.push(defense(v, close.map(|c| c.body)));
+        list.push(defense(v, close));
     }
     if let Some(c) = center {
         let b = c.body;
@@ -336,7 +336,7 @@ pub fn opportunities(v: &View) -> Vec<Brief> {
         .iter()
         .filter(|u| {
             combat(u)
-                && u.rounds() == 0
+                && u.total_rounds() == 0
                 && u.program.is_none()
                 && !u.has(TaskKind::Reload)
                 && !u.cargo.iter().any(|k| carrying::field_stock(u, u, k.id).is_ok())
@@ -362,10 +362,12 @@ pub fn opportunities(v: &View) -> Vec<Brief> {
     if armed
         && v.tier > 0
         && !list.iter().any(|s| s.kind == Objective::Equipment)
-        && !v
-            .units
-            .iter()
-            .any(|u| combat(u) && !u.body.air && u.body.weapon != Some(Weapon::Aa))
+        && !v.units.iter().any(|u| {
+            combat(u)
+                && !u.body.air
+                && u.stations()
+                    .any(|a| a.weapon != Weapon::Aa && a.barrel(u).is_some())
+        })
     {
         list.push(project(v, true))
     }

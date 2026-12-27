@@ -245,9 +245,10 @@ impl World {
     pub(crate) fn salvo(&mut self, i: usize, t: &mut Task) -> Check<bool> {
         let at = t.to.ok_or("POINT")?;
         let b = self.units[i].body;
-        if b.weapon != Some(Weapon::Art) {
-            return Err("NO_GUN");
-        }
+        let mut a = self.units[i]
+            .station(t.station)
+            .filter(|a| a.weapon == Weapon::Art)
+            .ok_or("NO_GUN")?;
         if !(sq(36000)..=sq(106000)).contains(&b.at.range2(at)) {
             return Err("RANGE");
         }
@@ -255,15 +256,12 @@ impl World {
             return Err("CONTACT");
         }
         let u = &mut self.units[i];
-        let gun = u
-            .parts
-            .iter()
-            .find(|k| k.id == u.gun && k.condition > 0)
-            .ok_or("NO_GUN")?;
+        let gun = *a.barrel(u).ok_or("NO_GUN")?;
         let angle = bearing(at.x - b.at.x, at.y - b.at.y);
-        u.body.aim = turn(b.aim, angle, (20 * gun.condition).max(160));
-        if b.aim != angle {
-            u.aim_tick = self.tick;
+        if a.aim != angle {
+            a.aim = turn(a.aim, angle, (20 * gun.condition).max(160));
+            a.aim_tick = self.tick;
+            u.write_station(a);
             t.wait = Wait::Aim;
             return Ok(false);
         }
@@ -271,14 +269,14 @@ impl World {
             t.wait = Wait::Radio;
             return Ok(false);
         }
-        if u.has(TaskKind::Reload) {
+        if a.busy(u, TaskKind::Reload) {
             t.wait = Wait::Cycle;
             return Ok(false);
         }
-        if u.rounds() == 0 {
+        if a.rounds(u) == 0 {
             return Err("NO_AMMO");
         }
-        if self.tick < u.ready || !u.loaded {
+        if self.tick < a.ready || !a.loaded || u.energy == 0 {
             t.wait = Wait::Cycle;
             return Ok(false);
         }
@@ -286,14 +284,15 @@ impl World {
         let magazine = u
             .parts
             .iter_mut()
-            .find(|p| p.id == u.mag && p.condition > 0)
+            .find(|p| p.id == a.mag && p.condition > 0)
             .ok_or("NO_AMMO")?;
         magazine.rounds -= 1;
-        u.shot += 1;
-        u.body.shot_tick = self.tick;
-        u.shot_point = Some(at);
-        u.ready = self.tick + 6 * HZ;
-        u.loaded = false;
+        a.shot += 1;
+        a.shot_tick = self.tick;
+        a.shot_point = Some(at);
+        a.ready = self.tick + a.weapon.spec().cycle;
+        a.loaded = false;
+        u.write_station(a);
         self.areas.push(Area::new(b, Op::Salvo, at, self.tick, condition));
         let z = self.field.altitude(b);
         let end_z = self.field.map.ground(at);
@@ -304,6 +303,7 @@ impl World {
         fx.end_z = end_z;
         fx.flight = 168;
         fx.weapon = Some(Weapon::Art);
+        fx.station = a.number;
         // The firing side already marked this point with a linked locator.
         // Recognition of the centre uses its roof, not a second ground ray.
         self.effects.last_mut().unwrap().audience |= 1 << b.side;

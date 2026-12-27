@@ -47,7 +47,7 @@ pub(super) fn aim(v: &View, u: &Unit, t: &Task) -> Option<Pos> {
         return None;
     }
     match t.kind {
-        TaskKind::Fire => match u.body.weapon? {
+        TaskKind::Fire => match u.station(t.station)?.weapon {
             w22_protocol::catalog::Weapon::Aa => v
                 .radar
                 .iter()
@@ -113,6 +113,7 @@ pub(in crate::ui) fn check(v: &View, guard: &Unit) {
         seen: 0,
         wagons: vec![],
         modules: vec![],
+        secondary: vec![],
         installed: vec![],
     }];
     assert!(aim(&stale, guard, &t).is_none());

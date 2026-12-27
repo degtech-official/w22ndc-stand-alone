@@ -1,7 +1,7 @@
 use super::{
     camera::Camera,
     gpu::Gpu,
-    motion::{bar, spot},
+    motion::{GunOrigin, bar, spot},
 };
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ pub fn draw(
     cam: &Camera,
     v: &View,
     tick: f32,
-    sources: &BTreeMap<Id, Vec3>,
+    sources: &BTreeMap<(Id, usize), GunOrigin>,
     level: u8,
     reduced: bool,
 ) -> Vec4 {
@@ -58,7 +58,9 @@ pub fn draw(
                 if t > duration.max(5.) {
                     continue;
                 }
-                let muzzle = sources.get(&event.source).copied().unwrap_or(at);
+                let muzzle = sources
+                    .get(&(event.source, event.station.max(1)))
+                    .map_or(at, |p| p.muzzle);
                 let mut end = cam.world(event.end, 0.);
                 end.y = event.end_z as f32 * 0.001;
                 if t <= duration {
@@ -102,14 +104,22 @@ pub fn draw(
                 }
                 strength * 7.
             }
-            EffectKind::Hit | EffectKind::Burst | EffectKind::Miss => {
-                let burst = event.kind == EffectKind::Burst;
+            EffectKind::Hit | EffectKind::Detonation | EffectKind::Burst | EffectKind::Miss => {
+                let burst = matches!(event.kind, EffectKind::Burst | EffectKind::Detonation);
                 let miss = event.kind == EffectKind::Miss;
+                if event.kind == EffectKind::Detonation
+                    && event.station > 1
+                    && let Some(origin) = sources.get(&(event.hit, event.station))
+                {
+                    at = origin.bearing;
+                }
                 let f = t / if burst { 52. } else { 18. };
                 if f >= 1. || !cam.contains(event.at, 19000) {
                     continue;
                 }
-                let scale = if burst {
+                let scale = if event.kind == EffectKind::Detonation {
+                    0.96
+                } else if burst {
                     2.84
                 } else if miss {
                     0.62

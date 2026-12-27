@@ -12,6 +12,7 @@ pub const VERSION: &str = concat!(
     env!("CARGO_PKG_VERSION_PATCH")
 );
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub mod armament;
 pub mod carrying;
 pub mod catalog;
 pub mod fitting;

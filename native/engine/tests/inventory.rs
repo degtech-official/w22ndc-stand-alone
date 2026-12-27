@@ -15,6 +15,34 @@ use w22_core::{
 };
 
 #[test]
+fn sealed_shafts_are_cover_for_every_deployment_and_never_part_of_a_pile() {
+    for count in 2..=4 {
+        for first in 0..4 {
+            for second in 0..4 {
+                if first == second {
+                    continue;
+                }
+                let mut deployment = Deployment::default();
+                deployment.corners.swap(0, first);
+                let slot = deployment.corners.iter().position(|&x| x == second).unwrap();
+                deployment.corners.swap(1, slot);
+                let w = World::deployed(42, count, deployment).unwrap();
+                for b in &w.field.map.shafts {
+                    assert!(w.field.blocks.contains(b) && w.field.cover.contains(b));
+                    assert!(w.piles.iter().all(|p| !b.contains(p.at, 3_000)));
+                    let a = b.at.offset(-b.w - 6_000, 0);
+                    let z = b.at.offset(b.w + 6_000, 0);
+                    assert!(!w22_core::space::clear(a, z, 1_000, &w.field.blocks));
+                    let route = w22_core::space::route(a, z, &w.field.blocks, 1_000);
+                    assert_eq!(route.last(), Some(&z));
+                    assert!(route.len() > 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn field_layout_and_published_inventory() {
     for count in 2..=4 {
         let w = World::new(0x1234_5678_89ab_cdef, count).unwrap();

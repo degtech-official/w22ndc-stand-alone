@@ -35,8 +35,16 @@ pub(super) fn route(op: Op) -> bool {
             | BoardSwap
     )
 }
-fn superseded(old: Op, new: &Order) -> bool {
+fn superseded(prior: &Order, new: &Order) -> bool {
     use Op::*;
+    let old = prior.op;
+    if matches!(old, Attack | Reload)
+        && new.op == old
+        && new.station.is_some()
+        && new.station != prior.station
+    {
+        return false;
+    }
     new.op == Stop
         || !new.append && route(new.op) && route(old)
         || old == new.op && matches!(old, Filter | Attack | Repeat | Pursue | AutoFire | Reload | Scan)
@@ -50,7 +58,7 @@ impl Outbox {
             return;
         }
         for old in &mut self.entries {
-            if superseded(old.op, order) {
+            if superseded(old, order) {
                 old.units.retain(|id| !order.units.contains(id))
             }
         }
@@ -64,7 +72,7 @@ impl Outbox {
     ) -> Result<(Vec<Order>, usize), &'static str> {
         let mut depth = std::collections::BTreeMap::new();
         for old in &self.entries {
-            if !superseded(old.op, &order) {
+            if !superseded(old, &order) {
                 for id in &old.units {
                     *depth.entry(*id).or_insert(0_u8) += 1;
                 }
@@ -172,11 +180,14 @@ mod tests {
     #[test]
     fn replacing_a_route_keeps_other_hardware_and_stop_clears_all() {
         let next = Order::new(Op::Move);
-        assert!(superseded(Op::Collect, &next));
-        assert!(!superseded(Op::Scan, &next));
-        assert!(!superseded(Op::Move, &Order { append: true, ..next }));
+        assert!(superseded(&Order::new(Op::Collect), &next));
+        assert!(!superseded(&Order::new(Op::Scan), &next));
+        assert!(!superseded(
+            &Order::new(Op::Move),
+            &Order { append: true, ..next }
+        ));
         for op in Op::ALL {
-            assert!(superseded(op, &Order::new(Op::Stop)))
+            assert!(superseded(&Order::new(op), &Order::new(Op::Stop)))
         }
     }
 }

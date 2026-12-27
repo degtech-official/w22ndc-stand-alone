@@ -239,6 +239,7 @@ mod tests {
                 total: 1800,
                 remaining: left,
                 blocked,
+                automatic: false,
             }),
         }
     }

@@ -20,7 +20,7 @@ impl Pen<'_> {
             if active { (s * 1.65).max(1.5) } else { s.max(1.) },
             if active { c.brand } else { c.border },
         );
-        self.p.rect(r, 5. * s, c.field, stroke, StrokeKind::Inside);
+        self.p.rect(r, 2. * s, c.field, stroke, StrokeKind::Inside);
         let widget = TextEdit::singleline(value)
             .id(id)
             .frame(egui::Frame::NONE)
@@ -48,7 +48,7 @@ impl Pen<'_> {
         let tile = centred(r.left() + 11. * s, r.center().y, 21. * s);
         self.p.rect(
             tile,
-            5. * s,
+            2. * s,
             if *on { c.brand } else { c.field },
             Stroke::new(1., if res.hovered() { c.text } else { c.border }),
             StrokeKind::Inside,

@@ -551,6 +551,7 @@ impl Client {
                 Op::Cancel
                     | Op::CancelJob
                     | Op::Scrap
+                    | Op::AutoScrap
                     | Op::Build
                     | Op::Expand
                     | Op::Make
@@ -590,6 +591,15 @@ impl Client {
             }
             if !o.items.is_empty() {
                 fields.push(format!("{}  ·  деталей  {}", o.name, o.items.len()))
+            }
+            if let Some(n) = o.station {
+                fields.push(format!("Орудие №{n}"))
+            }
+            if let Some(n) = o.threshold {
+                fields.push(format!("Ниже {n}%"))
+            }
+            if let Some(kinds) = &o.exclude {
+                fields.push(format!("Исключений  {}", kinds.len()))
             }
             if let Some(on) = o.on {
                 fields.push(if on {

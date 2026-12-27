@@ -23,6 +23,7 @@ pub struct Player {
     pub reception: Reception,
     pub lines: Vec<Line>,
     pub recycler: Option<Line>,
+    pub auto_scrap: w22_protocol::orders::AutoScrap,
     pub queue: Vec<Job>,
     pub warehouse: Vec<Item>,
     pub originals: Vec<Part>,
@@ -64,6 +65,7 @@ impl Player {
             reception: Default::default(),
             lines: vec![Line::default()],
             recycler: None,
+            auto_scrap: Default::default(),
             queue: vec![],
             warehouse: vec![],
             originals: vec![],
@@ -131,8 +133,21 @@ impl Player {
         let kit = measure(&parts)?;
         let frame = kit.hull.spec();
         let shell = parts.iter().find(|p| p.kind.hull().is_some()).ok_or("HULL")?;
-        let gun = parts.iter().find(|p| p.kind.gun().is_some()).map_or(0, |p| p.id);
-        let mag = parts.iter().find(|p| p.kind.ammo()).map_or(0, |p| p.id);
+        let types: Vec<_> = parts.iter().map(|p| p.kind).collect();
+        let mut racks =
+            w22_protocol::fitting::pairs(&types)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (gun, ammo))| {
+                    w22_protocol::armament::Station::new(
+                        i + 1,
+                        parts[gun],
+                        parts[ammo.expect("validated kit")],
+                        heading,
+                    )
+                });
+        let (gun, mag) = racks.next().map_or((0, 0), |s| (s.gun, s.mag));
+        let secondary = racks.collect();
         let walker = kit.hull == Hull::XS && !kit.air;
         let max_hp = if walker {
             12
@@ -213,6 +228,7 @@ impl Player {
             speed_limit: 0,
             mag,
             gun,
+            secondary,
             feed: 0,
             remainder: 0,
             charging: false,
@@ -355,7 +371,7 @@ impl World {
                 u.queue.clear();
                 u.program = None;
                 u.guard = 0;
-                u.target = 0;
+                u.clear_targets();
                 u.linked = false;
                 u.auto_fire = false;
                 u.systems.armed = false;

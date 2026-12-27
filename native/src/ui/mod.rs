@@ -488,7 +488,12 @@ impl Client {
                 let build = self.editor.as_mut().is_some_and(|e| e.delivered(number, &code));
                 if code != "OK" {
                     self.audio.cue(Cue::Reject);
-                    self.report(messages::why(&code), true)
+                    let note = if build {
+                        editor::refusal(&code)
+                    } else {
+                        messages::why(&code)
+                    };
+                    self.report(note, true)
                 } else if build {
                     self.toast = Some(Toast::new("Заказ принят в цехе".into(), Notice::Ready))
                 }
