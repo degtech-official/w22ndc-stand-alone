@@ -30,9 +30,9 @@ pub(super) fn board(ctx: &Context, seed: u64) -> TextureHandle {
             let contour = if x % 32 == 0 || y % 32 == 0 { 14. } else { 0. };
             let t = (z / 115. + edge / 87. + contour).clamp(-8., 118.);
             rgba.extend([
-                (11. + t * 0.52) as u8,
-                (37. + t * 0.85) as u8,
-                (68. + t) as u8,
+                (25. + t * 0.78) as u8,
+                (31. + t * 0.80) as u8,
+                (34. + t * 0.79) as u8,
                 255,
             ]);
         }
@@ -43,7 +43,7 @@ pub(super) fn board(ctx: &Context, seed: u64) -> TextureHandle {
         for y in pixel(b.at.y - b.d)..=pixel(b.at.y + b.d) {
             for x in pixel(b.at.x - b.w)..=pixel(b.at.x + b.w) {
                 let i = (y * SIDE + x) * 4;
-                rgba[i..i + 4].copy_from_slice(&[50, 100, 147, 255]);
+                rgba[i..i + 4].copy_from_slice(&[115, 128, 132, 255]);
             }
         }
     }
@@ -155,12 +155,10 @@ impl Client {
         let create = self.page == Page::Create;
         let (s, c) = (pen.s, pen.c);
         let bounds = pen.bounds;
-        let x = bounds.width() * 0.122;
+        let x = menu::inset(pen);
         let y = bounds.center().y - 245. * s;
         let width = (424. * s).min(bounds.width() * 0.39);
-        let anchor = pos2(bounds.width() * 0.685, bounds.center().y + 8. * s);
-        let diameter = (bounds.width() * 0.52).min(bounds.height() * 0.95);
-        self.film(pen, anchor, diameter, true);
+
         let frame = |a: f32, b: f32, w: f32, h: f32| box_at(x + a * s, y + b * s, w * s, h * s);
         pen.heading(
             frame(0., 0., 440., 72.),
@@ -442,7 +440,7 @@ impl Client {
             header.left_center(),
             Align2::LEFT_CENTER,
             "Полное уничтожение",
-            title(33. * s),
+            display(29. * s),
             c.text,
         );
         pen.label(
@@ -544,11 +542,8 @@ impl Client {
                 pen.p
                     .rect_filled(area.expand2(vec2(5. * s, 0.)), 6. * s, c.focused);
             }
-            let color = TEAM[room.deployment.colors[seat.side]];
             let spot = area.left_center() + vec2(12. * s, 0.);
-            pen.p
-                .circle(spot, 10. * s, color.gamma_multiply(0.13), Stroke::new(s, color));
-            pen.icon(["plus", "x", "box", "flag"][seat.side], spot, 11. * s, color);
+            pen.side_mark(spot, 10. * s, seat.side, room.deployment.colors[seat.side]);
             let local = if own { "Вы  ·  " } else { "" };
             let name = box_at(
                 area.left() + 32. * s,
@@ -710,7 +705,6 @@ impl Client {
         for i in 0..TEAM.len() {
             let at = crate::scene::camera::mini(square, w22_protocol::terrain::Home::new(i).at);
             let owner = room.deployment.corners[..slots].iter().position(|&n| n == i);
-            let tint = owner.map_or(c.soft, |n| TEAM[room.deployment.colors[n]]);
             let enabled = edit && owner != Some(mine);
             let hit = pen
                 .hit(ui, ("spawn", i), centred(at.x, at.y, 44. * s), enabled)
@@ -720,19 +714,16 @@ impl Client {
                     Some(_) => "Обменяться углами. Все заново подтвердят готовность",
                     None => "Начать в этом углу",
                 });
-            pen.p.circle(
-                at,
-                16. * s,
-                c.panel,
-                (s * if hit.hovered() && enabled { 2.6 } else { 1.4 }, tint),
-            );
             if let Some(n) = owner {
-                pen.icon(["plus", "x", "box", "flag"][n], at, 17. * s, tint);
-                if n == mine {
-                    pen.p.circle_stroke(at, 20. * s, (1.6 * s, c.text));
-                }
+                pen.side_mark(at, 16. * s, n, room.deployment.colors[n]);
             } else {
-                pen.p.circle_filled(at, 3. * s, tint);
+                pen.p.circle(at, 16. * s, STEEL, (1.4 * s, SILVER));
+                pen.p.circle_filled(at, 3. * s, SILVER);
+            }
+            if owner == Some(mine) {
+                pen.p.circle_stroke(at, 20. * s, (2. * s, WHITE));
+            } else if enabled && hit.hovered() {
+                pen.p.circle_stroke(at, 17. * s, (1.5 * s, WHITE));
             }
             if enabled && hit.clicked() {
                 self.request(Request::Placement {

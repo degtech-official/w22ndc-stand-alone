@@ -416,7 +416,8 @@ mod tests {
     fn all_geometry_and_couplings_have_valid_indices_normals_and_materials() {
         let catalog = Catalog::read();
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
-        let check = |key: Key| {
+        let mut silhouettes = 0usize;
+        let mut check = |key: Key| {
             let m = key
                 .load(&root, &catalog)
                 .unwrap_or_else(|e| panic!("{key:?}: {e:#}"));
@@ -427,6 +428,9 @@ mod tests {
                     .all(|v| Vec3::from(v.position).is_finite() && Vec3::from(v.normal).is_finite())
             );
             assert!(m.nodes.iter().all(|n| n.range.len() % 3 == 0));
+            if matches!(key, Key::Model(_, 0)) {
+                silhouettes += m.vertices.len() * size_of::<Vertex>() + m.triangles.len() * size_of::<u32>();
+            }
         };
         for file in std::fs::read_dir(root.join("game")).unwrap() {
             let file = file.unwrap().path();
@@ -459,5 +463,9 @@ mod tests {
                 check(Key::Support(i, fine))
             }
         }
+        eprintln!("Distant geometry buffers: {silhouettes} bytes");
+        // Even after visiting every model, retained vertex and index data
+        // should fit in the footprint of one full-HD RGBA8 colour buffer.
+        assert!(silhouettes <= 1920 * 1080 * 4, "resident mesh budget");
     }
 }

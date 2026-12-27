@@ -135,7 +135,7 @@ impl Default for Profile {
             scroll_speed: 100,
             edge: false,
             reduced: false,
-            studio_day: false,
+            studio_day: true,
             quality: Quality::default(),
             projects: defaults(),
             keys: BTreeMap::new(),

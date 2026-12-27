@@ -159,10 +159,18 @@ fn adjust(p: &Pen, ui: &Ui, r: Rect, id: &str, label: &str, value: &mut u16, min
         fraction,
         c.accent,
     );
-    p.p.circle_filled(
-        a.left_center() + vec2(a.width() * fraction, 0.),
-        if response.hovered() { 8. * s } else { 6. * s },
-        c.accent,
+    let thumb = if response.hovered() || response.dragged() {
+        12.
+    } else {
+        9.
+    };
+    p.p.rect_filled(
+        Rect::from_center_size(
+            a.left_center() + vec2(a.width() * fraction, 0.),
+            vec2(thumb, 17.) * s,
+        ),
+        2. * s,
+        c.brand,
     );
 }
 fn keyboard(p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft) {
@@ -448,7 +456,7 @@ fn graphics(client: &mut Client, p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft
     let preview = row(b, s, 42., end - 223.);
     p.p.rect(
         preview,
-        10. * s,
+        6. * s,
         c.field,
         Stroke::new(s, c.border),
         StrokeKind::Inside,
@@ -474,8 +482,18 @@ fn graphics(client: &mut Client, p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft
         borders
     };
     if let Some(id) = scene.preview(STARTER, 1, *q, wh, 0.61 + time * 0.19, time) {
-        p.p.with_clip_rect(borders)
-            .image(id, canvas, box_at(0., 0., 1., 1.), egui::Color32::WHITE);
+        if scene.preparing_preview() {
+            p.text(
+                borders.center(),
+                Align2::CENTER_CENTER,
+                "Подготовка сборки…",
+                bold(15. * s),
+                c.soft,
+            );
+        } else {
+            p.p.with_clip_rect(borders)
+                .image(id, canvas, box_at(0., 0., 1., 1.), egui::Color32::WHITE);
+        }
     }
     let chip = box_at(
         preview.left() + 12. * s,
@@ -483,7 +501,7 @@ fn graphics(client: &mut Client, p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft
         110. * s,
         25. * s,
     );
-    p.p.rect_filled(chip, 13. * s, c.panel);
+    p.p.rect_filled(chip, 5. * s, c.panel);
     p.label(chip, "Сборщик M", c.accent);
     if p.button(
         ui,
@@ -673,10 +691,10 @@ impl Client {
             .min(fit.bounds.width() / 1256.)
             .min(fit.bounds.height() / 792.);
         let p = &fit;
-        let (c, s) = (p.c, p.s);
+        let s = p.s;
         let frame = p.page(1180., 676.);
         let head = row(frame, s, 0., 45.);
-        p.left(head, "Настройки", title(32. * s), c.text);
+        p.headline(head, "Настройки", 27. * s);
         let sections = [
             (Page::Settings, "keyboard", "Управление", 154.),
             (Page::Graphics, "sun", "Изображение", 168.),
@@ -695,7 +713,7 @@ impl Client {
                 pos,
                 icon,
                 title,
-                if active { Kind::Primary } else { Kind::Normal },
+                if active { Kind::Active } else { Kind::Quiet },
             ) && !self.updates.installing()
             {
                 if self.page == Page::Updates && page != Page::Updates {
@@ -755,6 +773,8 @@ impl Client {
             "Применить",
             if self.updates.installing() {
                 Kind::Disabled
+            } else if section == Page::Updates {
+                Kind::Normal
             } else {
                 Kind::Primary
             },

@@ -12,6 +12,7 @@ use w22_protocol::{
 
 mod ammunition;
 mod controller;
+mod design;
 mod duel;
 mod objectives;
 mod party;
@@ -82,6 +83,7 @@ struct Session {
     ctx: Context,
     app: Client,
     area: Rect,
+    density: f32,
     origin: Instant,
     t: f64,
     target: Option<wgpu::Texture>,
@@ -108,6 +110,7 @@ impl Session {
             ctx,
             app,
             area,
+            density: 1.,
             origin: Instant::now(),
             t: 0.,
             target: None,
@@ -116,13 +119,18 @@ impl Session {
     }
     fn frame(&mut self, events: Vec<Event>) {
         self.t = (self.t + 1. / 60.).max(self.origin.elapsed().as_secs_f64());
-        let input = RawInput {
+        let mut input = RawInput {
             screen_rect: Some(self.area),
             time: Some(self.t),
             events,
             focused: true,
             ..Default::default()
         };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.density);
         self.frame_start = Instant::now();
         let mut result = self.ctx.run_ui(input, |ui| self.app.show(ui));
         let rs = &self.app.graphics;
@@ -134,7 +142,8 @@ impl Session {
         }
         assert!(!result.shapes.is_empty(), "{:?}", self.app.page);
         let jobs = self.ctx.tessellate(result.shapes, result.pixels_per_point);
-        let dims = [self.area.width() as u32, self.area.height() as u32];
+        let physical = self.area.size() * result.pixels_per_point;
+        let dims = [physical.x.round() as u32, physical.y.round() as u32];
         let size = wgpu::Extent3d {
             width: dims[0],
             height: dims[1],
@@ -300,6 +309,12 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_DESIGN").is_some() {
+        return design::exercise(&mut s);
+    }
+    if env::var_os("W22_CONTROL_LARGE_UI").is_some() {
+        return design::magnified(&mut s);
+    }
     if env::var_os("W22_CONTROL_BRIEF").is_some() {
         return objectives::exercise(&mut s);
     }
@@ -336,10 +351,11 @@ fn run(approved: bool) {
     s.key(Key::Escape, false);
     assert!(!s.app.cinema);
     if s.app.assets.join("menu/night.mjpeg").is_file() {
-        s.click("switch-film");
-        assert!(Profile::load().studio_day);
+        assert!(s.app.profile.studio_day);
         s.click("switch-film");
         assert!(!Profile::load().studio_day);
+        s.click("switch-film");
+        assert!(Profile::load().studio_day);
     }
     s.area = Rect::from_min_size(Pos2::ZERO, vec2(960., 600.));
     s.click(("row", 4usize));
@@ -558,10 +574,16 @@ fn run(approved: bool) {
     let outcome = if env::var_os("W22_FULL_MATCH").is_some() {
         let result = full_game(&mut s);
         s.wait("result film", |c| c.reel.as_ref().is_some_and(|r| r.ready()));
-        s.capture("11-results");
+        design::review(&mut s, "11-results");
+        s.click("top-theme");
+        assert!(s.app.profile.light);
+        design::review(&mut s, "11-light-results");
         s.click("result-sides");
         s.wait("standings", |c| c.sessions.show_report && c.reel.is_none());
-        s.capture("11b-standings");
+        design::review(&mut s, "11b-light-standings");
+        s.click("top-theme");
+        assert!(!s.app.profile.light);
+        design::review(&mut s, "11b-standings");
         s.key(Key::Escape, false);
         assert!(!s.app.sessions.show_report && s.app.page == Page::Results);
         rematch(&mut s, &seed, &initial_machines);
@@ -1214,10 +1236,32 @@ fn assembly_point(s: &Session) -> (Pos2, Pos2) {
 }
 
 fn position_squad(s: &mut Session) {
+    // A rematch starts a new automatic trip. Shift+N must skip the busy collector
+    // until the player turns off collection and the pending order has cleared.
+    let units = &s.app.view.as_deref().unwrap().units;
+    let (collector, scout) = (units[0].body.id, units[1].body.id);
+    s.wait("automatic trip after rematch", |c| {
+        let u = c.view.as_deref().unwrap().unit(collector).unwrap();
+        c.battle.as_ref().unwrap().harvest.enabled(u) && u.program.is_some_and(|p| p.op == Op::Collect)
+    });
+    s.modified_key(Key::N, Modifiers::SHIFT);
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [scout]);
+    s.key(Key::Num1, false);
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [collector]);
+    s.click(("act", 6usize));
+    s.wait("both machines available for formation", |c| {
+        let v = c.view.as_deref().unwrap();
+        !c.battle
+            .as_ref()
+            .unwrap()
+            .harvest
+            .enabled(v.unit(collector).unwrap())
+            && v.units.iter().all(|u| u.idle())
+    });
     s.key(Key::N, false);
     assert_eq!(s.app.battle.as_ref().unwrap().selection.len(), 1);
     s.modified_key(Key::N, Modifiers::SHIFT);
-    assert_eq!(s.app.battle.as_ref().unwrap().selection.len(), 2);
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [collector, scout]);
     s.key(Key::Z, false);
     s.click(("formation", 1usize));
     s.click("march-wait");

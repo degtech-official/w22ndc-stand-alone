@@ -45,8 +45,15 @@ impl Client {
             if self.rate <= 2 {
                 self.audio.cue(cue)
             }
-            if text.is_some() {
-                notice = text
+            if let Some(message) = text {
+                let kind = if cue == Cue::Alert {
+                    Notice::Alarm
+                } else {
+                    Notice::Ready
+                };
+                if kind == Notice::Alarm || !matches!(notice, Some((_, Notice::Alarm))) {
+                    notice = Some((message, kind));
+                }
             }
         }
         if let Some(cam) = self.battle.as_ref().map(|b| &b.cam)
@@ -104,13 +111,13 @@ impl Client {
         }
         if self.profile.subtitles
             && self.page == Page::Battle
-            && let Some(message) = notice
-            && (self
-                .toast
-                .as_ref()
-                .is_none_or(|(_, t, b)| !*b || Instant::now() >= *t))
+            && let Some((message, kind)) = notice
+            && self.toast.as_ref().is_none_or(|t| {
+                Instant::now() >= t.until
+                    || (t.notice != Notice::Error && (t.notice != Notice::Alarm || kind == Notice::Alarm))
+            })
         {
-            self.report(&message, false)
+            self.toast = Some(Toast::new(message, kind))
         }
     }
 }

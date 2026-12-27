@@ -113,7 +113,7 @@ impl Client {
             .map(|p| w22_delivery::date(p.checked))
             .unwrap_or_else(|| "Ещё не проверяли".to_owned());
         heading(p, a, "lock", "Ядро игры");
-        p.left(row(a, 54., 65.), w22_protocol::VERSION, title(39. * s), c.text);
+        p.headline(row(a, 54., 65.), w22_protocol::VERSION, 32. * s);
         p.label(
             box_at(a.left(), a.top() + 131. * s, 196. * s, 30. * s),
             if self.online {
@@ -149,7 +149,7 @@ impl Client {
         }
         let end = b.height() / s;
         let info = row(a, end - 96., 96.);
-        p.p.rect_filled(info, 10. * s, c.field);
+        p.p.rect_filled(info, 6. * s, c.field);
         p.icon("info", info.left_center() + vec2(23. * s, 0.), 17. * s, c.accent);
         p.paragraph(Rect::from_min_max(info.min+vec2(46.,18.)*s,info.max-vec2(13.,6.)*s),
             "Личные кнопки, пресеты и повторы хранятся отдельно. После обновления они останутся на компьютере.",font(13.7*s),c.soft);
@@ -203,7 +203,7 @@ impl Client {
                     half - 6. * s,
                     block.height(),
                 );
-                p.p.rect_filled(r, 9. * s, c.field);
+                p.p.rect_filled(r, 5. * s, c.field);
                 p.left(
                     row(r, 7., 24.).shrink2(vec2(14. * s, 0.)),
                     prompt,

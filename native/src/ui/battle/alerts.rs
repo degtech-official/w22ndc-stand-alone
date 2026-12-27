@@ -107,7 +107,7 @@ impl Battle {
             format!("Атака на дрон № {}", mark.unit)
         };
         let line = if hit.hovered() { WHITE } else { RED };
-        p.p.rect(r, 6. * s, rgb(0x441d30), (1.2 * s, line), StrokeKind::Inside);
+        p.p.rect(r, 6. * s, rgb(0x381f1d), (1.2 * s, line), StrokeKind::Inside);
         p.icon("warn", r.left_center() + vec2(17. * s, 0.), 17. * s, RED);
         p.left(r.shrink2(vec2(34. * s, 0.)), label, bold(13. * s), WHITE);
         p.right(r.shrink2(vec2(10. * s, 0.)), key, mono(12.5 * s), line);

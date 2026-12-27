@@ -138,7 +138,7 @@ impl Battle {
         mut captions: labels::Labels,
     ) {
         let s = frames.s;
-        let dark = rgb(0x08203e);
+        let dark = STEEL;
         let cursor = ui
             .input(|i| i.pointer.latest_pos())
             .filter(|pos| frames.area.contains(*pos));
@@ -216,7 +216,7 @@ impl Battle {
                 p.text(spot, Align2::CENTER_CENTER, number, bold(11.5 * s), ink);
             }
         }
-        p.p.rect(bar, 9. * s, dark, (1.2 * s, ink), StrokeKind::Inside);
+        p.p.rect(bar, 5. * s, dark, (1.2 * s, ink), StrokeKind::Inside);
         p.icon("formation", bar.left_center() + vec2(20. * s, 0.), 20. * s, ink);
         p.p.galley(bar.center() - body.size() * 0.5 + vec2(11. * s, 0.), body, WHITE);
     }

@@ -77,11 +77,12 @@ fn shutter(g: &mut Gpu, world: Mat4, bay: Bay, z: f32, lod: u8, time: f32) {
     } else {
         Vec3::new(0.18, 0.47, 0.65)
     };
+    const SIGNAL_LENGTH_MM: f32 = 3_140.;
     piece(
         g,
         world,
         Vec3::new(7.829, 4.992, z),
-        Vec3::new(0.04, 0.079, 3.14),
+        Vec3::new(0.04, 0.079, SIGNAL_LENGTH_MM / 1000.),
         lamp,
     );
     if bay.raised >= 1. {

@@ -13,7 +13,7 @@ fn chip(p: &Pen<'_>, r: Rect, icon: &str, label: &str, active: bool) {
     let color = if active { c.good } else { c.soft };
     p.p.rect(
         r,
-        r.height() * 0.5,
+        5. * s,
         p.c.field,
         (1., if active { c.good } else { c.border }),
         StrokeKind::Inside,
@@ -60,7 +60,7 @@ fn modifications(p: &Pen<'_>, ui: &Ui, r: Rect, a: &mut Assistant) {
         )
     } else if layout.revision == 0 {
         let rect = row(r, s, 50., 152.);
-        p.p.rect(rect, 10. * s, c.field, (1., c.rule), StrokeKind::Inside);
+        p.p.rect(rect, 6. * s, c.field, (1., c.rule), StrokeKind::Inside);
         p.icon(
             "formation",
             rect.left_top() + vec2(37., 42.) * s,
@@ -148,7 +148,7 @@ fn modifications(p: &Pen<'_>, ui: &Ui, r: Rect, a: &mut Assistant) {
             }
         }
         let theme = match layout.theme {
-            Theme::Ocean => "Океан",
+            Theme::Ocean => "Основная",
             Theme::Ember => "Коралл",
             Theme::Mint => "Мята",
             Theme::Amber => "Янтарь",
@@ -207,7 +207,7 @@ impl Client {
         let (c, s) = (p.c, p.s);
         let frame = p.page(1130., 667.);
         let head = row(frame, s, 0., 45.);
-        p.left(head, "Нейросеть", title(32. * s), c.text);
+        p.headline(head, "Нейросеть", 27. * s);
         let role = self.ai.state.role;
         let enabled = role != Role::Off;
         let status = if !enabled {
@@ -258,19 +258,7 @@ impl Client {
             let active = level == role;
             let allowed = !replay && (!observer || level != Role::Pilot);
             let response = p.hit(ui, ("granted", i), r, allowed);
-            p.p.rect(
-                r,
-                10. * s,
-                if active {
-                    c.focused
-                } else if response.hovered() {
-                    c.raised
-                } else {
-                    c.field
-                },
-                (1.2, if active { c.accent } else { c.border }),
-                StrokeKind::Inside,
-            );
+            p.list_row(r, active, response.hovered());
             let ink = if active { c.accent } else { c.soft };
             p.icon(icon, r.left_center() + vec2(27. * s, 0.), 23. * s, ink);
             let inner = r.shrink2(vec2(54. * s, 0.));
@@ -414,6 +402,8 @@ impl Client {
             "Сохранить для следующих матчей",
             if base == self.ai.saved {
                 Kind::Disabled
+            } else if role == Role::Pilot || self.ai.state.offer.is_some() {
+                Kind::Normal
             } else {
                 Kind::Primary
             },

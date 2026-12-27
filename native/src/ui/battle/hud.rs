@@ -89,6 +89,11 @@ fn loaded_label(u: &Unit) -> String {
     format!("{}/{}", mag.rounds, mag.kind.capacity())
 }
 
+// Small windows can fit the HUD geometry before they can fit its text.
+// Keep the original cells and protect the pixel height of readings inside them.
+pub(super) fn type_scale(p: &Pen<'_>, s: f32) -> f32 {
+    s.max((0.82 / p.p.pixels_per_point()).min(s * 1.32))
+}
 pub(super) fn badge(p: &Pen<'_>, r: Rect, s: f32, key: &str, label: &str, c: Color) {
     let h = r.height();
     p.p.rect(
@@ -100,13 +105,13 @@ pub(super) fn badge(p: &Pen<'_>, r: Rect, s: f32, key: &str, label: &str, c: Col
     );
     let offset = if key.is_empty() { 0. } else { h * 0.85 };
     if !key.is_empty() {
-        p.icon(key, r.left_center() + vec2(h * 0.52, 0.), h * 0.61, c)
+        p.icon(key, r.left_center() + vec2(h * 0.52, 0.), h * 0.73, c)
     }
     p.text(
         r.center() + vec2(offset * 0.5, 0.),
         Align2::CENTER_CENTER,
         label,
-        bold(10.9 * s),
+        bold(10.9 * type_scale(p, s)),
         c,
     );
 }
@@ -114,9 +119,9 @@ fn slot(p: &Pen<'_>, r: Rect, s: f32) -> Rect {
     let c = p.c;
     p.p.rect(
         r,
-        7. * s,
+        5. * s,
         c.panel,
-        Stroke::new(0.86 * s, c.border),
+        Stroke::new(0.86 * s, c.rule),
         StrokeKind::Inside,
     );
     r.shrink2(vec2(9.8 * s, 5.4 * s))
@@ -132,8 +137,10 @@ pub(super) fn value(p: &Pen<'_>, r: Rect, s: f32, key: &str, name: &str, v: &str
         p.icon(key, r.left_center() + vec2(7. * s, 0.), 14.4 * s, c)
     }
     let start = if key.is_empty() { 0. } else { 20. * s };
-    p.left(cut(r, start, r.width() - start), name, font(11.9 * s), p.c.soft);
-    p.right(r, v, mono(11.9 * s), c);
+    let size = 11.9 * type_scale(p, s);
+    let at = p.right(r, v, mono(size), c);
+    let area = cut(r, start, (at.left() - r.left() - start - 4. * s).max(0.));
+    p.fitted_left(area, name.to_owned(), font(size), p.c.soft);
 }
 pub(super) fn mass(g: i64) -> String {
     let x = (g as f64 / 1000.).abs();
@@ -355,21 +362,39 @@ impl Battle {
         let r = f.top;
         let w = r.width() / s;
         let cell = |x, width| cut(r, x * s, width * s);
+        let ts = type_scale(p, s);
+        let tight = ts > s;
         let item = |x, width, key: &str, label: &str, number: String, color| {
             let rect = cell(x, width);
-            p.icon(key, rect.left_center() + vec2(15. * s, 0.), 15.8 * s, color);
-            p.left(
-                cut(rect, 28. * s, rect.width() - 36. * s),
-                label,
-                font(12. * s),
-                c.soft,
-            );
-            p.right(
-                cut(rect, 0., rect.width() - 10. * s),
-                number,
-                mono(12.4 * s),
-                c.text,
-            );
+            let offset = if tight { 12.5 } else { 15. };
+            let with_icon = !tight || key != "flag";
+            if with_icon {
+                p.icon(key, rect.left_center() + vec2(offset * s, 0.), 15.8 * ts, color);
+            }
+            let edge = if number.is_empty() {
+                rect.right() - 6. * s
+            } else {
+                p.right(
+                    cut(rect, 0., rect.width() - 8. * s),
+                    number,
+                    mono(12.4 * ts),
+                    c.text,
+                )
+                .left()
+                    - 4. * s
+            };
+            if !label.is_empty() {
+                let pad = (if !with_icon {
+                    6.
+                } else if tight {
+                    24.
+                } else {
+                    28.
+                }) * s;
+                let area = cut(rect, pad, (edge - rect.left() - pad).max(0.));
+                let face = font((12. * s).max(11. * ts));
+                p.fitted_left(area, label.to_owned(), face, c.soft);
+            }
             p.line(
                 rect.right_top() + vec2(0., 6. * s),
                 rect.right_bottom() - vec2(0., 6. * s),
@@ -388,7 +413,7 @@ impl Battle {
             TEAM[v.center.paint],
         );
         let text = cut(mark, 23. * s, 71. * s);
-        if p.fitted_left(text, name.to_owned(), bold(12.5 * s), c.text) && enabled {
+        if p.fitted_left(text, name.to_owned(), bold(12.5 * ts), c.text) && enabled {
             p.hit(ui, "local-player", mark, false).on_hover_text(name);
         }
         let watching = room.is_some_and(|r| r.mode == w22_protocol::wire::Mode::Replay);
@@ -443,7 +468,11 @@ impl Battle {
             183.,
             "base",
             "Центр",
-            format!("{} / {}", v.center.hp, v.center.max_hp),
+            if tight {
+                format!("{}/{}", v.center.hp, v.center.max_hp)
+            } else {
+                format!("{} / {}", v.center.hp, v.center.max_hp)
+            },
             c.accent,
         );
         if enabled && p.hit(ui, "home-site", center, true).clicked() {
@@ -545,7 +574,7 @@ impl Battle {
             p.left(
                 cut(status, 27. * s, status.width() - 28. * s),
                 latency,
-                font(11.6 * s),
+                font(11.6 * ts),
                 ink,
             );
         } else {
@@ -553,13 +582,21 @@ impl Battle {
         }
         let ai = cell(w - 161., 119.).shrink2(vec2(1., 5.) * s);
         badge(p, ai, s, "ai", assist, c.accent);
-        if enabled && p.hit(ui, "ai-hud", ai, true).clicked() {
+        if enabled
+            && p.hit(ui, "ai-hud", ai, true)
+                .on_hover_text("Нейросеть и управление через MCP")
+                .clicked()
+        {
             out.push(Action::Open(Page::Assistant))
         }
         let menu = cell(w - 36., 31.).shrink(4. * s);
         p.paint_button(menu, Kind::Normal, enabled && ui.rect_contains_pointer(menu));
-        p.icon("menu", menu.center(), 14. * s, c.text);
-        if enabled && p.hit(ui, "game-menu", menu, true).clicked() {
+        p.icon("menu", menu.center(), 16. * s, c.text);
+        if enabled
+            && p.hit(ui, "game-menu", menu, true)
+                .on_hover_text("Меню матча · Esc")
+                .clicked()
+        {
             out.push(Action::Open(Page::Pause))
         }
     }

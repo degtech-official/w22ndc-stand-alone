@@ -307,11 +307,6 @@ impl Gpu {
             t.clear()
         }
         self.land.clear();
-        if self.serial.is_multiple_of(120) {
-            self.geometry.retain(|k, m| {
-                matches!(k, Key::Cube | Key::Plane | Key::Terrain) || self.serial - m.last_used < 300
-            });
-        }
         let level = self.materials.select(
             &self.rs.device,
             &self.rs.queue,
@@ -379,6 +374,33 @@ impl Gpu {
     fn fallback(&self, key: &Key) -> Option<Key> {
         key.substitute(|candidate| self.geometry.get(candidate).map(|m| m.last_drawn))
     }
+    // Collect after the frame's draw list is known. A long stay on the
+    // tactical map must not evict the entire 3D scene, even on the return frame.
+    fn retire_unused(&mut self, tactical: bool) {
+        if tactical || !self.serial.is_multiple_of(120) {
+            return;
+        }
+        let cold: Vec<_> = self
+            .geometry
+            .iter()
+            .filter(|(key, model)| {
+                self.serial - model.last_used >= 300
+                    && !matches!(key, Key::Cube | Key::Plane | Key::Terrain | Key::Model(_, 0))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in cold {
+            // After a long pan or a workshop visit, keep a small silhouette
+            // until the desired detail streams back. Do not warm unseen assets.
+            if let Key::Model(name, _) = &key {
+                let base = Key::model(name, 0);
+                if !self.ready(&base) && !self.missing.contains(&base) {
+                    continue;
+                }
+            }
+            self.geometry.remove(&key);
+        }
+    }
     // Animation must use the node hierarchy of the mesh we actually draw.
     pub(super) fn mounted(&mut self, name: &str, lod: u8) -> (Key, u8) {
         let key = Key::model(name, lod);
@@ -435,6 +457,8 @@ impl Gpu {
     }
 
     pub fn render(&mut self, wh: [u32; 2], scene: Scene) -> egui::TextureId {
+        let tactical = scene.quality.w > 1.5;
+        self.retire_unused(tactical);
         let d = &self.rs.device;
         let queue = &self.rs.queue;
         let wh = wh.map(|v| v.clamp(1, d.limits().max_texture_dimension_2d));
@@ -528,6 +552,14 @@ impl Gpu {
                     ops: Operations {
                         load: LoadOp::Clear(if scene.quality.w == 1. {
                             Color::TRANSPARENT
+                        } else if tactical {
+                            // The tactical overview shares its margin with the legend.
+                            Color {
+                                r: 17. / 255.,
+                                g: 20. / 255.,
+                                b: 22. / 255.,
+                                a: 1.,
+                            }
                         } else {
                             Color {
                                 r: 0.018,
@@ -570,6 +602,57 @@ impl Gpu {
         queue.submit([encoder.finish()]);
         self.screen.id
     }
+}
+
+#[test]
+fn map_and_long_pan_keep_the_base_visible_on_the_first_frame() {
+    let _lock = super::GRAPHICS_TEST.lock().unwrap();
+    let Some(rs) = super::headless() else {
+        eprintln!("No offscreen adapter for map transitions");
+        return;
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+    let q = Quality::level(0);
+    let mut scene = super::Renderer::new(&rs, &root, q);
+    let g = &mut scene.gpu;
+    let detail = Key::model("center", 1);
+    let base = Key::model("center", 0);
+    let settle = |g: &mut Gpu| {
+        let start = Instant::now();
+        while !g.pending.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+            g.begin(q, None, &[]);
+        }
+        assert!(g.error.is_none(), "{:?}", g.error);
+    };
+    g.ready(&detail);
+    settle(g);
+    assert!(g.geometry.contains_key(&detail));
+    // Stay on the tactical map for several cleanup intervals.
+    for _ in 0..480 {
+        g.begin(q, None, &[]);
+        g.retire_unused(true);
+    }
+    assert!(g.geometry.contains_key(&detail));
+    assert!(!g.geometry.contains_key(&base));
+    // A long absence from this area releases the heavy mesh. The replacement
+    // must arrive first, never leaving a frame without a building.
+    for _ in 0..120 {
+        g.begin(q, None, &[]);
+        g.retire_unused(false);
+    }
+    assert!(g.geometry.contains_key(&detail));
+    settle(g);
+    for _ in 0..480 {
+        g.begin(q, None, &[]);
+        g.retire_unused(false);
+    }
+    assert!(!g.geometry.contains_key(&detail));
+    assert!(g.geometry.contains_key(&base));
+    g.draw(&detail, Mat4::IDENTITY, Vec3::ONE, 0., 1.);
+    assert_eq!(g.geometry[&base].last_drawn, g.serial);
+    assert!(!g.incomplete && g.pending.contains(&detail));
 }
 
 #[cfg(test)]

@@ -2,18 +2,11 @@ use super::*;
 use egui::{Shape, epaint::EllipseShape};
 use std::f32::consts::TAU;
 
-pub(super) const INK: Color = Color::from_rgba_premultiplied(3, 19, 45, 219);
+pub(super) const INK: Color = Color::from_rgba_premultiplied(15, 18, 19, 224);
 use super::labels::{Labels, Priority};
-fn symbol(p: &Pen<'_>, at: Pos2, icon: &str, r: f32, color: Color, selected: bool) {
-    if !p.p.clip_rect().expand(r).contains(at) {
-        return;
-    }
-    p.p.circle(at, r, INK, Stroke::new(1.13, color));
-    p.icon(icon, at, r * 1.35, color);
-    if selected {
-        p.p.circle_stroke(at, r * 1.29, Stroke::new(1.6, WHITE));
-    }
-}
+mod symbols;
+use symbols::Outline;
+
 fn ring(p: &Pen<'_>, at: Pos2, radius: Vec2, s: f32, color: Color, time: f32) {
     let line = |r, w, c| {
         p.p.add(EllipseShape::stroke(at, r, Stroke::new(w, c)));
@@ -274,6 +267,7 @@ impl Battle {
         let selected = |f| self.focus == Some(f) || self.hover == Some(f);
         let labels = ui.input(|i| i.modifiers.alt);
         let mut captions = Labels::new(r.area, s, self.groups.iter().filter(|g| !g.is_empty()).count());
+        symbols::legend(p, cam, TEAM[v.center.paint], s);
         self.show_ranges(ui, v, p, frame, r);
         if selected(Focus::Workshop) {
             use w22_protocol::state::{CARRIER_MM, RECEIVING_MM};
@@ -311,7 +305,7 @@ impl Battle {
             }
             let at = cam.project(r.at, r.altitude - cam.map.ground(r.at));
             let active = selected(Focus::Contact(r.unit));
-            symbol(p, at, "ship", 11. * s, AMBER, active);
+            Outline::Round.draw(p, at, "ship", 11. * s, AMBER, active);
             if active || labels || self.selection.contains(&r.defense) {
                 captions.add(
                     at - vec2(0., 24. * s),
@@ -370,7 +364,7 @@ impl Battle {
             };
             if cam.icons || !recent {
                 if highlight {
-                    symbol(p, at, "box", 10. * s, ink, true)
+                    Outline::Round.draw(p, at, "box", 10. * s, ink, true)
                 } else {
                     p.p.rect(
                         centred(at.x, at.y, if cam.icons { 6. * s } else { 9. * s }),
@@ -443,7 +437,7 @@ impl Battle {
             let at = cam.project(body.at, 3000);
             let ink = TEAM[body.paint];
             if cam.icons {
-                symbol(p, at, "base", 12. * s, ink, selected(focus));
+                Outline::for_side(body.side, v.side).draw(p, at, "base", 12. * s, ink, selected(focus));
             } else {
                 let pos = at - vec2(0., 5700. * cam.scale + 18. * s);
                 captions.center(pos, body, body.side == v.side, selected(focus));
@@ -459,7 +453,7 @@ impl Battle {
             } else if !plots.contains(&b.id) && cam.contains(b.at, 2000) {
                 let at = cam.project(b.at, b.lift);
                 let ink = TEAM[b.paint].gamma_multiply(0.66);
-                symbol(
+                Outline::Contact.draw(
                     p,
                     at,
                     if b.hull.is_some() { "eye" } else { "base" },
@@ -500,7 +494,7 @@ impl Battle {
                 Focus::Shop(side)
             });
             if cam.icons || !seen {
-                symbol(
+                Outline::for_side(side, v.side).draw(
                     p,
                     at,
                     "shop",
@@ -602,7 +596,7 @@ impl Battle {
             let eye = cam.project(b.at, b.lift);
             let radius = (b.radius as f32 * cam.scale * 1.12).max(10. * s);
             if cam.icons || loading.contains(&b.id) {
-                symbol(p, at, mark, 10. * s, ink, selected);
+                Outline::for_side(b.side, v.side).draw(p, at, mark, 10. * s, ink, selected);
                 continue;
             }
             if b.lift > 1800 && (selected || labels) {
@@ -686,7 +680,7 @@ impl Battle {
                         let at = cam.project(pos, 0);
                         let ink = if n < free { GREEN } else { AMBER };
                         trail(p, last, at, ink, s, true);
-                        symbol(p, at, "signal", 11. * s, ink, false);
+                        Outline::Round.draw(p, at, "signal", 11. * s, ink, false);
                         last = at;
                     }
                     trail(p, last, mouse, BLUE, s, true);

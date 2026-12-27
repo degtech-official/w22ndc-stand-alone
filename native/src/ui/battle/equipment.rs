@@ -161,7 +161,7 @@ impl List {
         p.left(head, name, bold(14. * s), c.text);
         p.right(head, rows.len(), mono(12.5 * s), c.soft);
         let list = Rect::from_min_max(r.min + vec2(0., 34. * s), r.max);
-        p.p.rect(list, 9. * s, c.field, (s, c.border), StrokeKind::Inside);
+        p.p.rect(list, 5. * s, c.field, (s, c.border), StrokeKind::Inside);
         let step = 49. * s;
         let area = list.shrink(5. * s);
         p.scroll(ui, area, step * rows.len() as f32, &mut self.offset);
@@ -351,7 +351,7 @@ impl Sheet {
                 r.width() * 0.5 - 9. * s,
                 r.height(),
             );
-            p.p.rect(col, 10. * s, c.field, (s, c.border), StrokeKind::Inside);
+            p.p.rect(col, 5. * s, c.field, (s, c.border), StrokeKind::Inside);
             let area = col.shrink(22. * s);
             p.icon(key, area.left_top() + vec2(13., 15.) * s, 27. * s, c.accent);
             p.text(

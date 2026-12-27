@@ -74,7 +74,7 @@ impl Client {
         let box_ = card.shrink(32. * s);
         let row = |y: f32, h: f32| box_at(box_.left(), box_.top() + y * s, box_.width(), h * s);
         if confirm {
-            p.left(
+            p.headline(
                 row(0., 42.),
                 if surrender {
                     if count > 1 {
@@ -87,8 +87,7 @@ impl Client {
                 } else {
                     "Завершить тренировку?"
                 },
-                title(28. * s),
-                c.text,
+                23. * s,
             );
             let note = if surrender {
                 if count > 1 {
@@ -153,7 +152,7 @@ impl Client {
         } else {
             "Пауза"
         };
-        p.left(row(0., 43.), title_text, title(34. * s), c.text);
+        p.headline(row(0., 43.), title_text, 28. * s);
         p.right(
             row(0., 43.),
             clock(self.view.as_ref().map_or(0, |v| v.tick)),
@@ -375,7 +374,7 @@ impl Client {
             p.s.min(p.bounds.width() / 1320.).min(p.bounds.height() / 792.),
             p.c,
         );
-        let x = p.bounds.width() * 0.112;
+        let x = menu::inset(p);
         let y = p.bounds.height() * 0.52 - 288. * s;
         let col = |top: f32, height: f32| box_at(x, y + top * s, 488. * s, height * s);
         let (heading, subtitle, color) = if *incomplete {
@@ -413,8 +412,12 @@ impl Client {
             },
             color,
         );
-        p.left(col(44., 80.), heading, title(49. * s), c.text);
-        p.left(col(126., 36.), subtitle, font(16.5 * s), c.soft);
+        p.headline(col(44., 80.), heading, 43. * s);
+        let caption = col(126., 36.);
+        if p.fitted_left(caption, subtitle.to_owned(), font(16.5 * s), c.soft) {
+            p.hit(ui, "result-caption", caption, false)
+                .on_hover_text(subtitle);
+        }
         let available = report::available(result, me, v.participants);
         if available
             && p.button(
@@ -483,9 +486,6 @@ impl Client {
                 );
                 p.right(row, score, mono(16. * s), c.text);
             }
-            let center = pos2(p.bounds.width() * 0.698, p.bounds.height() * 0.496);
-            let width = (p.bounds.width() * 0.476).min(740. * s);
-            self.film(p, center, width, false);
         }
         p.left(col(428., 37.), "Сид матча", font(14. * s), c.soft);
         let seed_width = (seed.len() as f32 * 9.7 + 49.) * s;
@@ -591,7 +591,7 @@ impl Client {
         p.left(
             box_at(frame.left(), frame.top(), frame.width(), 43. * s),
             "Повторы",
-            title(33. * s),
+            display(28. * s),
             c.text,
         );
         let refresh = box_at(frame.right() - 156. * s, frame.top() + 5. * s, 156. * s, 34. * s);
@@ -643,25 +643,7 @@ impl Client {
             if res.clicked() {
                 self.sessions.index = i
             }
-            let k = if i == self.sessions.index {
-                Kind::Active
-            } else {
-                Kind::Normal
-            };
-            let bg = if i == self.sessions.index {
-                c.accent.gamma_multiply(0.126)
-            } else if res.hovered() {
-                c.right
-            } else {
-                c.field
-            };
-            cut.p.rect(
-                area,
-                8. * s,
-                bg,
-                Stroke::new(1., if k == Kind::Active { c.accent } else { c.border }),
-                StrokeKind::Inside,
-            );
+            cut.list_row(area, i == self.sessions.index, res.hovered());
             let label = if !item.complete {
                 "Не завершён"
             } else if item.winner == Some(item.side) {
@@ -690,7 +672,7 @@ impl Client {
             cut.left(
                 note,
                 format!(
-                    "{}  ·  Игроков {}  ·  Сид {}",
+                    "{}  ·  Сторон {}  ·  Сид {}",
                     clock(item.ticks),
                     item.names.len(),
                     item.seed
@@ -704,14 +686,12 @@ impl Client {
         let item = &self.library[self.sessions.index];
         for (i, name) in item.names.iter().enumerate() {
             let r = box_at(b.left(), b.top() + (52. + 39. * i as f32) * s, b.width(), 38. * s);
-            let color = [rgb(0x489afa), rgb(0xee6370), rgb(0x38ceb1), rgb(0xf1bc52)][i];
-            p.p.circle_filled(r.left_center() + vec2(6. * s, 0.), 5. * s, color);
-            p.left(
-                Rect::from_min_max(r.min + vec2(22. * s, 0.), r.max - vec2(66. * s, 0.)),
-                name,
-                bold(14. * s),
-                c.text,
-            );
+            // The archive index knows the side, but the colour is in the recording.
+            p.icon(SIDE_ICON[i], r.left_center() + vec2(8. * s, 0.), 16. * s, c.soft);
+            let area = Rect::from_min_max(r.min + vec2(24. * s, 0.), r.max - vec2(66. * s, 0.));
+            if p.fitted_left(area, name.clone(), bold(14. * s), c.text) {
+                p.hit(ui, ("replay-name", i), area, false).on_hover_text(name);
+            }
             if i == item.side {
                 p.right(r, "Вы", bold(13. * s), c.accent);
             }

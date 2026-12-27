@@ -112,7 +112,11 @@ impl Assistant {
             Theme::Amber => (0x884000, 0xffce6b),
         };
         p.c.accent = rgb(if dark { bright } else { light });
-        p.c.focused = p.c.accent.gamma_multiply(if dark { 0.20 } else { 0.12 });
+        p.c.brand = p.c.accent;
+        p.c.action = if dark { DARK } else { WHITE };
+        p.c.focused =
+            p.c.control
+                .lerp_to_gamma(p.c.accent, if dark { 0.12 } else { 0.10 });
     }
     pub fn badge(&self) -> &'static str {
         if self.state.offer.is_some() {
@@ -196,7 +200,10 @@ impl Client {
                 if let Some(b) = &mut self.battle {
                     b.custom = None
                 }
-                self.report("Клиент обновлён. Отменить можно в разделе «Нейросеть».", false);
+                self.report(
+                    "Правки MCP применены. Отменить их можно в разделе «Нейросеть».",
+                    false,
+                );
                 ok(json!({"revision":self.ai.state.layout.revision,"issued":false}))
             }
             Ok(Effect::Proposed) => {

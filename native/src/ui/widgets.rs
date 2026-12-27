@@ -16,8 +16,11 @@ impl Pen<'_> {
         let c = self.c;
         let id = egui::Id::unique(("text", key));
         let active = ui.memory(|m| m.has_focus(id));
-        let stroke = Stroke::new(s.max(1.), if active { c.accent } else { c.border });
-        self.p.rect(r, 10. * s, c.field, stroke, StrokeKind::Inside);
+        let stroke = Stroke::new(
+            if active { (s * 1.65).max(1.5) } else { s.max(1.) },
+            if active { c.brand } else { c.border },
+        );
+        self.p.rect(r, 5. * s, c.field, stroke, StrokeKind::Inside);
         let widget = TextEdit::singleline(value)
             .id(id)
             .frame(egui::Frame::NONE)
@@ -46,7 +49,7 @@ impl Pen<'_> {
         self.p.rect(
             tile,
             5. * s,
-            if *on { c.accent } else { c.field },
+            if *on { c.brand } else { c.field },
             Stroke::new(1., if res.hovered() { c.text } else { c.border }),
             StrokeKind::Inside,
         );
@@ -90,12 +93,23 @@ impl Pen<'_> {
     }
     pub fn heading(&self, r: Rect, title_text: &str, tag: &str) {
         let c = self.c;
-        self.text(r.left_top(), Align2::LEFT_TOP, tag, bold(11.5 * self.s), c.accent);
+        self.p.rect_filled(
+            box_at(r.left(), r.top() + 2. * self.s, 3. * self.s, 13. * self.s),
+            0.,
+            c.brand,
+        );
+        self.text(
+            r.left_top() + vec2(11., 0.) * self.s,
+            Align2::LEFT_TOP,
+            tag,
+            bold(12.5 * self.s),
+            c.soft,
+        );
         self.text(
             r.left_top() + vec2(-1., 20.) * self.s,
             Align2::LEFT_TOP,
             title_text,
-            title(34. * self.s),
+            display(31. * self.s),
             c.text,
         );
     }
@@ -124,7 +138,7 @@ impl Pen<'_> {
                 3. * self.s,
                 height,
             );
-            self.p.rect_filled(strip, 3., self.c.accent.gamma_multiply(0.61));
+            self.p.rect_filled(strip, 1., self.c.muted);
         }
     }
 }

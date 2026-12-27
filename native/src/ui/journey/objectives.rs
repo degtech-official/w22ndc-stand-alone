@@ -164,4 +164,35 @@ pub(super) fn exercise(s: &mut Session) {
         outcome.center.hp,
         outcome.contacts.iter().filter(|c| c.visible).count()
     );
+    // Theme changes during an attack must preserve the team's paint and the selection.
+    let paint = outcome.center.paint;
+    let selection = s.app.battle.as_ref().unwrap().selection.clone();
+    s.click("game-menu");
+    s.page(Page::Pause);
+    s.click("top-theme");
+    s.click("resume");
+    s.page(Page::Battle);
+    assert!(s.app.profile.light);
+    assert_eq!(paint, s.app.view.as_ref().unwrap().center.paint);
+    assert_eq!(selection, s.app.battle.as_ref().unwrap().selection);
+    s.capture("76-compact-light");
+    s.area = Rect::from_min_size(Pos2::ZERO, vec2(1366., 768.));
+    s.capture("75-defense-light");
+    // Review a populated warehouse, including item condition, after several trips.
+    for light in [true, false] {
+        if !light {
+            s.click("game-menu");
+            s.page(Page::Pause);
+            s.click("top-theme");
+            s.click("resume");
+            s.page(Page::Battle);
+        }
+        s.key(Key::B, false);
+        s.page(Page::Workshop);
+        s.click(("worktab", 1usize));
+        s.frame(vec![Event::PointerGone]);
+        s.capture(if light { "77-stock-light" } else { "77-stock" });
+        s.click("editor-close");
+        s.page(Page::Battle);
+    }
 }

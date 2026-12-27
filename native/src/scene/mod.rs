@@ -44,6 +44,20 @@ use pipeline::Scene;
 use std::path::Path;
 use w22_protocol::catalog::Part;
 
+#[cfg(test)]
+fn headless() -> Option<RenderState> {
+    use egui_wgpu::{RendererOptions, WgpuSetup};
+    let config = crate::window::graphics_config(WgpuSetup::without_display_handle());
+    let instance = pollster::block_on(config.wgpu_setup.new_instance());
+    pollster::block_on(RenderState::create(
+        &config,
+        &instance,
+        None,
+        RendererOptions::default(),
+    ))
+    .ok()
+}
+
 pub fn paint(side: usize) -> Vec3 {
     match side {
         0 => Vec3::new(0.048, 0.392, 0.965),
@@ -160,9 +174,14 @@ impl Renderer {
         let view = camera(origin, eye, Vec3::Y, span, aspect, 80.);
         let (near, far) = lights(origin, span * aspect.max(1.) * 1.23, q);
         let ppm = wh[1] as f32 / span;
-        let disc = 0.56 * size.x.hypot(size.z);
+        // Keep the inspection bench stationary while the player turns the assembly.
+        let half = 0.56 * size.x.hypot(size.z);
+        let width = half.min(span * aspect * 0.47);
+        let depth = half.min(((span * 0.465 - origin.y * eye.x.hypot(eye.z)) / eye.y).max(0.1 * span));
         let at = Vec3::new(origin.x, -0.002, origin.z);
-        let floor = Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(disc * 1.15, 1., disc * 1.15));
+        let floor = Mat4::from_translation(at)
+            * Mat4::from_rotation_y(yaw)
+            * Mat4::from_scale(Vec3::new(width, 1., depth));
         self.gpu.draw(&Key::Plane, floor, Vec3::ONE, 2., 1.);
         let flying = parts.contains(&Part::Jet);
         let pose = motion::Pose {

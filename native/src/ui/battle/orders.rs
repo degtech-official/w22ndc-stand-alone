@@ -714,14 +714,15 @@ impl Battle {
                 }
             }
             let scale = if name.chars().count() > 9 { 10.1 } else { 11.3 };
-            let face = bold(scale * s);
+            let label_size = scale * hud::type_scale(p, s);
+            let face = bold(label_size);
             let measure = p.p.layout_no_wrap(name.into(), face, ink);
             let factor = ((width - pad - 3. * s) / measure.size().x.max(1.)).min(1.);
             p.text(
                 rect.center_bottom() - vec2(0., 6.4 * s),
                 Align2::CENTER_BOTTOM,
                 name,
-                bold(scale * s * factor),
+                bold(label_size * factor),
                 ink,
             );
             if !shortcut.is_empty() {
@@ -729,7 +730,7 @@ impl Battle {
                     rect.right_top() + vec2(-4., 2.) * s,
                     Align2::RIGHT_TOP,
                     shortcut,
-                    mono(9.6 * s),
+                    mono(9.6 * hud::type_scale(p, s)),
                     if disabled { ink } else { c.muted },
                 );
             }
@@ -877,17 +878,30 @@ impl Battle {
             };
             let w = if name == "Разведка" { 116. } else { 98. };
             let r = box_at(left, area.top(), w * s, 24. * s);
-            let ink = if *ids == self.selection { BLUE } else { WHITE };
+            let selected = *ids == self.selection;
+            let response = p.hit(ui, ("group", n), r, enabled);
+            let ink = p.c.text;
+            let bg = if response.hovered() && enabled {
+                p.c.raised
+            } else {
+                p.c.panel
+            };
             p.p.rect(
                 r,
                 4.2 * s,
-                Color::from_rgba_premultiplied(4, 23, 48, 207),
-                (s, ink.gamma_multiply(0.47)),
+                bg.gamma_multiply(0.96),
+                (s, if selected { p.c.text } else { p.c.border }),
                 StrokeKind::Inside,
             );
             let key = centred(r.left() + 12.5 * s, r.center().y, 16. * s);
-            p.p.rect_filled(key, 2. * s, ink);
-            p.text(key.center(), Align2::CENTER_CENTER, n, mono(10.9 * s), DARK);
+            p.p.rect_filled(key, 2. * s, if selected { p.c.brand } else { p.c.raised });
+            p.text(
+                key.center(),
+                Align2::CENTER_CENTER,
+                n,
+                mono(10.9 * s),
+                if selected { p.c.action } else { ink },
+            );
             p.left(
                 Rect::from_min_max(r.min + vec2(27. * s, 0.), r.max),
                 name,
@@ -900,7 +914,7 @@ impl Battle {
                 mono(11. * s),
                 ink,
             );
-            if enabled && p.hit(ui, ("group", n), r, true).clicked() {
+            if enabled && response.clicked() {
                 self.group(v, n, ui.input(|i| i.modifiers.command), false)
             }
             left = r.right() + 5. * s;
@@ -917,25 +931,15 @@ impl Battle {
                 area.top() + (14. + 32. * i as f32) * s,
                 27. * s,
             );
-            let color = if i == 3 && self.cam.icons
+            let active = i == 3 && self.cam.icons
                 || i == 2 && self.cam.follow.is_some()
                 || i == 4 && self.inspect
                 || i == 5 && self.ranges
-                || i == 6 && self.watch.open
-            {
-                GREEN
-            } else {
-                WHITE
-            };
-            p.p.rect(
-                r,
-                5. * s,
-                Color::from_rgba_premultiplied(4, 24, 52, 213),
-                (s, BLUE.gamma_multiply(0.56)),
-                StrokeKind::Inside,
-            );
-            p.icon(key, r.center(), 16.4 * s, color);
+                || i == 6 && self.watch.open;
             let hit = p.hit(ui, ("view", i), r, enabled);
+            let kind = if active { Kind::Active } else { Kind::Normal };
+            p.paint_button(r, kind, enabled && hit.hovered());
+            p.icon(key, r.center(), 16.4 * s, p.ink(kind));
             if enabled && hit.clicked() {
                 match i {
                     0 => self.cam.zoom(area.center(), 0.76),
@@ -965,8 +969,14 @@ impl Battle {
                 ][i];
                 let width = if i == 2 { 196. } else { 131. };
                 let info = box_at(r.left() - (width + 8.) * s, r.top(), width * s, r.height());
-                p.p.rect_filled(info, 5. * s, DARK);
-                p.text(info.center(), Align2::CENTER_CENTER, name, bold(11.7 * s), WHITE);
+                p.p.rect_filled(info, 5. * s, p.c.panel);
+                p.text(
+                    info.center(),
+                    Align2::CENTER_CENTER,
+                    name,
+                    bold(11.7 * s),
+                    p.c.text,
+                );
             }
         }
         let length = if self.cam.icons {

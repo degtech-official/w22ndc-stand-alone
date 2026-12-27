@@ -1,6 +1,6 @@
 # Тренировка 0.0.50 · от первых рейсов до штурма
 
-[Первый матч](first-match.md) · [Сценарий тренировки](../native/engine/examples/pressure.rs)
+[Первый матч](first-match.md) · [Новый интерфейс](interface-50.md) · [Сценарий тренировки](../native/engine/examples/pressure.rs)
 
 ### Что изменилось
 

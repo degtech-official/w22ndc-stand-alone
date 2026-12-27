@@ -69,10 +69,11 @@ pub(super) fn draw(ui: &Ui, p: &Pen, rect: Rect, room: Option<&Room>, result: &R
         }
         p.line(row.left_top(), row.right_top(), c.rule);
         let y = row.center().y;
-        p.p.circle_filled(
-            pos2(start + 7. * s, y),
-            5. * s,
-            TEAM[room.map_or(i, |r| r.deployment.colors[i])],
+        p.side_mark(
+            pos2(start + 10. * s, y),
+            10. * s,
+            i,
+            room.map_or(i, |r| r.deployment.colors[i]),
         );
         let name = player(room, i);
         let winner = result.winner == Some(i);
@@ -90,8 +91,8 @@ pub(super) fn draw(ui: &Ui, p: &Pen, rect: Rect, room: Option<&Room>, result: &R
             );
             right -= 48. * s;
         }
-        let label = box_at(start + 24. * s, top, right - start - 24. * s, h);
-        p.left(label, &name, bold(15. * s), c.text);
+        let label = box_at(start + 29. * s, top, right - start - 29. * s, h);
+        p.fitted_left(label, name.clone(), bold(15. * s), c.text);
         p.hit(
             ui,
             ("stat-player", i),

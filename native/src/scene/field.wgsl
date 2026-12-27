@@ -212,11 +212,19 @@ fn scatter(point:vec3f)->vec3f{
             c=vec3f(0.013,0.046,0.098)+0.26*c+vec3f(0.005,0.022,0.035)*line;
         }
     }else if k>1.5 && k<2.5{
-        let radial=length(f.local.xz);
-        let pattern=smoothstep(0.912,0.922,radial)*(1.-smoothstep(0.923,0.935,radial));
-        if radial>1.{discard;}
-        c=mix(vec3f(0.046,0.087,0.136),vec3f(0.006,0.021,0.057),radial)+pattern*vec3f(0.06,0.21,0.294);
-        rough=0.49;metal=0.31;
+        // Brushed steel on the editor bench. A machined edge and two
+        // narrow joints remain legible as the preview changes scale.
+        let q=abs(f.local.xz);
+        let edge=max(q.x,q.y);
+        if q.x+q.y>1.952{discard;}
+        let seam=1.-smoothstep(0.003,0.011,abs(q.x-0.675));
+        let trim=smoothstep(0.966,0.985,edge);
+        let grain_level=grain_at(f.local.xz*vec2f(0.16,1.72),1.).r;
+        let mount=length((q-vec2f(0.909,0.85))*vec2f(1.,0.54));
+        let fastener=1.-smoothstep(0.009,0.018,mount);
+        let collar=1.-smoothstep(0.017,0.028,mount);
+        c=vec3f(0.062,0.066,0.065)*(0.80+0.34*grain_level-0.56*seam+0.92*trim-0.58*collar+1.24*fastener);
+        rough=0.74-0.23*trim-0.30*fastener;metal=0.42;
     }else{
         if k>7.05 && k<7.5 && n.y>0.792 {
             // Five pairs of precast slabs per lane. All edge distances and
@@ -338,5 +346,11 @@ fn scatter(point:vec3f)->vec3f{
     let color=gamma_col(max(vec3f(0.),radiance)*select(0.95,1.18,studio));
     let ink=mix(vec3f(0.026,0.070,0.138),color*vec3f(0.41,0.55,0.68),0.61);
     let known=mix(ink,color*vec3f(0.57,0.64,0.72),smoothstep(0.06,0.48,seen));
-    return vec4f(mix(known,color,smoothstep(0.51,0.94,seen)),1.);
+    let shaded=mix(known,color,smoothstep(0.51,0.94,seen));
+    if tactical && ground{
+        // Re-tint the finished terrain only. Team markings retain their colours.
+        let tone=dot(shaded,vec3f(0.2126,0.7152,0.0722));
+        return vec4f(tone*vec3f(0.88,1.02,1.07),1.);
+    }
+    return vec4f(shaded,1.);
 }

@@ -74,20 +74,12 @@ mod tests {
     #[test]
     fn streaming_zoom_keeps_a_drawn_collector_on_the_screen() {
         use super::super::{Quality, Renderer};
-        use egui_wgpu::{RenderState, RendererOptions, WgpuSetup};
         use std::{
             path::Path,
             time::{Duration, Instant},
         };
         let _lock = crate::scene::GRAPHICS_TEST.lock().unwrap();
-        let config = crate::window::graphics_config(WgpuSetup::without_display_handle());
-        let instance = pollster::block_on(config.wgpu_setup.new_instance());
-        let Ok(rs) = pollster::block_on(RenderState::create(
-            &config,
-            &instance,
-            None,
-            RendererOptions::default(),
-        )) else {
+        let Some(rs) = crate::scene::headless() else {
             eprintln!("No offscreen adapter for streaming zoom");
             return;
         };

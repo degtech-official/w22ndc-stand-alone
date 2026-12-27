@@ -75,7 +75,7 @@ impl Link {
             };
             ("signal", title, hint, c.amber, None)
         };
-        p.p.rect(card, 13. * s, c.field, (1.4 * s, tone), StrokeKind::Inside);
+        p.p.rect(card, 6. * s, c.field, (1.4 * s, tone), StrokeKind::Inside);
         p.icon(icon, card.left_center() + vec2(33. * s, 0.), 29. * s, tone);
         let left = card.left() + 61. * s;
         p.left(
@@ -121,12 +121,7 @@ impl Client {
         p.card(card);
         let b = card.shrink(30. * s);
         let rect = |x: f32, y: f32, w: f32, h: f32| box_at(b.left() + x * s, b.top() + y * s, w * s, h * s);
-        p.left(
-            rect(0., 0., 620., 45.),
-            "Связь и сверка матча",
-            title(31. * s),
-            c.text,
-        );
+        p.headline(rect(0., 0., 620., 45.), "Связь и сверка матча", 26. * s);
         let stalled = self.link.is_waiting();
         let (status, ink) = if let Some(end) = &view.finished {
             if end.incomplete {
@@ -158,7 +153,7 @@ impl Client {
         for (i, u) in room.members.iter().enumerate() {
             let p = &clipped;
             let top = 112. + pitch * i as f32 - self.link.roster_scroll / s;
-            let name = rect(19., top, 239., 29.);
+            let name = rect(27., top, 231., 29.);
             if !name.intersects(list) {
                 continue;
             }
@@ -166,18 +161,21 @@ impl Client {
                 .crew
                 .as_ref()
                 .and_then(|c| c.commanders.iter().find(|n| n.seat == i));
-            let tint = TEAM
-                .get(room.deployment.colors[u.side])
-                .copied()
-                .unwrap_or(c.soft);
-            p.p.circle_filled(name.left_center() - vec2(13. * s, 0.), 4.7 * s, tint);
+            p.side_mark(
+                name.left_center() - vec2(17. * s, 0.),
+                9.5 * s,
+                u.side,
+                room.deployment.colors[u.side],
+            );
             let kind = if u.observer {
                 "Зритель"
             } else {
                 messages::side(room.deployment.colors[u.side])
             };
-            p.clip(name)
-                .left(name, format!("{kind}  ·  {}", u.name), bold(14. * s), c.text);
+            let label = format!("{kind}  ·  {}", u.name);
+            if p.fitted_left(name, label.clone(), bold(14. * s), c.text) {
+                p.hit(ui, ("link-name", i), name, false).on_hover_text(label);
+            }
             let (label, tint) = if u.left {
                 ("Вышел".to_owned(), c.soft)
             } else if let Some(remaining) = status.and_then(|p| p.reconnect_seconds) {

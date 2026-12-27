@@ -200,16 +200,16 @@ impl Battle {
         let area = self.lens.view(viewport);
         let ink = p.p.with_clip_rect(viewport);
         if self.mini.is_none() || self.mini_tick != v.tick / 12 {
-            let mut image = ColorImage::filled([GRID, GRID], rgb(0x05182f));
+            let mut image = ColorImage::filled([GRID, GRID], DARK);
             for (i, pixel) in image.pixels_mut().iter_mut().enumerate() {
                 let x = i % GRID;
                 let y = i / GRID;
                 let k = self.cam.map.heights[257 * (2 * y + 1) + 2 * x + 1].max(0) as u16;
                 let add = (k / 430) as u8;
                 *pixel = match v.grid.get(i) {
-                    Some(2) => Color::from_rgb(31 + add, 79 + add, 106 + add),
-                    Some(1) => Color::from_rgb(19 + add, 50 + add, 76 + add),
-                    _ => Color::from_rgb(5 + add / 3, 23 + add / 3, 45 + add / 3),
+                    Some(2) => Color::from_rgb(57 + add, 77 + add, 82 + add),
+                    Some(1) => Color::from_rgb(40 + add, 47 + add, 51 + add),
+                    _ => Color::from_rgb(17 + add / 3, 20 + add / 3, 22 + add / 3),
                 };
             }
             if let Some(tex) = &mut self.mini {
@@ -238,7 +238,7 @@ impl Battle {
                     vec2(b.w as f32, b.d as f32) * (area.width() / EDGE as f32),
                 ),
                 1.,
-                rgb(0x2d405b),
+                TITANIUM,
             );
         }
         for item in v.piles.iter().filter(|x| !x.empty) {
@@ -264,9 +264,10 @@ impl Battle {
             }
         }
         for c in &v.contacts {
-            ink.circle_filled(
-                mini(area, c.body.at),
-                if c.body.hull.is_none() { 3.4 * s } else { 2. * s },
+            let edge = if c.body.hull.is_none() { 6.8 * s } else { 4. * s };
+            ink.rect_filled(
+                Rect::from_center_size(mini(area, c.body.at), vec2(edge, edge)),
+                0.,
                 TEAM[c.body.paint].gamma_multiply(if c.visible { 1. } else { 0.42 }),
             );
         }

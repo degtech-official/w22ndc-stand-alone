@@ -69,7 +69,7 @@ impl Battle {
         let p = &pen.clip(frames.area);
         let s = frames.s;
         let ink = p.c.accent;
-        let dark = rgb(0x0b2548);
+        let dark = STEEL;
         let cam = &self.cam;
         if let Some(plan) = &state.offer {
             for pts in plan.points.windows(2) {
@@ -113,7 +113,7 @@ impl Battle {
         let w = 580. * s;
         let center = frames.area.center_bottom() - vec2(0., 27. * s);
         let bar = Rect::from_center_size(center, vec2(w, 34. * s));
-        p.p.rect(bar, 9. * s, dark, (1.3 * s, mark), StrokeKind::Inside);
+        p.p.rect(bar, 5. * s, dark, (1.3 * s, mark), StrokeKind::Inside);
         assistant::symbol(p, b, bar.left_center() + vec2(20. * s, 0.), 22. * s, mark);
         let help = match b.aim() {
             Ok(Aim::Point) => "ЛКМ — точка, протяните для направления",

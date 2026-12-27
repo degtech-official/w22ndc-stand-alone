@@ -356,12 +356,10 @@ impl Editor {
         } else {
             "Пресеты"
         };
-        p.left(header, name, title(28.8 * s), c.text);
-        let x = if self.editing && stock.is_some() && self.tab == Tab::Rig {
-            335.
-        } else {
-            187.
-        };
+        let modifying = self.editing && stock.is_some() && self.tab == Tab::Rig;
+        let x = if modifying { 335. } else { 187. };
+        let heading = Rect::from_min_size(header.min, vec2((x - 10.) * s, header.height()));
+        p.headline(heading, name, 25. * s);
         let tag = stock.map_or("Вне матча".to_owned(), |v| {
             if self.editing && self.tab == Tab::Rig {
                 "Одна машина".into()
@@ -369,20 +367,22 @@ impl Editor {
                 format!("Класс {}", level(v.tier))
             }
         });
-        p.label(
-            box_at(
-                header.left() + x * s,
-                header.center().y - 12. * s,
-                109. * s,
-                24. * s,
-            ),
-            &tag,
-            if self.editing && stock.is_some() {
-                c.amber
-            } else {
-                c.accent
-            },
-        );
+        if !modifying || header.width() >= 1050. * s {
+            p.label(
+                box_at(
+                    header.left() + x * s,
+                    header.center().y - 12. * s,
+                    109. * s,
+                    24. * s,
+                ),
+                &tag,
+                if self.editing && stock.is_some() {
+                    c.amber
+                } else {
+                    c.accent
+                },
+            );
+        }
         if stock.is_some() {
             let tabs = [
                 (Tab::Rig, "grid", "Сборка"),
@@ -404,9 +404,9 @@ impl Editor {
                     icon,
                     name,
                     if self.tab == tab {
-                        Kind::Primary
+                        Kind::Active
                     } else {
-                        Kind::Normal
+                        Kind::Quiet
                     },
                 ) {
                     self.tab = tab;
@@ -532,10 +532,24 @@ impl Client {
                 )
             };
             let in_game = stock.is_some();
+            let compact = in_game && footer.width() < 1200. * s;
             if let Some(v) = stock {
+                // Place related actions from the same edge. Reserve the right
+                // side for the build and save controls even before editing.
+                let mut next = footer.left() + if compact { 119. } else { 173. } * s;
+                let mut nav = |width: f32| {
+                    let r = box_at(next, footer.center().y - 18. * s, width * s, 36. * s);
+                    next = r.right() + 10. * s;
+                    r
+                };
+                let library = nav(114.);
+                let track = nav(98.);
+                let source_button = nav(if compact { 123. } else { 166. });
                 let free = v.lines.iter().filter(|x| x.job.is_none()).count();
                 let text = if free == 0 {
                     format!("В очереди  {}", v.queue.len())
+                } else if compact {
+                    format!("Свободно  {free}/{}", v.lines.len())
                 } else {
                     format!("Свободно линий  {} / {}", free, v.lines.len())
                 };
@@ -545,38 +559,25 @@ impl Client {
                     bold(13.3 * s),
                     if free == 0 { c.amber } else { c.good },
                 );
-                if p.button(
-                    ui,
-                    "library",
-                    box_at(
-                        footer.left() + 173. * s,
-                        footer.center().y - 16. * s,
-                        137. * s,
-                        32. * s,
-                    ),
-                    "book",
-                    "Пресеты",
-                    Kind::Normal,
-                ) {
+                if p.button(ui, "library", library, "book", "Пресеты", Kind::Normal) {
                     go = Some(Page::Presets)
                 }
                 if let Some(b) = self.battle.as_mut()
                     && !v.eliminated
                 {
                     let pinned = b.tracking();
-                    let rect = control(927., 101.);
                     if p.button(
                         ui,
                         "track-stock",
-                        rect,
+                        track,
                         "pin",
                         if pinned { "Снять" } else { "На поле" },
                         if pinned { Kind::Active } else { Kind::Normal },
                     ) {
                         b.toggle_watch()
                     }
-                    if ui.rect_contains_pointer(rect) {
-                        p.hit(ui,"tracking-about",rect,false).on_hover_text(
+                    if ui.rect_contains_pointer(track) {
+                        p.hit(ui,"tracking-about",track,false).on_hover_text(
                             "Показывать на поле, что есть на складе для текущего проекта и какие детали нужно найти"
                         );
                     }
@@ -584,14 +585,19 @@ impl Client {
                 let missing = crate::ui::stock::Available::from(&v.warehouse)
                     .missing(&editor.draft.parts)
                     .count();
+                let find = if compact {
+                    "Найти"
+                } else {
+                    "Найти детали"
+                };
                 if missing > 0
                     && !v.eliminated
                     && p.button(
                         ui,
                         "source-parts",
-                        control(816., 184.),
+                        source_button,
                         "filter",
-                        &format!("Найти детали  ·  {missing}"),
+                        &format!("{find}  ·  {missing}"),
                         Kind::Normal,
                     )
                 {
@@ -657,21 +663,29 @@ impl Client {
             }
             if !in_game || editor.editing {
                 let offset = if in_game { 222. } else { 0. };
+                let copy_width = if compact { 134. } else { 198. };
+                let update_width = if compact { 123. } else { 184. };
                 if !editor.draft.id.is_empty()
                     && !editor.draft.id.starts_with("AI-")
                     && p.button(
                         ui,
                         "update-blueprint",
-                        control(offset + 393., 184.),
+                        control(offset + copy_width + 11. + update_width, update_width),
                         "save",
-                        "Обновить пресет",
+                        if compact {
+                            "Обновить"
+                        } else {
+                            "Обновить пресет"
+                        },
                         Kind::Normal,
                     )
                 {
                     save = Some(false)
                 }
                 let copy = !editor.draft.id.is_empty();
-                let label = if copy {
+                let label = if copy && compact {
+                    "Создать копию"
+                } else if copy {
                     "Сохранить копию"
                 } else {
                     "Сохранить"
@@ -679,7 +693,7 @@ impl Client {
                 if p.button(
                     ui,
                     "copy-blueprint",
-                    control(offset + 198., 198.),
+                    control(offset + copy_width, copy_width),
                     "copy",
                     label,
                     if in_game { Kind::Normal } else { Kind::Primary },

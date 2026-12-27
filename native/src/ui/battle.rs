@@ -491,7 +491,7 @@ impl Client {
             state.personal_overlay(ui, v, pen, frames, &self.ai.state)
         }
         p.rect_filled(frames.top, 0., pen.c.panel);
-        p.rect_filled(frames.bottom, 0., pen.c.panel);
+        p.rect_filled(frames.bottom, 0., pen.c.bg);
         state.hud(
             ui,
             pen,

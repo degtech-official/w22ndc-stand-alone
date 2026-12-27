@@ -737,7 +737,9 @@ mod tests {
     fn studio_loops_decode_at_both_sizes() {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
         for name in ["hero", "orbit", "result"] {
-            assert!(inspect(&assets, name).unwrap() >= 24);
+            let path = assets.join("menu").join(format!("{name}.mjpeg"));
+            let mut film = Loop::open(&path, false).unwrap();
+            assert_eq!(film.inspect(false).unwrap(), (240, [1920, 1080]), "{name}");
         }
     }
 }

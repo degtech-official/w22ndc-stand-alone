@@ -92,21 +92,7 @@ impl Editor {
                 }
                 let chosen = self.draft.id == b.id;
                 let res = pp.hit(ui, ("project", &b.id), r, true);
-                if chosen || res.hovered() {
-                    pp.p.rect(
-                        r,
-                        8. * s,
-                        if chosen { c.focused } else { c.control },
-                        (1., if chosen { c.accent } else { c.border }),
-                        StrokeKind::Inside,
-                    );
-                } else {
-                    pp.line(
-                        r.left_bottom() + vec2(6. * s, 0.),
-                        r.right_bottom() - vec2(7. * s, 0.),
-                        c.rule,
-                    )
-                }
+                pp.list_row(r, chosen, res.hovered());
                 pp.art.part(&pp.p, thumbnail(b), column(r, 6. * s, 59. * s));
                 let text = column(r, 71. * s, r.width() - 76. * s);
                 let label = &pp.clip(text);

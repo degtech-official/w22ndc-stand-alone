@@ -149,17 +149,7 @@ impl Editor {
             } else {
                 item.kind == self.pick
             };
-            if selected || hit.hovered() {
-                pp.p.rect(
-                    line,
-                    7. * s,
-                    if selected { c.focused } else { c.control },
-                    (s, if selected { c.accent } else { c.border }),
-                    StrokeKind::Inside,
-                );
-            } else {
-                pp.line(line.left_bottom(), line.right_bottom(), c.rule)
-            }
+            pp.list_row(line, selected, hit.hovered());
             let key = item.kind;
             let part = key.spec();
             let label = col(line, 0);
@@ -485,7 +475,7 @@ impl Editor {
         let height = (right.height() - 44. * s) / 3.;
         for (n, (op, title, recipe, icon, locked, secs)) in levels.into_iter().enumerate() {
             let panel = row(right, 45. * s + n as f32 * height, height - 9. * s);
-            p.p.rect(panel, 11. * s, c.field, (s, c.rule), StrokeKind::Inside);
+            p.p.rect(panel, 5. * s, c.field, (s, c.rule), StrokeKind::Inside);
             let rect = panel.shrink2(vec2(14., 10.) * s);
             let head = row(rect, 0., 25. * s);
             p.icon(icon, head.left_center() + vec2(9. * s, 0.), 17. * s, c.accent);

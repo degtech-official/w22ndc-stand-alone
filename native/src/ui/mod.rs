@@ -90,6 +90,69 @@ impl Connect {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notice {
+    Info,
+    Ready,
+    Alarm,
+    Error,
+}
+
+#[derive(Debug)]
+struct Toast {
+    text: String,
+    until: Instant,
+    notice: Notice,
+}
+
+impl Toast {
+    fn new(text: String, notice: Notice) -> Self {
+        let seconds = if notice == Notice::Error { 5 } else { 3 };
+        Self {
+            text,
+            notice,
+            until: Instant::now() + Duration::from_secs(seconds),
+        }
+    }
+    fn show(&self, p: &Pen, header: Option<Rect>) {
+        let (c, s) = (p.c, p.s);
+        let (icon, tint) = match self.notice {
+            Notice::Info => ("info", c.soft),
+            Notice::Ready => ("ok", c.good),
+            Notice::Alarm => ("warn", c.amber),
+            Notice::Error => ("warn", c.red),
+        };
+        let width = header
+            .map_or(p.bounds.width() * 0.34, |r| r.width())
+            .min(620. * s);
+        let line =
+            p.p.layout(self.text.clone(), bold(14.5 * s), c.text, width - 54. * s);
+        let size = line.size() + vec2(54., 17.) * s;
+        let mut center = p.bounds.center_top() + vec2(0., 106. * s);
+        if let Some(slot) = header {
+            // Use the gap between the logo and the profile. A status message
+            // must not hide the tabs or the next action after navigation.
+            let slack = ((slot.width() - size.x) * 0.5).max(0.);
+            center.x = slot.center().x + (center.x - slot.center().x).clamp(-slack, slack);
+            center.y = slot.center().y.max(slot.top() + size.y * 0.5);
+        }
+        let area = Rect::from_center_size(center, size);
+        p.p.rect(
+            area,
+            5. * s,
+            c.field,
+            Stroke::new(1., c.border),
+            StrokeKind::Inside,
+        );
+        p.icon(icon, area.left_center() + vec2(19., 0.) * s, 18. * s, tint);
+        p.p.galley(
+            area.left_center() + vec2(37. * s, -line.size().y * 0.5),
+            line,
+            c.text,
+        );
+    }
+}
+
 pub struct Client {
     pub profile: Profile,
     ai: assistant::Assistant,
@@ -129,7 +192,7 @@ pub struct Client {
     rate: u8,
     last: Instant,
     age: Instant,
-    toast: Option<(String, Instant, bool)>,
+    toast: Option<Toast>,
     link: match_link::Link,
     serial: u64,
     testing: String,
@@ -360,7 +423,7 @@ impl Client {
                     self.waiting.clear();
                     self.link.waiting(false, Instant::now());
                     if self.page != Page::Results {
-                        if self.toast.as_ref().is_some_and(|(_, _, error)| !*error) {
+                        if self.toast.as_ref().is_some_and(|t| t.notice != Notice::Error) {
                             self.toast = None;
                         }
                         self.ai.leave(&self.profile)
@@ -427,7 +490,7 @@ impl Client {
                     self.audio.cue(Cue::Reject);
                     self.report(messages::why(&code), true)
                 } else if build {
-                    self.report("Заказ принят в цехе", false)
+                    self.toast = Some(Toast::new("Заказ принят в цехе".into(), Notice::Ready))
                 }
             }
             Response::Library { items } => self.library = items,
@@ -479,10 +542,9 @@ impl Client {
         }
     }
     fn report(&mut self, message: &str, bad: bool) {
-        self.toast = Some((
+        self.toast = Some(Toast::new(
             message.to_owned(),
-            Instant::now() + Duration::from_secs(if bad { 5 } else { 3 }),
-            bad,
+            if bad { Notice::Error } else { Notice::Info },
         ))
     }
     pub fn presented(&mut self) {
@@ -602,6 +664,14 @@ impl Client {
             .min(pen.bounds.height() / 695.);
         self.check_test();
         self.ai.apply_skin(&mut pen);
+        let theme = if pen.c.light {
+            egui::Theme::Light
+        } else {
+            egui::Theme::Dark
+        };
+        if theme != ui.ctx().theme() {
+            ui.ctx().set_theme(theme);
+        }
         if self.page != Page::Home || self.ai.alert || self.ai.review {
             self.cinema = false;
         }
@@ -648,15 +718,8 @@ impl Client {
         let still = self.profile.reduced && !self.cinema;
         let refresh = self.fps();
         if let Some(r) = &mut self.reel {
-            let scale = if self.cinema { 1. } else { 0.705 };
-            let target =
-                pen.bounds.width().min(pen.bounds.height() * 16. / 9.) * ui.ctx().pixels_per_point() * scale;
-            r.poll(
-                ui.ctx(),
-                still,
-                target <= if r.name == crate::film::NIGHT { 960. } else { 864. },
-                refresh,
-            );
+            let target = pen.bounds.width().min(pen.bounds.height() * 2.3) * ui.ctx().pixels_per_point();
+            r.poll(ui.ctx(), still, target <= 960., refresh);
             if r.name == crate::film::NIGHT && r.error.is_some() {
                 self.night_unavailable = true;
                 self.cinema = false;
@@ -680,10 +743,13 @@ impl Client {
             self.review_plan(ui, &pen);
             return;
         }
-        if self.page != Page::Battle {
+        let header = if self.page != Page::Battle {
             self.wall(&pen);
-            self.header(ui, &pen);
-        }
+            self.backdrop(&pen);
+            Some(self.header(ui, &pen))
+        } else {
+            None
+        };
         match self.page {
             Page::Battle => self.battlefield(ui, &pen),
             Page::Home => self.home(ui, &pen),
@@ -716,23 +782,10 @@ impl Client {
             self.push(Page::MatchNetwork);
         }
         if !large
-            && let Some((s, due, bad)) = &self.toast
-            && Instant::now() < *due
+            && let Some(toast) = &self.toast
+            && Instant::now() < toast.until
         {
-            let c = if *bad { pen.c.red } else { pen.c.good };
-            let galley = pen.p.layout_no_wrap(s.to_string(), bold(15. * pen.s), c);
-            let area = Rect::from_center_size(
-                pen.bounds.center_top() + vec2(0., 111. * pen.s),
-                galley.size() + vec2(42., 22.) * pen.s,
-            );
-            pen.p.rect(
-                area,
-                18. * pen.s,
-                pen.c.field,
-                Stroke::new(1., c),
-                StrokeKind::Inside,
-            );
-            pen.p.galley(area.center() - galley.size() * 0.5, galley, c);
+            toast.show(&pen, header);
         }
         self.last = Instant::now();
     }
