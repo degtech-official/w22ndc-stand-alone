@@ -1,3 +1,5 @@
+mod frames;
+
 use crate::ui::{Client, skin};
 use anyhow::{Context as _, Result};
 use egui::{Context, ViewportId};
@@ -81,6 +83,7 @@ struct Desktop {
     ctx: Context,
     state: egui_winit::State,
     painter: Painter,
+    frames: frames::Frames,
     client: Client,
     rendered: u64,
     deadline: Instant,
@@ -158,6 +161,7 @@ impl Desktop {
             window.theme(),
             Some(max_side),
         );
+        let frames = frames::Frames::new(&graphics);
         let client = Client::new(&ctx, graphics, !hidden)?;
         if !hidden {
             if client.profile.fullscreen {
@@ -175,6 +179,7 @@ impl Desktop {
             ctx,
             state: ui,
             painter,
+            frames,
             client,
             rendered: 0,
             deadline: Instant::now(),
@@ -200,6 +205,18 @@ impl Desktop {
                 event.exit();
             }
             self.deadline = now + Duration::from_millis(125);
+            return Ok(());
+        }
+        if testing {
+            anyhow::ensure!(
+                self.started.elapsed() < Duration::from_secs(60),
+                "Test render timeout"
+            )
+        }
+        if !self.frames.ready() {
+            // Keep window events and the current input batch intact. Never
+            // sleep on a GPU fence or queue another copy of a stale scene.
+            self.deadline = now + Duration::from_millis(2);
             return Ok(());
         }
         if now >= self.refresh_display {
@@ -251,6 +268,7 @@ impl Desktop {
             captures,
             &self.window,
         );
+        self.frames.submitted();
         // Include the HUD and command submission. Presentation throttling
         // belongs to the monitor and must not count as CPU execution.
         let cpu = now
@@ -279,12 +297,6 @@ impl Desktop {
         {
             anyhow::ensure!(success, "Frame capture");
             event.exit()
-        }
-        if testing {
-            anyhow::ensure!(
-                self.started.elapsed() < Duration::from_secs(60),
-                "Test render timeout"
-            )
         }
         self.deadline = next_deadline(self.deadline, now, self.client.fps());
         Ok(())
