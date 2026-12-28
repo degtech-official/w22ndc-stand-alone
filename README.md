@@ -4,21 +4,23 @@
 
 [Страница игры и загрузки для Windows и macOS](https://w22ndc.sknt.ru/stand-alone/)
 
-**Клиент 0.0.52+1 · Ядро 0.0.52**
+**Клиент 0.0.52+2 · Ядро 0.0.52**
 
 [Сохранения](docs/saves.md) · [Цех и вооружение](docs/armament-51.md) · [Тренировка от первых рейсов до штурма](docs/training-50.md)
+
+В полноэкранном бою указатель остаётся на игровом мониторе. В окне он свободно переходит на соседний экран. Нажмите **Esc** или переключитесь в другое приложение, чтобы освободить мышь.
 
 **F5** сохраняет тренировку или предлагает участникам записать сетевую партию. Для продолжения откройте **Сохранения**. На поле появились четыре музыкальные темы, звуки машин и выстрелов, следы снарядов и эффекты попаданий. При сборке гусеницы одного размера взаимозаменяемы. На складе наведите мышь на деталь, чтобы узнать её назначение.
 
 ## Архивы выпуска
 
-[Скачать клиент 0.0.52+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.52%2B1) · [Что изменилось и как проверили](docs/release-52.md)
+[Скачать клиент 0.0.52+2](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.52%2B2) · [Что изменилось и как проверили](docs/release-52.md)
 
 **Играйте с друзьями за одну сторону.** В комнате можно пригласить командующего с равными правами или наблюдателя. До 12 участников делят 2–4 стороны. [Как присоединиться и что происходит при выходе](docs/network.md#совместное-управление).
 
 У сборщиков со старта работает [автосбор](docs/first-match.md#автосбор). Двойной щелчок по машине выбирает свою группу того же пресета по всей карте.
 
-**В 0.0.50+1 и 0.0.51+1** откройте **Обновления → Проверить обновления → Скачать → Установить и перезапустить**. Для сети все участники должны перейти на ядро 0.0.52.
+**В 0.0.50+1, 0.0.51+1 и 0.0.52+1** откройте **Обновления → Проверить обновления → Скачать → Установить и перезапустить**. Клиенты 0.0.52+1 и 0.0.52+2 могут играть друг с другом. У всех участников должно быть ядро 0.0.52.
 
 **Переход с 0.0.49 и более ранних версий.** Один раз скачайте ZIP своей платформы и распакуйте в отдельную папку. Запустите приложение из этой папки.
 
@@ -26,11 +28,11 @@
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
 
-| Платформа | Скачать 0.0.52+1 | Что открыть после распаковки |
+| Платформа | Скачать 0.0.52+2 | Что открыть после распаковки |
 | --- | --- | --- |
-| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.52%2B1/w22ndc-stand-alone-0.0.52%2B1-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
-| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.52%2B1/w22ndc-stand-alone-0.0.52%2B1-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
-| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.52%2B1/w22ndc-stand-alone-0.0.52%2B1-darwin-x64.zip) | `W22NDC Stand-alone.app` |
+| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.52%2B2/w22ndc-stand-alone-0.0.52%2B2-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
+| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.52%2B2/w22ndc-stand-alone-0.0.52%2B2-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
+| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.52%2B2/w22ndc-stand-alone-0.0.52%2B2-darwin-x64.zip) | `W22NDC Stand-alone.app` |
 
 Для запуска не нужны Rust, Node.js или отдельный сервер. Сохраните все файлы распакованного приложения вместе. Ядро проверяет подпись издателя автономно. На Mac используется локальная подпись ad hoc без нотарификации Apple. У Windows-сборки нет Authenticode. Система может показать предупреждение. Используйте официальный архив и сверяйте контрольную сумму перед запуском.
 

@@ -83,6 +83,7 @@ fn player_controls() {
 }
 
 struct Session {
+    mac_mouse: Option<crate::window::MacMouse>,
     ctx: Context,
     app: Client,
     area: Rect,
@@ -113,6 +114,7 @@ impl Session {
         let app = Client::new(&ctx, graphics, false).unwrap();
         let area = Rect::from_min_size(Pos2::ZERO, vec2(1366., 768.));
         Self {
+            mac_mouse: None,
             ctx,
             app,
             area,
@@ -138,7 +140,13 @@ impl Session {
             .or_default()
             .native_pixels_per_point = Some(self.density);
         self.frame_start = Instant::now();
-        let mut result = self.ctx.run_ui(input, |ui| self.app.show(ui));
+        let mut result = self.ctx.run_ui(input, |ui| {
+            self.app.show(ui);
+            if let Some(mouse) = &self.mac_mouse {
+                assert!(self.app.playing_field());
+                mouse.paint(ui.ctx());
+            }
+        });
         let rs = &self.app.graphics;
         let mut renderer = rs.renderer.write();
         for (id, deltas) in result.textures_delta.set.drain() {

@@ -612,6 +612,16 @@ impl Client {
     fn studio_day(&self) -> bool {
         self.profile.studio_day || self.night_unavailable
     }
+    pub fn playing_field(&self) -> bool {
+        self.page == Page::Battle
+            && !self.quit
+            && !self.paused
+            && !self.ai.alert
+            && !self.ai.review
+            && !self.saves.name_open
+            && self.room.as_ref().is_some_and(|room| room.mode != Mode::Replay)
+            && self.view.as_ref().is_some_and(|view| view.finished.is_none())
+    }
     pub fn minimized(&mut self) {
         self.pause_sampling();
         if let Some(reel) = self.reel.as_mut() {

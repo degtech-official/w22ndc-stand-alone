@@ -11,11 +11,14 @@ pub(super) fn exercise(s: &mut Session) {
         count: 2
     }));
     s.page(Page::Lobby);
+    assert!(!s.app.playing_field());
     s.click("start");
     s.page(Page::Battle);
     s.wait("terrain", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
+    assert!(s.app.playing_field());
     s.key(Key::Escape, false);
     s.page(Page::Pause);
+    assert!(!s.app.playing_field());
     s.wait("paused", |c| c.paused);
     s.click(("session-speed", 3usize));
     s.wait("speed", |c| c.rate == 8);
@@ -26,6 +29,7 @@ pub(super) fn exercise(s: &mut Session) {
     });
     s.key(Key::B, false);
     s.page(Page::Workshop);
+    assert!(!s.app.playing_field());
     s.click(("worktab", 1usize));
     for (width, height, label) in [
         (1600., 900., "inventory-purpose"),
@@ -129,6 +133,7 @@ fn screen_navigation(s: &mut Session) {
     for (width, height, density) in [(1280., 720., 2.), (960., 600., 1.)] {
         s.area = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
         s.density = density;
+        s.mac_mouse = Some(crate::window::MacMouse::new(s.area, density));
         s.frame(vec![Event::PointerGone]);
         s.idle();
         let cam = &mut s.app.battle.as_mut().unwrap().cam;
@@ -159,6 +164,13 @@ fn screen_navigation(s: &mut Session) {
             (screen.right_top() - x + y, 1, -1),
         ] {
             let from = pos(s);
+            // Push past the screen by a full neighbouring display.
+            let pt = s
+                .mac_mouse
+                .as_mut()
+                .unwrap()
+                .move_to(pt + vec2(dx as f32 * width, dy as f32 * height));
+            assert!(screen.contains(pt));
             s.frame(vec![Event::PointerMoved(pt)]);
             s.idle();
             let to = pos(s);
@@ -185,8 +197,17 @@ fn screen_navigation(s: &mut Session) {
         let (pin, events) = (button(6), button(7));
         assert!(pin.bottom() < events.top() && (pin.center().x - events.center().x).abs() < 0.1);
         s.capture(if density > 1. { "edge-hud" } else { "edge-small" });
-        s.click(("view", 7usize));
+        // Return from the outer corner and click the real Events control.
+        let hit = s.mac_mouse.as_mut().unwrap().move_to(events.center());
+        s.frame(vec![Event::PointerMoved(hit)]);
+        s.capture(if density > 1. {
+            "pointer-retina"
+        } else {
+            "pointer-standard"
+        });
+        s.at(hit, PointerButton::Primary);
         assert!(card(s));
+        s.mac_mouse = None;
         s.frame(vec![Event::PointerGone]);
         s.capture(if density > 1. { "event-log" } else { "event-small" });
         s.key(Key::Escape, false);

@@ -1,4 +1,7 @@
 mod frames;
+mod pointer;
+#[cfg(test)]
+pub(crate) use pointer::tests::MacMouse;
 
 use crate::ui::{Client, skin};
 use anyhow::{Context as _, Result};
@@ -13,7 +16,7 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::WindowEvent,
+    event::{DeviceEvent, DeviceId, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Fullscreen, Icon, Window, WindowId},
 };
@@ -82,6 +85,7 @@ struct Desktop {
     window: Arc<Window>,
     ctx: Context,
     state: egui_winit::State,
+    pointer: pointer::Pointer,
     painter: Painter,
     frames: frames::Frames,
     client: Client,
@@ -181,6 +185,7 @@ impl Desktop {
             window,
             ctx,
             state: ui,
+            pointer: pointer::Pointer::default(),
             painter,
             frames,
             client,
@@ -203,6 +208,7 @@ impl Desktop {
             size.width == 0 || size.height == 0 || self.occluded || self.window.is_minimized() == Some(true);
         let testing = self.smoke || self.capture.is_some();
         if minimized && !testing {
+            self.pointer.reset(self.window.as_ref());
             self.client.minimized();
             if self.client.quit {
                 event.exit();
@@ -229,9 +235,22 @@ impl Desktop {
                 .and_then(|monitor| monitor.refresh_rate_millihertz());
             self.refresh_display = now + Duration::from_secs(3);
         }
+        // A system fullscreen change (e.g. the Mac green button) takes
+        // precedence over the stored initial window preference.
+        let fullscreen = self.window.fullscreen().is_some();
+        if !testing {
+            self.client.observe_fullscreen(fullscreen);
+        }
         let input = self.state.take_egui_input(&self.window);
         let mut result = self.ctx.run_ui(input, |ui| {
             self.client.show(ui);
+            self.pointer.sync(
+                self.window.as_ref(),
+                !testing && self.client.playing_field(),
+                fullscreen,
+                size,
+            );
+            self.pointer.paint(ui.ctx());
         });
         self.state
             .handle_platform_output_with_event_loop(&self.window, event, result.platform_output);
@@ -280,7 +299,8 @@ impl Desktop {
         self.client
             .frame_time(cpu, now.saturating_duration_since(self.previous_frame));
         self.previous_frame = now;
-        if !testing && self.window.fullscreen().is_some() != self.client.profile.fullscreen {
+        if !testing && fullscreen != self.client.profile.fullscreen {
+            self.pointer.reset(self.window.as_ref());
             self.window.set_fullscreen(
                 self.client
                     .profile
@@ -303,6 +323,11 @@ impl Desktop {
         }
         self.deadline = next_deadline(self.deadline, now, self.client.fps());
         Ok(())
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.pointer.reset(self.window.as_ref());
     }
 }
 // Count from the scheduled presentation, not the actual wake-up time.
@@ -349,6 +374,18 @@ impl ApplicationHandler for App {
         if id != d.window.id() {
             return;
         }
+        if !d.pointer.input(d.window.as_ref(), &msg) {
+            return;
+        }
+        if matches!(msg, WindowEvent::Focused(false) | WindowEvent::Occluded(true)) {
+            // Invalidate both egui's hover and egui-winit's click position.
+            let _ = d.state.on_window_event(
+                &d.window,
+                &WindowEvent::CursorLeft {
+                    device_id: DeviceId::dummy(),
+                },
+            );
+        }
         let ui = d.state.on_window_event(&d.window, &msg);
         match msg {
             WindowEvent::CloseRequested => event.exit(),
@@ -381,6 +418,27 @@ impl ApplicationHandler for App {
             _ if ui.repaint => d.deadline = d.deadline.min(Instant::now() + Duration::from_millis(10)),
             _ => {}
         }
+    }
+    fn device_event(&mut self, _: &ActiveEventLoop, device_id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && let Some(d) = &mut self.desktop
+            && let Some(position) = d.pointer.motion(delta)
+        {
+            // Route the relative cursor through the normal position cache so
+            // buttons, map dragging, minimap and wheel agree on one hotspot.
+            let _ = d
+                .state
+                .on_window_event(&d.window, &WindowEvent::CursorMoved { device_id, position });
+            d.deadline = d.deadline.min(Instant::now() + Duration::from_millis(10));
+        }
+    }
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        if let Some(d) = self.desktop.as_mut() {
+            d.pointer.reset(d.window.as_ref())
+        }
+    }
+    fn exiting(&mut self, event: &ActiveEventLoop) {
+        self.suspended(event)
     }
     fn about_to_wait(&mut self, event: &ActiveEventLoop) {
         let Some(d) = &mut self.desktop else { return };

@@ -684,6 +684,15 @@ fn sound(p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft) {
     p.paragraph(row(b,s,127.,130.),"Сообщения о выпуске машин и нападении на базу появляются поверх поля. В журнале событий всегда остаются последние сообщения.",font(15.*s),c.soft);
 }
 impl Client {
+    pub fn observe_fullscreen(&mut self, fullscreen: bool) {
+        if self.profile.fullscreen != fullscreen {
+            self.profile.fullscreen = fullscreen;
+            if let Some(draft) = &mut self.prefs {
+                draft.values.fullscreen = fullscreen;
+            }
+        }
+    }
+
     pub(super) fn settings_page(&mut self, ui: &mut Ui, pen: &Pen) {
         let mut fit = pen.clip(pen.bounds);
         fit.s = fit

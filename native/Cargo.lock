@@ -3762,7 +3762,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "w22-companion"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "anyhow",
  "interprocess",
@@ -3777,7 +3777,7 @@ dependencies = [
 
 [[package]]
 name = "w22-core"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3798,7 +3798,7 @@ dependencies = [
 
 [[package]]
 name = "w22-delivery"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3820,7 +3820,7 @@ dependencies = [
 
 [[package]]
 name = "w22-orders"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "serde",
  "w22-protocol",
@@ -3828,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "w22-pack"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3843,7 +3843,7 @@ dependencies = [
 
 [[package]]
 name = "w22-protocol"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3855,7 +3855,7 @@ dependencies = [
 
 [[package]]
 name = "w22ndc"
-version = "0.0.52+1"
+version = "0.0.52+2"
 dependencies = [
  "anyhow",
  "arboard",

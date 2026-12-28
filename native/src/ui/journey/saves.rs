@@ -84,6 +84,7 @@ pub(super) fn exercise(s: &mut Session) {
     assert_eq!(after.tick, before.tick);
     assert_eq!(s.app.rate, 4);
     assert!(s.app.paused && !active(&s.app));
+    assert!(!s.app.playing_field());
     assert_eq!(
         serde_json::to_value(&after.units).unwrap(),
         serde_json::to_value(&before.units).unwrap()
