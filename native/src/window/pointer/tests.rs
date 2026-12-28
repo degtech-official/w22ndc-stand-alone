@@ -85,7 +85,7 @@ fn same_hotspot_for_press_drag_and_release_on_scaled_monitors() {
                     matches!(icon, CursorIcon::PointingHand | CursorIcon::Grabbing)
                 );
                 ui.ctx().set_cursor_icon(icon);
-                mouse.paint(ui.ctx());
+                mouse.paint(ui.ctx(), false);
             });
             frame.textures_delta.clear();
             assert_eq!(frame.platform_output.cursor_icon, CursorIcon::None);
@@ -273,8 +273,8 @@ impl MacMouse {
         let to = p.motion(delta).unwrap_or(from);
         egui::pos2((to.x / scale) as f32, (to.y / scale) as f32)
     }
-    pub(crate) fn paint(&self, ctx: &egui::Context) {
-        self.0.paint(ctx)
+    pub(crate) fn paint(&mut self, ctx: &egui::Context, hostile: bool) {
+        self.0.paint(ctx, hostile)
     }
 }
 

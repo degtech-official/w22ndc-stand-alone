@@ -244,13 +244,11 @@ impl Desktop {
         let input = self.state.take_egui_input(&self.window);
         let mut result = self.ctx.run_ui(input, |ui| {
             self.client.show(ui);
-            self.pointer.sync(
-                self.window.as_ref(),
-                !testing && self.client.playing_field(),
-                fullscreen,
-                size,
-            );
-            self.pointer.paint(ui.ctx());
+            let playing = !testing && self.client.playing_field();
+            self.pointer.sync(self.window.as_ref(), playing, fullscreen, size);
+            if playing {
+                self.pointer.paint(ui.ctx(), self.client.attack_cursor());
+            }
         });
         self.state
             .handle_platform_output_with_event_loop(&self.window, event, result.platform_output);

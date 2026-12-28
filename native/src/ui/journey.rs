@@ -142,9 +142,9 @@ impl Session {
         self.frame_start = Instant::now();
         let mut result = self.ctx.run_ui(input, |ui| {
             self.app.show(ui);
-            if let Some(mouse) = &self.mac_mouse {
+            if let Some(mouse) = &mut self.mac_mouse {
                 assert!(self.app.playing_field());
-                mouse.paint(ui.ctx());
+                mouse.paint(ui.ctx(), self.app.attack_cursor());
             }
         });
         let rs = &self.app.graphics;

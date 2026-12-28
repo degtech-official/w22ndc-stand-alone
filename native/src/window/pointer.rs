@@ -78,6 +78,7 @@ impl Region {
 
 pub(super) struct Pointer {
     mode: CursorGrabMode,
+    icons: icon::Icons,
     position: Option<Point>,
     region: Option<Region>,
     held: bool,
@@ -94,6 +95,7 @@ impl Default for Pointer {
             } else {
                 CursorGrabMode::Confined
             },
+            icons: Default::default(),
             position: None,
             region: None,
             held: false,
@@ -211,9 +213,7 @@ impl Pointer {
         (from != to).then_some(to)
     }
 
-    pub(super) fn paint(&self, ctx: &egui::Context) {
-        if self.relative() {
-            icon::paint(ctx);
-        }
+    pub(super) fn paint(&mut self, ctx: &egui::Context, hostile: bool) {
+        self.icons.paint(ctx, self.relative(), hostile);
     }
 }

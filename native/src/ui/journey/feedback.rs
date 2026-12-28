@@ -198,6 +198,23 @@ fn screen_navigation(s: &mut Session) {
         let (pin, events) = (button(6), button(7));
         assert!(pin.bottom() < events.top() && (pin.center().x - events.center().x).abs() < 0.1);
         s.capture(if density > 1. { "edge-hud" } else { "edge-small" });
+        if density > 1. {
+            let point = s
+                .mac_mouse
+                .as_mut()
+                .unwrap()
+                .move_to(field.center() - vec2(130., 80.));
+            s.frame(vec![Event::PointerMoved(point)]);
+            s.capture("pointer-arrow");
+            assert!(s.app.battle.as_ref().unwrap().mode.is_none());
+            s.key(Key::M, false);
+            s.frame(vec![Event::PointerMoved(point)]);
+            assert_eq!(s.app.battle.as_ref().unwrap().mode, Some(Op::Move));
+            s.capture("pointer-move");
+            s.key(Key::Escape, false);
+            s.page(Page::Battle);
+            s.idle();
+        }
         // Return from the outer corner and click the real Events control.
         let hit = s.mac_mouse.as_mut().unwrap().move_to(events.center());
         s.frame(vec![Event::PointerMoved(hit)]);

@@ -612,6 +612,12 @@ impl Client {
     fn studio_day(&self) -> bool {
         self.profile.studio_day || self.night_unavailable
     }
+    pub fn attack_cursor(&self) -> bool {
+        matches!(
+            self.battle.as_ref().and_then(|b| b.mode),
+            Some(Op::Attack | Op::AttackMove | Op::Salvo | Op::Pulse)
+        )
+    }
     pub fn playing_field(&self) -> bool {
         self.page == Page::Battle
             && !self.quit
