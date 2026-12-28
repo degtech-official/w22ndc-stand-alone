@@ -1,3 +1,4 @@
+mod auto_build;
 mod diagnostics;
 mod library;
 mod picking;
@@ -356,7 +357,7 @@ fn kilogram(g: i64) -> String {
     }
     .replace('.', ",")
 }
-fn cost(g: i64) -> String {
+pub(super) fn cost(g: i64) -> String {
     format!("{:.2}", g as f64 * 0.01).replace('.', ",")
 }
 fn size(g: i64) -> String {
@@ -570,8 +571,20 @@ impl Client {
                     }));
                 editor.shelf(ui, p, library, &local, stock);
             }
+            let mut rows = right;
+            if let Some(v) = stock
+                && !v.eliminated
+                && !self.read_only()
+                && let Some(battle) = &mut self.battle
+            {
+                let panel = row(right, right.height() - 53. * s, 53. * s);
+                if let Some(note) = editor.auto_build(ui, p, panel, v, &mut battle.fabrication) {
+                    message = Some(note);
+                }
+                rows.max.y = panel.top() - 4. * s;
+            }
             let first = editor.evaluate(stock);
-            let wanted = editor.rows(ui, p, right, stock, &first);
+            let wanted = editor.rows(ui, p, rows, stock, &first);
             let value = editor.evaluate(stock);
             let q = self.profile.quality;
             let scene = self.scene.get_or_insert_with(|| {
@@ -679,11 +692,19 @@ impl Client {
                         message = Some(("Для поиска нужен сборщик на связи".into(), true));
                     }
                 }
+                let automatic = self
+                    .battle
+                    .as_ref()
+                    .and_then(|b| b.fabrication.as_ref())
+                    .is_some_and(|a| a.same(&editor.draft));
                 let filled = editor.built.is_none()
+                    && !automatic
                     && value.choice.status.is_ok()
                     && clean(&editor.draft.name, 40)
                     && !v.eliminated;
-                let label = if editor.built.is_some() {
+                let label = if automatic {
+                    "Заказ оформлен"
+                } else if editor.built.is_some() {
                     "Заказ принят…"
                 } else if editor.editing {
                     "Собрать один раз"

@@ -288,14 +288,18 @@ impl Client {
         self.submit_local(order);
     }
     pub(super) fn submit_local(&mut self, order: Order) {
+        self.submit_numbered(order);
+    }
+    pub(super) fn submit_numbered(&mut self, order: Order) -> Option<u64> {
         if self.read_only() {
-            return;
+            return None;
         }
         self.serial += 1;
         self.request(Request::Input {
             number: self.serial,
             order: Box::new(order),
-        });
+        })
+        .then_some(self.serial)
     }
     pub(super) fn control_warning(&mut self, ui: &Ui, p: &Pen<'_>) {
         if !self.ai.alert {

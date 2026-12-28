@@ -262,7 +262,13 @@ pub(super) fn review(s: &mut Session, label: &str) {
 }
 
 fn workshop_buttons(s: &Session, editing: bool) {
-    let mut keys = vec!["library", "track-stock", "source-parts", "build-once"];
+    let mut keys = vec![
+        "library",
+        "track-stock",
+        "source-parts",
+        "build-once",
+        "auto-fabricate",
+    ];
     if editing {
         keys.extend(["update-blueprint", "copy-blueprint"]);
     } else {

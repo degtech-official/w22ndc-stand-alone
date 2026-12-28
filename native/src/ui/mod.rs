@@ -1,6 +1,7 @@
 mod assistant;
 mod battle;
 mod editor;
+mod fabrication;
 #[cfg(all(test, debug_assertions))]
 mod journey;
 mod lobby;
@@ -460,6 +461,7 @@ impl Client {
                     self.rate,
                     self.fps(),
                 );
+                self.advance_assembly(&view);
                 self.previous = self.view.replace(view);
             }
             Response::State {
@@ -508,6 +510,9 @@ impl Client {
             }
             Response::Receipt { code, number } => {
                 self.ai.state.receipt(number, &code);
+                if self.assembly_receipt(number, &code) {
+                    return;
+                }
                 let build = self.editor.as_mut().is_some_and(|e| e.delivered(number, &code));
                 if code != "OK" {
                     self.audio.cue(Cue::Reject);

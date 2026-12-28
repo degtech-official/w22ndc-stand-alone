@@ -91,6 +91,7 @@ fn ready_for_orders(u: &Unit) -> bool {
 
 pub(super) struct Battle {
     pending: outbox::Outbox,
+    pub(super) fabrication: Option<fabrication::Plan>,
     pub(super) harvest: harvest::Harvest,
     #[cfg(all(test, debug_assertions))]
     pub(super) spawn: Vec<Body>,
@@ -251,6 +252,7 @@ impl Battle {
         let id = view.units.first().map(|u| u.body.id);
         let mut result = Self {
             pending: outbox::Outbox::default(),
+            fabrication: None,
             harvest: Default::default(),
             #[cfg(all(test, debug_assertions))]
             spawn: view.units.iter().map(|u| u.body).collect(),

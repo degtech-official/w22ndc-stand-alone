@@ -14,6 +14,7 @@ mod ammunition;
 mod controller;
 mod design;
 mod duel;
+mod fabrication_run;
 mod feedback;
 mod objectives;
 mod party;
@@ -325,6 +326,9 @@ fn run(approved: bool) {
     assert_eq!(s.app.online, approved);
     if env::var_os("W22_CONTROL_REUNION").is_some() {
         return reunion::exercise(&mut s);
+    }
+    if env::var_os("W22_CONTROL_FABRICATION").is_some() {
+        return fabrication_run::exercise(&mut s);
     }
     if env::var_os("W22_CONTROL_FEEDBACK").is_some() {
         return feedback::exercise(&mut s);

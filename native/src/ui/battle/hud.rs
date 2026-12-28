@@ -1398,7 +1398,49 @@ impl Battle {
         }
         hit.on_hover_ui(|ui| receiving_hint(ui, v));
         let count = v.jobs().count();
-        let list = Rect::from_min_max(row(r, s, 1).min, r.max);
+        let mut list = Rect::from_min_max(row(r, s, 1).min, r.max);
+        if let Some(plan) = &self.fabrication {
+            let head = row(r, s, 1);
+            let line = row(r, s, 2);
+            let action = p.hit(ui, "auto-build-hud", head.union(line), enabled && !read_only);
+            p.icon("wrench", head.left_center() + vec2(8. * s, 0.), 15. * s, c.good);
+            let caption = cut(head, 20. * s, head.width() - 20. * s);
+            p.fitted_left(
+                caption,
+                format!("{} · {}", plan.progress(), plan.project.name),
+                bold(12.4 * s),
+                c.text,
+            );
+            plan.paint_status(p, line, s, c.good);
+            if action.clicked() {
+                out.push(Action::WorkshopProject)
+            }
+            action.on_hover_text(format!(
+                "Автоизготовление · {}\n{}\nОткрыть заказ в цехе",
+                plan.project.name, plan.status
+            ));
+            list.min.y = row(r, s, 3).top();
+            if count == 0 {
+                value(
+                    p,
+                    row(r, s, 3),
+                    s,
+                    "box",
+                    "Склад",
+                    &v.warehouse.len().to_string(),
+                    c.text,
+                );
+                let d = Rect::from_center_size(
+                    row(r, s, 4).center() - vec2(0., 3. * s),
+                    vec2(r.width(), 24. * s),
+                );
+                badge(p, d, s, "factory", "К заказу", c.accent);
+                if enabled && !read_only && p.hit(ui, "build-now", d, true).clicked() {
+                    out.push(Action::WorkshopProject)
+                }
+                return;
+            }
+        }
         if count == 0 {
             let d = row(r, s, 1);
             p.left(d, "Линии свободны", font(12.5 * s), c.soft);
