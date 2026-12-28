@@ -69,13 +69,15 @@ impl Battle {
             self.focus = focus
         }
     }
-    fn click_unit(&mut self, v: &View, id: Id, extend: bool, double: bool) {
+    fn click_unit(&mut self, frame: &Sample, id: Id, extend: bool, double: bool) {
         let repeated = self.last_clicked.replace(id) == Some(id);
         if !double || !repeated {
             self.choose(Some(Focus::Unit(id)), extend);
             return;
         }
-        let Some(clicked) = v.unit(id) else { return };
+        let Some(clicked) = frame.actor(id).and_then(|a| a.unit()) else {
+            return;
+        };
         let mut keep = if extend {
             std::mem::take(&mut self.selection)
         } else {
@@ -83,18 +85,22 @@ impl Battle {
         };
         self.choose(Some(Focus::Unit(id)), false);
         if let Some(parts) = self.presets.get(&id) {
-            self.selection.extend(
-                v.units
-                    .iter()
-                    .filter(|u| {
-                        u.body.id != id
-                            && u.body.side == v.side
-                            && u.name == clicked.name
-                            && u.hull == clicked.hull
-                            && self.presets.get(&u.body.id) == Some(parts)
-                    })
-                    .map(|u| u.body.id),
-            );
+            // Test the same displayed center as box selection. The simulation
+            // can be several ticks ahead of the image on the monitor.
+            self.selection.extend(frame.actors.iter().filter_map(|actor| {
+                let u = actor.unit()?;
+                let b = actor.body;
+                (b.id != id
+                    && b.side == clicked.body.side
+                    && u.name == clicked.name
+                    && u.hull == clicked.hull
+                    && self.presets.get(&b.id) == Some(parts)
+                    && self
+                        .cam
+                        .area
+                        .contains(self.cam.project(b.at, b.lift + b.height / 2)))
+                .then_some(b.id)
+            }));
         }
         keep.retain(|other| !self.selection.contains(other));
         self.selection.append(&mut keep);
@@ -516,7 +522,7 @@ impl Battle {
         if left && !right && self.mode.is_none() {
             let double = response.double_clicked_by(Primary);
             if let Some(Focus::Unit(id)) = self.hover {
-                self.click_unit(v, id, m.shift, double);
+                self.click_unit(sample, id, m.shift, double);
             } else {
                 self.last_clicked = None;
                 if self.hover == Some(Focus::Workshop) && !replay {
@@ -547,20 +553,38 @@ pub(in crate::ui) fn check_selection(sample: &View) {
     variant.body.id = 104;
     variant.parts.pop();
     v.units.push(variant);
-    v.units[1].body.at = pt(0, 0);
+    for u in &mut v.units {
+        u.body.at = pt(0, 0);
+    }
+    v.units[1].body.at = pt(104_000, 0);
     v.units[1].parts.reverse();
     let mut b = Battle::new(&v);
+    b.cam.resize(box_at(0., 35., 1280., 550.), 1);
+    b.cam.set(pt(0, 0), 35_400.);
     assert!(!b.cam.contains(v.units[1].body.at, 0));
     v.units[1].parts.pop();
     b.roster(&v);
-    b.click_unit(&v, 103, false, false);
-    b.click_unit(&v, 101, false, true);
+    let mut frame = Sample::new(&v, None, 0., 1.);
+    b.click_unit(&frame, 103, false, false);
+    b.click_unit(&frame, 101, false, true);
     assert_eq!(b.selection, [101]);
-    b.click_unit(&v, 101, false, true);
+    b.click_unit(&frame, 101, false, true);
+    assert_eq!(b.selection, [101]);
+    b.cam.overview();
+    b.click_unit(&frame, 101, false, true);
     assert_eq!(b.selection, [101, 102]);
-    b.click_unit(&v, 103, false, false);
-    b.click_unit(&v, 102, true, false);
-    b.click_unit(&v, 102, true, true);
+    b.cam.overview();
+    // A unit in the simulation's next position is not selected until its
+    // displayed center moves above the HUD and onto the map.
+    frame.actors[1].body.at = b.cam.pick(b.cam.area.center_bottom() + vec2(0., 42.));
+    b.click_unit(&frame, 101, false, true);
+    assert_eq!(b.selection, [101]);
+    frame.actors[1].body.at = pt(2_000, 0);
+    b.click_unit(&frame, 101, false, true);
+    assert_eq!(b.selection, [101, 102]);
+    b.click_unit(&frame, 103, false, false);
+    b.click_unit(&frame, 102, true, false);
+    b.click_unit(&frame, 102, true, true);
     assert_eq!(b.selection, [102, 101, 103]);
     assert_eq!(b.focus, Some(Focus::Unit(102)));
 }

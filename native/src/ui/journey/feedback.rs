@@ -65,6 +65,7 @@ pub(super) fn exercise(s: &mut Session) {
         waiting: vec![],
         rate: 1,
     });
+    battle::check_selection(s.app.view.as_deref().unwrap());
     screen_navigation(s);
     let mut v = s.app.view.clone().unwrap();
     let mut body = v.units[0].body;

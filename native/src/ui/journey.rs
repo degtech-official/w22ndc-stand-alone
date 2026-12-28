@@ -946,8 +946,28 @@ fn select_twins(s: &mut Session) {
     s.at(at, PointerButton::Primary);
     assert_eq!(s.app.battle.as_ref().unwrap().selection, [first]);
     s.at(at, PointerButton::Primary);
+    assert_eq!(s.app.battle.as_ref().unwrap().selection, [first]);
+    eprintln!("Double click excluded scout {second} outside the viewport at {off:?}");
+    s.capture("same-preset-near");
+
+    s.t += 0.7;
+    s.frame(vec![Event::PointerMoved(mid)]);
+    for _ in 0..5 {
+        s.frame(vec![Event::Zoom(0.65)]);
+    }
+    s.wait("both scouts", |c| c.scene.as_ref().is_some_and(|r| !r.busy()));
+    let b = s.app.battle.as_ref().unwrap();
+    let v = s.app.view.as_deref().unwrap();
+    let center = |id| {
+        let body = v.unit(id).unwrap().body;
+        b.cam.project(body.at, body.lift + body.height / 2)
+    };
+    let (a, z) = (center(first), center(second));
+    assert!(b.cam.area.contains(a) && b.cam.area.contains(z), "{a:?} {z:?}");
+    s.at(a, PointerButton::Primary);
+    s.at(a, PointerButton::Primary);
     assert_eq!(s.app.battle.as_ref().unwrap().selection, [first, second]);
-    eprintln!("Double click on {first} at {at:?} also selected {second} at {off:?}");
+    eprintln!("Double click selected both visible scouts {first} at {a:?} and {second} at {z:?}");
     s.capture("same-preset");
 }
 
