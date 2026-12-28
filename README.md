@@ -4,42 +4,33 @@
 
 [Страница игры и загрузки для Windows и macOS](https://w22ndc.sknt.ru/stand-alone/)
 
-[Интерфейс опубликованного клиента 0.0.50+1](docs/interface-50.md) · [Тренировка от первых рейсов до штурма](docs/training-50.md)
+**Клиент 0.0.51+1 · Ядро 0.0.51**
 
-**В разработке · Клиент 0.0.51+1 · Ядро 0.0.51**
+[Цех и вооружение](docs/armament-51.md) · [Тренировка от первых рейсов до штурма](docs/training-50.md)
 
-В [обзоре изменений](docs/armament-51.md) показаны проверка сборки, выносные орудия, снабжение и автопереработка. Для сетевой игры используйте опубликованную сборку из раздела «Архивы выпуска».
-
-<details>
-<summary>Адреса для проверки следующего выпуска после публикации</summary>
-
-Ссылки на [выпуск 0.0.51+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.51%2B1) и его файлы станут доступны после подписания и публикации.
-
-- [Windows x64](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-win32-x64.zip)
-- [Mac с Apple Silicon](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-darwin-arm64.zip)
-- [Mac с Intel](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-darwin-x64.zip)
-
-</details>
+В редакторе можно исправить состав дрона по подсказкам, назначить основное орудие и подобрать магазин для каждого ствола. В бою у каждой установки своя цель. В цехе появилась автопереработка с порогом и исключениями.
 
 ## Архивы выпуска
 
-[Скачать клиент 0.0.50+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.50%2B1) · [Что изменилось и как проверили](docs/release-50.md)
+[Скачать клиент 0.0.51+1](https://github.com/degtech-official/w22ndc-stand-alone/releases/tag/v0.0.51%2B1) · [Что изменилось и как проверили](docs/release-51.md)
 
 **Играйте с друзьями за одну сторону.** В комнате можно пригласить командующего с равными правами или наблюдателя. До 12 участников делят 2–4 стороны. [Как присоединиться и что происходит при выходе](docs/network.md#совместное-управление).
 
 У сборщиков со старта работает [автосбор](docs/first-match.md#автосбор). Двойной щелчок по машине выбирает свою группу того же пресета по всей карте.
 
-**Переход с 0.0.49 и более ранних версий.** Один раз скачайте ZIP своей платформы и распакуйте в отдельную папку. Запустите приложение из этой папки. Начиная с `0.0.50+1`, новые версии снова можно устанавливать через **Обновления** в главном меню. Для сетевой партии нужна общая версия ядра.
+**В 0.0.50+1** откройте **Обновления → Проверить обновления → Скачать → Установить и перезапустить**. Для сети все участники должны перейти на ядро 0.0.51.
+
+**Переход с 0.0.49 и более ранних версий.** Один раз скачайте ZIP своей платформы и распакуйте в отдельную папку. Запустите приложение из этой папки.
 
 Профиль и пресеты останутся на компьютере. Для старых повторов сохраните предыдущую версию.
 
 [Выпуски на GitHub](https://github.com/degtech-official/w22ndc-stand-alone/releases) · [Что изменилось](CHANGELOG.md) · [Проверка сборок](docs/build.md)
 
-| Платформа | Скачать 0.0.50+1 | Что открыть после распаковки |
+| Платформа | Скачать 0.0.51+1 | Что открыть после распаковки |
 | --- | --- | --- |
-| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
-| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
-| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.50%2B1/w22ndc-stand-alone-0.0.50%2B1-darwin-x64.zip) | `W22NDC Stand-alone.app` |
+| Windows x64 | [win32-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-win32-x64.zip) | `W22NDC Stand-alone.exe` внутри одноимённой папки |
+| Mac на Apple Silicon | [darwin-arm64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-darwin-arm64.zip) | `W22NDC Stand-alone.app` |
+| Mac на Intel | [darwin-x64.zip](https://github.com/degtech-official/w22ndc-stand-alone/releases/download/v0.0.51%2B1/w22ndc-stand-alone-0.0.51%2B1-darwin-x64.zip) | `W22NDC Stand-alone.app` |
 
 Для запуска не нужны Rust, Node.js или отдельный сервер. Сохраните все файлы распакованного приложения вместе. Ядро проверяет подпись издателя автономно. На Mac используется локальная подпись ad hoc без нотарификации Apple. У Windows-сборки нет Authenticode. Система может показать предупреждение. Используйте официальный архив и сверяйте контрольную сумму перед запуском.
 
@@ -47,7 +38,7 @@
 
 [![Первый рейс сборщика в тренировке](docs/play/interface-50/field.png)](docs/play/interface-50/field.png)
 
-[От первого рейса до охраны сборщика](docs/first-match.md) · [Что проверено](docs/release-50.md)
+[От первого рейса до охраны сборщика](docs/first-match.md) · [Что проверено](docs/release-51.md)
 
 В главном меню нажмите на изображение сборщика, чтобы развернуть сцену во всё окно. Кнопка ▶ запускает её с начала. Для возврата нажмите `Esc` или щёлкните по кадру. Кнопка с названием сцены переключает студийную съёмку и **Ночной поиск** (36 секунд при 60 кадрах/с). При первом запуске выбран **Ангар 04**. Игра запоминает выбор.
 
@@ -68,7 +59,7 @@
 
 ## Концепт
 
-[Состояние разработки](docs/release-50.md) · [Открытые задачи](docs/backlog.md) · [Модели и оформление](docs/credits.md)
+[Состояние разработки](docs/release-51.md) · [Открытые задачи](docs/backlog.md) · [Модели и оформление](docs/credits.md)
 
 Каждая из 2–4 сторон получает центр и цех. У каждого участника свой клиент. В «Полном уничтожении» нужно сохранить собственный центр и уничтожить остальные.
 

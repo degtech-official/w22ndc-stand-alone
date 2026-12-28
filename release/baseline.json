@@ -1,9 +1,9 @@
 {
-  "version": "0.0.50",
-  "client_version": "0.0.50+1",
-  "run": 52067101351,
-  "source": "7a937d1d9dd7bc136ef8427aa8c6fccdf0598bb7",
-  "proof": "8abf0ac31fbd89094b81c80a7660ffb9e56f705c5f01a60b66497ab69fef749d",
+  "version": "0.0.51",
+  "client_version": "0.0.51+1",
+  "run": 52178196270,
+  "source": "6136e166ce1cc70fa8b5967385d9a4b0f82014ad",
+  "proof": "bea58dab015f170a4ec826e0f0b57eeac8a570bf1c5719de3611d0f8f0daad9d",
   "frames": 108000,
   "restored": 7
 }
