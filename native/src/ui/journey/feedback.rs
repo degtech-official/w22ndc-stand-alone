@@ -215,7 +215,40 @@ fn screen_navigation(s: &mut Session) {
             s.page(Page::Battle);
             s.idle();
         }
-        // Return from the outer corner and click the real Events control.
+        // The group shortcut already selected this collector. Click clear
+        // ground first so only a new hit can satisfy the selection check.
+        let empty = s
+            .mac_mouse
+            .as_mut()
+            .unwrap()
+            .move_to(field.center() + vec2(165., -57.));
+        s.at(empty, PointerButton::Primary);
+        assert!(s.app.battle.as_ref().unwrap().hover.is_none());
+        assert!(s.app.battle.as_ref().unwrap().selection.is_empty());
+        let body = s.app.view.as_deref().unwrap().unit(id).unwrap().body;
+        let over = s
+            .app
+            .battle
+            .as_ref()
+            .unwrap()
+            .cam
+            .project(body.at, body.lift + body.height / 2);
+        let point = s.mac_mouse.as_mut().unwrap().move_to(over);
+        s.frame(vec![Event::PointerMoved(point)]);
+        s.idle();
+        assert_eq!(
+            s.app.battle.as_ref().unwrap().hover,
+            Some(battle::Focus::Unit(id))
+        );
+        s.capture(if density > 1. {
+            "pointer-hover"
+        } else {
+            "pointer-hover-small"
+        });
+        s.at(point, PointerButton::Primary);
+        assert_eq!(s.app.battle.as_ref().unwrap().selection, [id]);
+        assert!(s.app.battle.as_ref().unwrap().mode.is_none());
+        // Open the real Events control after leaving the unit.
         let hit = s.mac_mouse.as_mut().unwrap().move_to(events.center());
         s.frame(vec![Event::PointerMoved(hit)]);
         s.capture(if density > 1. {

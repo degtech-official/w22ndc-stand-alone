@@ -2,8 +2,8 @@
 //! same pixels and hotspot. Keep the operating system's cursor for text.
 use crate::ui::skin::{AMBER, BLUE, DARK, RED, WHITE};
 use egui::{
-    Color32, ColorImage, Context, CursorIcon, CustomCursorImage, Id, LayerId, Order, Rect, TextureHandle,
-    TextureOptions, pos2, vec2,
+    Color32, ColorImage, Context, CursorIcon, CustomCursorImage, Id, LayerId, Order, Pos2, Rect,
+    TextureHandle, TextureOptions, pos2, vec2,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,16 +99,22 @@ impl Icons {
 fn raster(mark: Mark, side: u16) -> CustomCursorImage {
     let n = usize::from(side);
     let mut rgba = Vec::with_capacity(n * n * 4);
-    let step = SIDE / (n * 4) as f32;
+    let px = SIDE / n as f32;
+    let step = px / 4.;
     for y in 0..n {
         for x in 0..n {
+            if matches!(mark, Arrow | Select) {
+                let p = pos2((x as f32 + 0.5) * px, (y as f32 + 0.5) * px);
+                rgba.extend(arrow(p, px, mark == Select));
+                continue;
+            }
             let mut rgb = [0u32; 3];
             let mut hits = 0u32;
             for dy in 0..4 {
                 for dx in 0..4 {
                     let u = (x * 4 + dx) as f32 + 0.5;
                     let v = (y * 4 + dy) as f32 + 0.5;
-                    if let Some(ink) = color(mark, u * step, v * step) {
+                    if let Some(ink) = reticle(mark, u * step, v * step) {
                         for (sum, c) in rgb.iter_mut().zip(ink.to_array()) {
                             *sum += u32::from(c);
                         }
@@ -132,68 +138,66 @@ fn raster(mark: Mark, side: u16) -> CustomCursorImage {
     }
 }
 
-fn color(mark: Mark, x: f32, y: f32) -> Option<Color32> {
-    if matches!(mark, Arrow | Select) {
-        // A slotted steel head with a separate grip. The groove marks actions.
-        let inside = |outline: &[(f32, f32)]| {
-            let mut result = false;
-            let mut last = *outline.last().unwrap();
-            for &next in outline {
-                if (next.1 > y) != (last.1 > y)
-                    && x < (last.0 - next.0) * (y - next.1) / (last.1 - next.1) + next.0
-                {
-                    result = !result;
-                }
-                last = next;
-            }
-            result
-        };
-        if !inside(&[
-            (0.5, 0.5),
-            (2.6, 0.5),
-            (22., 16.6),
-            (22., 18.),
-            (14., 18.),
-            (17.7, 24.9),
-            (11.3, 28.2),
-            (7.2, 20.2),
-            (1.6, 25.1),
-            (0.5, 25.1),
-        ]) {
-            return None;
-        }
-        let active = mark == Select;
-        let ink = if inside(&[
-            (2.15, 2.4),
-            (19., 16.35),
-            (10.65, 16.35),
-            (7.3, 18.05),
-            (2.15, 22.4),
-        ]) {
-            if inside(&[(4.3, 8.5), (11.4, 14.45), (8.95, 14.45), (4.3, 16.9)]) {
-                if active || !inside(&[(5.5, 11.6), (8.4, 14.), (5.5, 15.)]) {
-                    DARK
-                } else {
-                    BLUE
-                }
-            } else if active {
-                BLUE
-            } else {
-                WHITE
-            }
-        } else if inside(&[(8.55, 19.1), (11.73, 17.57), (15.52, 24.24), (12.04, 26.01)]) {
-            if active && y + x * 0.55 > 28.35 && y + x * 0.55 < 29.55 {
-                DARK
-            } else if active {
-                WHITE
-            } else {
-                BLUE
-            }
-        } else {
-            DARK
-        };
-        return Some(ink);
+// The continuous outline and the solid stem use the same path in both states.
+fn arrow(p: Pos2, pixel: f32, select: bool) -> [u8; 4] {
+    // Outside both the silhouette and its shadow.
+    if p.x > 18. || p.y > 25. {
+        return [0; 4];
     }
+    const INK: Color32 = Color32::from_rgb(18, 20, 23);
+    const PAPER: Color32 = Color32::from_rgb(252, 253, 255);
+    let distance = arrow_distance(p);
+    let coverage = |edge: f32| (0.5 + (edge - distance) / pixel).clamp(0., 1.);
+    const HALF_STROKE: f32 = 0.55;
+    let body = coverage(-HALF_STROKE);
+    let shape = coverage(HALF_STROKE);
+    let mut alpha = shape;
+    if shape < 1. && distance < 3.3 {
+        let shadow = (1. - arrow_distance(p - vec2(0.25, 0.95)) / 2.3).clamp(0., 1.);
+        alpha += (1. - shape) * shadow * shadow * 0.32;
+    }
+    if alpha == 0. {
+        return [0; 4];
+    }
+    // Straight alpha for the native cursor. The black shadow only adds opacity.
+    let (fill, edge) = if select { (PAPER, INK) } else { (INK, PAPER) };
+    let channel = |a: u8, b: u8| ((a as f32 * body + b as f32 * (shape - body)) / alpha).round() as u8;
+    [
+        channel(fill.r(), edge.r()),
+        channel(fill.g(), edge.g()),
+        channel(fill.b(), edge.b()),
+        (alpha * 255.).round() as u8,
+    ]
+}
+
+// Distance to the nearest edge in logical points, negative inside.
+fn arrow_distance(p: Pos2) -> f32 {
+    const PATH: [Pos2; 7] = [
+        pos2(1.55, 1.60),
+        pos2(1.55, 18.55),
+        pos2(5.75, 14.43),
+        pos2(8.52, 21.10),
+        pos2(11.75, 19.76),
+        pos2(9.18, 13.55),
+        pos2(14.15, 13.55),
+    ];
+    let mut d = f32::INFINITY;
+    let mut inside = false;
+    let mut a = PATH[PATH.len() - 1];
+    for b in PATH {
+        let edge = b - a;
+        let at = p - a;
+        let t = (at.dot(edge) / edge.length_sq()).clamp(0., 1.);
+        d = d.min((at - edge * t).length_sq());
+        if (a.y > p.y) != (b.y > p.y) && at.x < edge.x * at.y / edge.y {
+            inside = !inside;
+        }
+        a = b;
+    }
+    if inside { -d.sqrt() } else { d.sqrt() }
+}
+
+fn reticle(mark: Mark, x: f32, y: f32) -> Option<Color32> {
     let (a, b) = ((x - 14.5).abs(), (y - 14.5).abs());
     let (u, v) = (a.max(b), a.min(b));
     let ink = match mark {
@@ -236,6 +240,36 @@ mod tests {
                 assert!(!marks.contains(&b.rgba));
                 marks.push(b.rgba);
             }
+        }
+    }
+
+    #[test]
+    fn hovering_reverses_the_solid_arrow_without_moving_an_edge_or_the_click_point() {
+        for side in [29u16, 36, 44, 51, 58, 87, 116] {
+            let arrow = raster(Arrow, side);
+            let hover = raster(Select, side);
+            assert_eq!(arrow.hotspot, hover.hotspot);
+            assert!(
+                arrow
+                    .rgba
+                    .iter()
+                    .skip(3)
+                    .step_by(4)
+                    .eq(hover.rgba.iter().skip(3).step_by(4))
+            );
+            let sample = |x: f32, y: f32| {
+                let px = |p: f32| (p * f32::from(side) / SIDE) as usize;
+                let i = (px(y) * usize::from(side) + px(x)) * 4;
+                assert!(arrow.rgba[i + 3] >= 180, "gap at {x},{y} on {side}px");
+                (arrow.rgba[i], hover.rgba[i])
+            };
+            // The head and the stem are solid. Only the rim uses the opposite ink.
+            for (x, y) in [(5., 10.), (8., 15.), (9.1, 17.5)] {
+                let (dark, bright) = sample(x, y);
+                assert!(dark < 60 && bright > 205, "{x},{y} on {side}px");
+            }
+            let (bright, dark) = sample(1.55, 11.);
+            assert!(bright > dark, "edge on {side}px");
         }
     }
 
