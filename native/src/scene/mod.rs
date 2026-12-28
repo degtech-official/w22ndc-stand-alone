@@ -1,6 +1,7 @@
 pub mod camera;
 mod depot;
 mod effects;
+pub(crate) use effects::visible_caliber;
 mod field;
 pub mod frame;
 mod freight;
@@ -75,6 +76,7 @@ pub struct Renderer {
     pub(crate) waiting_units: std::collections::BTreeSet<w22_protocol::math::Id>,
     halls: [workshop::Hall; 4],
     payloads: effects::Payloads,
+    barrage: effects::Barrage,
     salvage: salvage::Salvage,
     prints: prints::Prints,
 }
@@ -131,6 +133,7 @@ impl Renderer {
             waiting_units: Default::default(),
             halls: Default::default(),
             payloads: Default::default(),
+            barrage: Default::default(),
             salvage: Default::default(),
             prints: Default::default(),
         }

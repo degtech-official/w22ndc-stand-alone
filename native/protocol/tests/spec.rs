@@ -105,6 +105,38 @@ fn independent_l_size_bays_expand_within_the_original_five_space_reservation() {
 }
 
 #[test]
+fn legacy_blueprints_keep_their_track_count_but_all_new_parts_are_universal() {
+    use Part::*;
+    let belts = [
+        ("light", TrackLight, 2),
+        ("medium", TrackMedium, 2),
+        ("large", TrackLarge, 4),
+    ];
+    assert_eq!(PARTS.iter().filter(|k| k.tracks()).count(), belts.len());
+    for (size, kind, count) in belts {
+        for side in ["left", "right"] {
+            let raw = serde_json::json!({"id":"CUSTOM","name":"Свой","best":true,"parts":vec![format!("{side}-{size}");count]});
+            let plan: Blueprint = serde_json::from_value(raw).unwrap();
+            assert_eq!(plan.parts, vec![kind; count]);
+            assert_eq!(
+                serde_json::to_value(&plan).unwrap()["parts"],
+                serde_json::json!(vec![format!("track-{size}"); count])
+            );
+        }
+        let standard = defaults().into_iter().find(|b| b.parts.contains(&kind)).unwrap();
+        assert_eq!(standard.parts.iter().filter(|&&k| k == kind).count(), count);
+        assert!(inspect(&standard.parts).is_ok());
+        let mut extra = standard.parts.clone();
+        extra.push(kind);
+        assert!(inspect(&extra).is_err());
+        extra.pop();
+        extra.remove(extra.iter().position(|&k| k == kind).unwrap());
+        assert!(inspect(&extra).is_err());
+    }
+    assert!(inspect(STARTER).is_ok());
+}
+
+#[test]
 fn the_only_way_to_issue_an_order_is_a_defined_intent() {
     let order = Order::new(Op::Move).one(5).at(pt(1000, 8000));
     assert!(order.check().is_ok());

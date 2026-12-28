@@ -1,6 +1,11 @@
 //! The mixer only receives cues derived from the local observation.
 //! Its sample clock never drives input, simulation or replay.
+mod bed;
+#[cfg(test)]
+mod listening;
 use crate::profile::Profile;
+pub use bed::{Ambience, Machine, Mood};
+use bed::{Bed, Director};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use rodio::{ChannelCount, SampleRate, Source};
 use std::{
@@ -56,33 +61,102 @@ pub enum Cue {
     Arrival,
     Ready,
     Alert,
-    Gun,
-    Impact,
-    Explosion,
     Success,
     Defeat,
+    Sweep,
+    Light,
+    Medium,
+    Precision,
+    Aa,
+    Heavy,
+    Art,
+    Nick,
+    Pierce,
+    Dust,
+    Impact,
+    Hull,
+    Clang,
+    Explosion,
     Extend,
-    Retract,
     Latch,
+    Retract,
     Secure,
+    Reload,
+    Service,
+    Drop,
+    Zip,
+    Pass,
+    Incoming,
 }
-const CUES: [Cue; 15] = [
+const CUES: [Cue; 32] = [
     Cue::Click,
     Cue::Order,
     Cue::Reject,
     Cue::Arrival,
     Cue::Ready,
     Cue::Alert,
-    Cue::Gun,
-    Cue::Impact,
-    Cue::Explosion,
     Cue::Success,
     Cue::Defeat,
+    Cue::Sweep,
+    Cue::Light,
+    Cue::Medium,
+    Cue::Precision,
+    Cue::Aa,
+    Cue::Heavy,
+    Cue::Art,
+    Cue::Nick,
+    Cue::Pierce,
+    Cue::Dust,
+    Cue::Impact,
+    Cue::Hull,
+    Cue::Clang,
+    Cue::Explosion,
     Cue::Extend,
-    Cue::Retract,
     Cue::Latch,
+    Cue::Retract,
     Cue::Secure,
+    Cue::Reload,
+    Cue::Service,
+    Cue::Drop,
+    Cue::Zip,
+    Cue::Pass,
+    Cue::Incoming,
 ];
+
+fn sampled(cue: Cue) -> Option<Vec<f32>> {
+    use Cue::*;
+    let (data, level): (&[u8], f32) = match cue {
+        Light => (include_bytes!("../sound/field/light.bin"), 1.01),
+        Medium => (include_bytes!("../sound/field/medium.bin"), 0.86),
+        Precision => (include_bytes!("../sound/field/precision.bin"), 0.82),
+        Aa => (include_bytes!("../sound/field/aa.bin"), 0.89),
+        Heavy => (include_bytes!("../sound/field/heavy.bin"), 1.06),
+        Art => (include_bytes!("../sound/field/art.bin"), 1.12),
+        Nick => (include_bytes!("../sound/field/nick.bin"), 0.67),
+        Pierce => (include_bytes!("../sound/field/pierce.bin"), 0.86),
+        Dust => (include_bytes!("../sound/field/earth.bin"), 0.67),
+        Impact => (include_bytes!("../sound/field/metal.bin"), 0.84),
+        Hull => (include_bytes!("../sound/field/hull.bin"), 0.94),
+        Clang => (include_bytes!("../sound/field/clang.bin"), 0.72),
+        Explosion => (include_bytes!("../sound/field/blast.bin"), 1.04),
+        Extend => (include_bytes!("../sound/field/extend.bin"), 0.57),
+        Latch => (include_bytes!("../sound/field/latch.bin"), 0.59),
+        Retract => (include_bytes!("../sound/field/retract.bin"), 0.54),
+        Secure => (include_bytes!("../sound/field/secure.bin"), 0.69),
+        Reload => (include_bytes!("../sound/field/reload.bin"), 0.43),
+        Service => (include_bytes!("../sound/field/service.bin"), 0.42),
+        Drop => (include_bytes!("../sound/field/drop.bin"), 0.48),
+        Zip => (include_bytes!("../sound/field/zip.bin"), 0.67),
+        Pass => (include_bytes!("../sound/field/pass.bin"), 0.43),
+        Incoming => (include_bytes!("../sound/field/incoming.bin"), 0.44),
+        _ => return None,
+    };
+    Some(
+        data.chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 * (level / 32768.))
+            .collect(),
+    )
+}
 
 #[derive(Default, Copy, Clone, PartialEq)]
 struct Levels {
@@ -100,6 +174,7 @@ enum Message {
     Film(Projection),
     Levels(Levels),
     Cue(Trigger),
+    Field(Mood, Ambience),
 }
 
 pub struct Audio {
@@ -107,6 +182,7 @@ pub struct Audio {
     levels: Levels,
     film: Projection,
     stop: Option<Sender<()>>,
+    director: Director,
 }
 impl Audio {
     pub fn new(active: bool) -> Self {
@@ -115,6 +191,7 @@ impl Audio {
             levels: Levels::default(),
             film: None,
             stop: None,
+            director: Director::default(),
         };
         if active {
             let (tx, rx) = bounded(64);
@@ -148,10 +225,14 @@ impl Audio {
                 battle,
             }
         };
+        if !battle {
+            self.director = Director::default();
+        }
         self.set_levels(levels);
     }
     pub fn suspend(&mut self) {
         self.film(None);
+        self.director = Director::default();
         self.set_levels(Levels::default());
     }
     fn set_levels(&mut self, levels: Levels) {
@@ -168,6 +249,12 @@ impl Audio {
             && tx.try_send(Message::Film(clock)).is_ok()
         {
             self.film = clock;
+        }
+    }
+    pub fn field(&mut self, now: i64, requested: Mood, drives: Ambience) {
+        let wanted = self.director.pick(now, requested);
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(Message::Field(wanted, drives));
         }
     }
     pub fn cue(&self, cue: Cue) {
@@ -208,73 +295,26 @@ fn tone(out: &mut [f32], start: f32, freq: f32, tail: f32, gain: f32) {
         *y += gain * env * (a.sin() + 0.19 * (a * 2.013).sin() + 0.055 * (a * 3.989).sin());
     }
 }
-// Short hydraulic strokes and mechanical contacts. Render once on
-// the audio worker. The game loop only sends a cue, level and position.
-fn mechanism(out: &mut [f32], cue: Cue) {
-    let (begin, end, pitch, gain) = match cue {
-        Cue::Latch => (0.033, 0.598, 132., 0.105),
-        Cue::Extend => (0., 0.378, 207., 0.089),
-        Cue::Retract => (0., 0.39, 178., 0.089),
-        _ => (0.176, 0.557, 252., 0.048),
-    };
-    let (mut random, mut low, mut mid, mut phase) = (0x7754a210u32, 0f32, 0f32, 0f32);
-    for (i, sample) in out.iter_mut().enumerate() {
-        let t = i as f32 / RATE as f32;
-        let x = ((t - begin) / (end - begin)).clamp(0., 1.);
-        let speed = (x * std::f32::consts::PI).sin().max(0.);
-        random ^= random << 13;
-        random ^= random >> 17;
-        random ^= random << 5;
-        let hiss = random as i32 as f32 / 2147483648.;
-        mid += 0.368 * (hiss - mid);
-        low += 0.056 * (mid - low);
-        phase += TAU * pitch * (0.62 + speed * 0.68) / RATE as f32;
-        let servo = 0.32 * phase.sin() + 0.079 * (phase * 3.23).sin();
-        let slide = (mid - low) * (0.94 + 0.274 * (phase * 0.131).sin()) + low;
-        *sample = gain * speed * (servo + slide);
-    }
-    let contacts: &[(f32, f32, f32)] = match cue {
-        Cue::Latch => &[
-            (0.115, 93., 0.103),
-            (0.354, 137., 0.092),
-            (0.415, 85., 0.218),
-            (0.63, 167., 0.138),
-            (0.681, 118., 0.235),
-        ],
-        Cue::Extend => &[
-            (0.007, 147., 0.116),
-            (0.236, 114., 0.14),
-            (0.381, 166., 0.134),
-            (0.399, 290., 0.069),
-        ],
-        Cue::Retract => &[(0.014, 272., 0.087), (0.082, 176., 0.108), (0.369, 121., 0.163)],
-        _ => &[(0.646, 279., 0.084), (0.689, 160., 0.121)],
-    };
-    for &(at, f, g) in contacts {
-        tone(out, at, f, 0.112, g);
-        tone(out, at + 0.002, f * 3.671, 0.045, g * 0.67);
-        tone(out, at + 0.009, f * 6.834, 0.083, g * 0.243);
-        tone(out, at + 0.007, 56., 0.165, g * 0.59);
-    }
-}
-
 fn cue_sound(cue: Cue) -> Vec<f32> {
+    if let Some(take) = sampled(cue) {
+        return take;
+    }
     use Cue::*;
     let n = match cue {
         Click => 0.045,
         Order => 0.14,
-        Gun => 0.43,
-        Impact => 0.31,
-        Explosion => 1.15,
-        Latch | Secure => 0.862,
-        Extend | Retract => 0.584,
         Success | Defeat => 2.22,
         Alert => 0.70,
         _ => 0.49,
     };
     let mut a = vec![0.; (n * RATE as f32) as usize];
     match cue {
-        Latch | Extend | Retract | Secure => mechanism(&mut a, cue),
+        Sweep => {
+            for (i, s) in a.iter_mut().enumerate() {
+                let t = i as f32 / RATE as f32;
+                *s = (TAU * (380. * t + 570. * t * t)).sin() * (t * TAU / (2. * n)).sin().powi(2) * 0.141;
+            }
+        }
         Click => tone(&mut a, 0., 1340., 0.038, 0.12),
         Order => {
             tone(&mut a, 0., 692., 0.114, 0.17);
@@ -308,78 +348,9 @@ fn cue_sound(cue: Cue) -> Vec<f32> {
                 tone(&mut a, 0.14 * i as f32, note, 1.58, 0.145)
             }
         }
-        Gun | Impact | Explosion => {
-            let (f, noise, attack) = match cue {
-                Gun => (69., 0.53, 0.082),
-                Impact => (153., 0.49, 0.108),
-                _ => (41., 0.80, 0.37),
-            };
-            let (mut brown, mut low, mut prev, mut x) = (0., 0., 0., 0x716622u32);
-            for (i, y) in a.iter_mut().enumerate() {
-                x ^= x << 13;
-                x ^= x >> 17;
-                x ^= x << 5;
-                let white = x as i32 as f32 / 2147483648.;
-                brown += (white - brown) * 0.313;
-                low += (brown - low) * 0.128;
-                let t = i as f32 / RATE as f32;
-                let blast = (1. - t / n).powi(3);
-                let high = (1. - t / attack).max(0.).powi(2);
-                let phase = TAU * f * (t + 0.030 * (1. - (-43. * t).exp()));
-                *y = ((white - prev) * 0.245 * high
-                    + (brown * 1.5 * high + low * 1.98 * blast) * noise
-                    + 0.273 * phase.sin() * blast)
-                    * (t * 1900.).min(1.);
-                prev = white
-            }
-        }
+        _ => unreachable!("recorded effect missing"),
     }
     a
-}
-
-// A quiet original eight-bar phrase. Short pulses sit above slowly changing
-// held notes. Notes cross the wrap boundary so there is no seam or fade-out.
-fn score() -> Vec<f32> {
-    let bar = SECOND * 3;
-    let mut out = vec![0.; bar * 8];
-    let chords = [
-        [38, 45, 57, 60, 64, 69],
-        [38, 50, 53, 60, 64, 67],
-        [34, 41, 53, 57, 60, 65],
-        [34, 46, 53, 57, 62, 69],
-        [41, 48, 53, 60, 64, 69],
-        [41, 48, 55, 60, 65, 72],
-        [36, 43, 55, 60, 62, 67],
-        [36, 43, 52, 55, 62, 69],
-    ];
-    let hz = |n: i32| 440. * 2f32.powf((n - 69) as f32 / 12.);
-    for (measure, notes) in chords.into_iter().enumerate() {
-        let first = measure * bar;
-        for (voice, note) in notes[..4].iter().enumerate() {
-            let freq = hz(*note);
-            let duration = bar * 3 / 2;
-            let gain = [0.060, 0.041, 0.032, 0.028][voice];
-            for i in 0..duration {
-                let t = i as f32 / duration as f32;
-                let a = TAU * freq * i as f32 / RATE as f32;
-                let env = (std::f32::consts::PI * t).sin();
-                let index = (first + i) % out.len();
-                out[index] += gain * env * env * (a.sin() + 0.26 * (a * 2.0021).sin());
-            }
-        }
-        for (j, &voice) in [2, 3, 5, 4, 3].iter().enumerate() {
-            let at = [0, 3, 6, 9, 14][j] * bar / 16;
-            let mut line = vec![0.; SECOND * 2];
-            let f = hz(notes[voice]) * if j == 1 && measure % 2 == 1 { 2. } else { 1. };
-            tone(&mut line, 0., f, 0.937, 0.049);
-            tone(&mut line, 0.5625, f, 1.4, 0.023);
-            for (i, v) in line.into_iter().enumerate() {
-                let n = (first + at + i) % out.len();
-                out[n] += v;
-            }
-        }
-    }
-    out
 }
 
 struct Voice {
@@ -390,7 +361,7 @@ struct Voice {
 struct Mix {
     rx: Receiver<Message>,
     cues: [Vec<f32>; CUES.len()],
-    pad: Vec<f32>,
+    bed: Bed,
     film: Foley,
     clock: usize,
     fx: f32,
@@ -404,7 +375,7 @@ impl Mix {
         Self {
             rx,
             cues: CUES.map(cue_sound),
-            pad: score(),
+            bed: Bed::default(),
             film: Foley::default(),
             clock: 0,
             fx: 0.,
@@ -418,16 +389,38 @@ impl Mix {
         for msg in self.rx.try_iter().take(64) {
             match msg {
                 Message::Film(clock) => self.film.sync(clock),
+                Message::Field(mood, drives) => self.bed.sync(mood, drives),
                 Message::Levels(v) => {
+                    if !v.battle {
+                        self.bed.sync(Mood::Explore, Ambience::default());
+                    }
                     self.target = [
                         v.fx as f32 * 0.01,
-                        v.music as f32 * if v.battle { 0.0055 } else { 0.01 },
+                        v.music as f32 * if v.battle { 0.008 } else { 0.01 },
                     ];
                 }
                 Message::Cue(t) => {
                     let x = (1. - t.pan * 0.82) * 0.5;
+                    // Close groups of identical shots sound like a salvo. Avoid
+                    // phase stacking and leave headroom for interface signals.
+                    if let Some(active) = self
+                        .voices
+                        .iter_mut()
+                        .find(|v| v.which == t.sample && v.pos < SECOND / 30)
+                    {
+                        active.level[0] = active.level[0].max(x.sqrt() * t.level);
+                        active.level[1] = active.level[1].max((1. - x).sqrt() * t.level);
+                        continue;
+                    }
                     if self.voices.len() == POLYPHONY {
-                        self.voices.swap_remove(0);
+                        if t.sample >= Cue::Light as usize {
+                            continue;
+                        }
+                        if let Some(i) = self.voices.iter().position(|v| v.which >= Cue::Light as usize) {
+                            self.voices.swap_remove(i);
+                        } else {
+                            continue;
+                        }
                     }
                     self.voices.push(Voice {
                         which: t.sample,
@@ -450,11 +443,18 @@ impl Iterator for Mix {
         }
         self.fx += (self.target[0] - self.fx) * 0.004;
         self.music += (self.target[1] - self.music) * 0.0007;
+        if self.fx < 0.000001 && self.target[0] == 0. {
+            self.fx = 0.;
+        }
+        if self.music < 0.000001 && self.target[1] == 0. {
+            self.music = 0.;
+        }
         let [left, right] = self.film.sample();
         let music = self.music * (1. - self.film.gain * 0.93);
-        let mut a = music * self.pad[self.clock] + left * self.fx;
-        let mut b = music * self.pad[(self.clock + 327) % self.pad.len()] + right * self.fx;
-        self.clock = (self.clock + 1) % self.pad.len();
+        let [mut a, mut b] = self.bed.render(music, self.fx);
+        a += left * self.fx;
+        b += right * self.fx;
+        self.clock = self.clock.wrapping_add(1);
         self.voices.retain_mut(|v| {
             let wave = &self.cues[v.which];
             let y = wave[v.pos] * self.fx;

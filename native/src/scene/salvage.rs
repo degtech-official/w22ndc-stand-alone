@@ -91,7 +91,7 @@ impl Level {
 struct Transfer {
     item: Id,
     lane: usize,
-    kind: Part,
+    kind: Option<Part>,
     begin: i64,
     due: i64,
     received: Option<i64>,
@@ -120,6 +120,46 @@ impl Transfer {
     }
 }
 
+// Never conclude a transfer from a timer or a disappearing pile. Only the
+// observed stroke can seat an anonymous package in another side's vehicle.
+fn observed_grips(
+    slots: &mut [Option<Transfer>; 2],
+    arms: [bool; 2],
+    motion: w22_protocol::state::LoadingPose,
+    prev: i64,
+    tick: i64,
+) {
+    for (slot, enabled) in slots.iter_mut().zip(arms) {
+        let Some(t) = slot else { continue };
+        if !enabled || t.received.is_some_and(|_| t.sample(tick as f32).elapsed > 86.) {
+            *slot = None;
+        } else if t.received.is_none() {
+            if let Some(at) = motion
+                .lifted
+                .filter(|&at| at > prev && at <= tick && at >= t.begin)
+            {
+                t.received = Some(at);
+            } else if motion.reach > 0 {
+                t.due = tick + motion.reach as i64;
+            } else {
+                *slot = None;
+            }
+        }
+    }
+    if motion.reach > 0
+        && !slots.iter().flatten().any(|t| t.received.is_none())
+        && let Some(lane) = (0..2).find(|&i| arms[i] && slots[i].is_none())
+    {
+        slots[lane] = Some(Transfer {
+            item: 0,
+            lane: 0,
+            kind: None,
+            begin: prev,
+            due: tick + motion.reach as i64,
+            received: None,
+        });
+    }
+}
 fn enabled(unit: &Unit) -> [bool; 2] {
     let mut arms = [false; 2];
     for (arm, part) in arms
@@ -175,7 +215,11 @@ impl Salvage {
             }
         }
         let units = super::frame::by_id(&view.units, |u| u.body.id);
+        let contacts = super::frame::by_id(&view.contacts, |c| c.body.id);
         self.jobs.retain(|id, slots| {
+            if let Some(c) = contacts(*id) {
+                return c.visible && c.loading.is_some() && c.body.hp > 0;
+            }
             let Some(u) =
                 units(*id).filter(|u| u.linked && u.energy > 0 && u.body.side == view.side && u.body.hp > 0)
             else {
@@ -209,6 +253,32 @@ impl Salvage {
         // a loading sequence for an operation hidden by fog of war.
         for contact in view.contacts.iter().filter(|c| c.visible) {
             self.trolleys.observe(contact.body, &contact.wagons, tick, None);
+            if let Some(m) = contact.loading {
+                let id = contact.body.id;
+                let slots = self.jobs.entry(id).or_default();
+                let mut arms = [false; 2];
+                for (active, part) in arms
+                    .iter_mut()
+                    .zip(contact.installed.iter().filter(|p| p.kind == Part::Manipulator))
+                {
+                    *active = part.condition > 0;
+                }
+                observed_grips(slots, arms, m, prev, tick);
+                let deck = self
+                    .decks
+                    .entry(id)
+                    .or_insert_with(|| Deployment::initial(m.open && m.lifted.is_none()));
+                if m.open != deck.raised {
+                    let tempo = slots
+                        .iter()
+                        .flatten()
+                        .find(|t| t.received.is_some())
+                        .map_or(1., |t| t.tempo());
+                    deck.set(m.open, m.lifted.unwrap_or(tick), 27. / tempo);
+                }
+            } else if let Some(deck) = self.decks.get_mut(&contact.body.id) {
+                deck.set(false, tick, 14.);
+            }
         }
         for u in &view.units {
             let since = u
@@ -221,7 +291,7 @@ impl Salvage {
                         .into_iter()
                         .flatten()
                         .flatten()
-                        .find(|g| g.kind == t.kind && u.cargo.iter().any(|e| e.id == g.item && e.tow))
+                        .find(|g| g.kind == Some(t.kind) && u.cargo.iter().any(|e| e.id == g.item && e.tow))
                         .and_then(|g| g.received)
                         .filter(|at| *at >= prev)
                         .unwrap_or(tick)
@@ -232,6 +302,7 @@ impl Salvage {
         self.trolleys.finish(tick);
         self.decks.retain(|id, _| {
             units(*id).is_some_and(|u| u.linked && u.body.side == view.side && u.body.hp > 0)
+                || contacts(*id).is_some_and(|c| c.visible && c.body.hp > 0)
         });
         for u in &view.units {
             if !u.linked || u.body.side != view.side || u.body.hp <= 0 {
@@ -320,7 +391,7 @@ impl Salvage {
             slots[i] = Some(Transfer {
                 item: item.id,
                 lane: first,
-                kind: item.kind,
+                kind: Some(item.kind),
                 begin: prev,
                 due: tick + task.left,
                 received: None,
@@ -357,7 +428,7 @@ const LUG: Vec3 = Vec3::new(0.19, 0.044, 0.152);
 pub(super) struct Grip {
     pub item: Id,
     lane: usize,
-    kind: Part,
+    kind: Option<Part>,
     reach: f32,
     close: f32,
     pub elapsed: f32,
@@ -521,7 +592,9 @@ impl Grip {
         hold: Hold,
         tint: Vec3,
     ) -> Arm {
-        let pack = hold.package(book, self.kind);
+        let pack = self
+            .kind
+            .map_or_else(|| hold.pack(None), |kind| hold.package(book, kind));
         let size = if pack.turn {
             Vec3::new(pack.size.z, pack.size.y, pack.size.x)
         } else {
@@ -686,7 +759,7 @@ mod tests {
                                     elapsed,
                                     lane,
                                     item: 1,
-                                    kind,
+                                    kind: Some(kind),
                                     close: 1.,
                                     reach: 1.,
                                 };
@@ -739,9 +812,35 @@ mod tests {
         assert_eq!(Deployment::initial(true).sample(1048., false), 1.);
     }
     #[test]
+    fn visible_collector_reaches_carries_anonymous_box_and_releases_only_after_pickup() {
+        use w22_protocol::state::LoadingPose;
+        let mut slots = [None; 2];
+        let mut motion = LoadingPose {
+            reach: 24,
+            lifted: None,
+            open: false,
+        };
+        observed_grips(&mut slots, [false, true], motion, 0, 6);
+        assert!(slots[0].is_none());
+        let grasp = slots[1].unwrap().sample(30.);
+        assert_eq!(grasp.lane, 0);
+        assert!(grasp.kind.is_none() && grasp.close == 1. && grasp.elapsed == 0.);
+        motion.reach = 0;
+        let mut cancelled = slots;
+        observed_grips(&mut cancelled, [false, true], motion, 24, 30);
+        assert!(cancelled[1].is_none());
+        motion.lifted = Some(29);
+        motion.open = true;
+        observed_grips(&mut slots, [false, true], motion, 24, 30);
+        let returning = slots[1].unwrap().sample(45.);
+        assert!(returning.elapsed > 0. && returning.close > 0.);
+        observed_grips(&mut slots, [false, true], motion, 90, 96);
+        assert!(slots[1].is_none());
+    }
+    #[test]
     fn a_clock_can_close_the_grip_but_cannot_complete_a_transfer() {
         let mut transfer = Transfer {
-            kind: Part::Cpu,
+            kind: Some(Part::Cpu),
             item: 74,
             lane: 0,
             begin: 10,
@@ -781,7 +880,7 @@ mod tests {
                 Grip {
                     item: 7,
                     lane: 0,
-                    kind: Part::Cpu,
+                    kind: Some(Part::Cpu),
                     reach: 1.,
                     close: 1.,
                     elapsed: 14.,
@@ -843,7 +942,7 @@ mod tests {
                                 Grip {
                                     lane: 0,
                                     item: 7,
-                                    kind: Part::Cpu,
+                                    kind: Some(Part::Cpu),
                                     reach: 1.,
                                     close: 1.,
                                     elapsed,

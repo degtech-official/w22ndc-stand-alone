@@ -114,6 +114,18 @@ pub struct Layout {
     #[cfg(test)]
     pub frame: Hull,
 }
+// The same spare fits either side. Mirrored meshes belong to sockets, not inventory.
+pub(super) fn model_key(part: Part, right: bool) -> &'static str {
+    match (part, right) {
+        (Part::TrackLight, false) => "left-light",
+        (Part::TrackLight, true) => "right-light",
+        (Part::TrackMedium, false) => "left-medium",
+        (Part::TrackMedium, true) => "right-medium",
+        (Part::TrackLarge, false) => "left-large",
+        (Part::TrackLarge, true) => "right-large",
+        _ => part.key(),
+    }
+}
 impl Catalog {
     pub fn read() -> Self {
         serde_json::from_slice(include_bytes!("../../../assets/layouts/catalog.json"))
@@ -213,7 +225,16 @@ impl Catalog {
             .filter(|(i, _)| !extra.iter().any(|&(g, m)| g == *i || m == Some(*i)))
             .map(|(_, p)| p)
             .collect();
-        let mut keys = base.iter().map(|p| p.spec().key).collect::<Vec<_>>();
+        let mut belts = [0usize; w22_protocol::catalog::PARTS.len()];
+        let mut keys = base
+            .iter()
+            .map(|&part| {
+                let count = &mut belts[part as usize];
+                let key = model_key(part, *count % 2 == 1);
+                *count += 1;
+                key
+            })
+            .collect::<Vec<_>>();
         keys.sort_unstable();
         let mut posts = vec![];
         let mut stations = if let Some(row) = self.exact.get(&keys.join("/")) {
@@ -296,12 +317,15 @@ impl Catalog {
         }
         let mut positions = Vec::new();
         let mut occupied = vec![];
-        let mut left = [0usize; 42];
+        let mut left = [0usize; w22_protocol::catalog::PARTS.len()];
         for &part in parts {
             left[part as usize] += 1
         }
         let mut allocate = |p: &Mount| {
-            if let Some(&kind) = parts.iter().find(|k| k.spec().key == p.key) {
+            if let Some(&kind) = parts
+                .iter()
+                .find(|&&k| model_key(k, false) == p.key || (k.tracks() && model_key(k, true) == p.key))
+            {
                 let bounds = self.bounds(p);
                 if left[kind as usize] == 0 || occupied.iter().any(|a: &Bounds| a.overlaps(&bounds)) {
                     return;
@@ -351,7 +375,7 @@ impl Catalog {
             if left[part as usize] == 0 || part.hull().is_some() || part.gun().is_some() {
                 continue;
             }
-            let key = part.spec().key;
+            let key = model_key(part, false);
             let [l, _, w] = self.envelopes[key];
             let scale = (pitch * 0.865 / l.max(w)).min(if small { 0.64 } else { 1. });
             for i in 0..192 {
@@ -453,6 +477,19 @@ mod tests {
         for parts in kits {
             let layout = catalog.assemble(&parts).unwrap();
             assert_eq!(layout.stations.len(), parts.len());
+            for track in [Part::TrackLight, Part::TrackMedium, Part::TrackLarge] {
+                let pairs = parts.iter().filter(|&&p| p == track).count() / 2;
+                for right in [false, true] {
+                    assert_eq!(
+                        layout
+                            .stations
+                            .iter()
+                            .filter(|m| m.key == model_key(track, right))
+                            .count(),
+                        pairs
+                    );
+                }
+            }
             for p in &layout.stations {
                 let b = catalog.bounds(p);
                 if p.key.starts_with("motor-") {

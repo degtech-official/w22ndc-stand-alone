@@ -392,7 +392,7 @@ impl Renderer {
                 if reduced {
                     pose.time = 0.;
                     pose.handling = false;
-                } else if b.side == v.side && !pose.disabled {
+                } else if !pose.disabled {
                     pose.grips = self.salvage.grips(b.id, frame.tick);
                     if pose.grips.iter().any(Option::is_some)
                         || actor.unit().is_some_and(|u| {
@@ -419,24 +419,25 @@ impl Renderer {
                         sources.insert((b.id, index + 1), origin);
                     }
                 }
-                if b.side == v.side
-                    && let Some(u) = actor.unit()
-                {
-                    if u.linked {
-                        super::freight::Freight {
-                            book: &self.rigs.book,
-                            cargo: &u.cargo,
-                            raw: [u.systems.metal, u.systems.electronics],
-                            color: u.body.paint,
-                            hold: rig.hold,
-                            world,
-                            grips: pose.grips,
-                            ppm,
-                            open: self.salvage.deployment(b.id, frame.tick, reduced),
-                            detailed: tier > 0 && ppm >= 30.,
-                        }
-                        .draw(g);
+                let own = actor.unit();
+                let open = self.salvage.deployment(b.id, frame.tick, reduced);
+                if open > 0. && own.is_none_or(|u| u.linked) {
+                    super::freight::Freight {
+                        book: &self.rigs.book,
+                        cargo: own.map_or(&[][..], |u| u.cargo.as_slice()),
+                        raw: own.map_or([0; 2], |u| [u.systems.metal, u.systems.electronics]),
+                        anonymous: own.is_none(),
+                        color: b.paint,
+                        hold: rig.hold,
+                        world,
+                        grips: pose.grips,
+                        ppm,
+                        open,
+                        detailed: tier > 0 && ppm >= 30.,
                     }
+                    .draw(g);
+                }
+                if let Some(u) = own {
                     super::effects::systems(g, world, u, frame.tick, q.effects, reduced)
                 }
                 if b.trailer.is_some() {
@@ -482,7 +483,9 @@ impl Renderer {
         let at = cam.world(cam.at, 0.);
         let view = super::camera(at, eye, up, cam.span * 0.001, aspect, 1250.);
         let (near, far) = lights(at, cam.span * 0.001 * aspect.max(1.) * 1.13, q);
-        let flash = super::effects::draw(g, cam, v, frame.tick, &sources, q.effects, reduced);
+        let flash = self
+            .barrage
+            .draw(g, cam, v, frame.tick, &sources, q.effects, reduced);
         // Keep full-size output on high-DPI screens. Spend the spare pixel
         // budget on close-up edges only in the manual high quality range.
         let mut scale = q.scale as f32 * 0.01 * pixels;

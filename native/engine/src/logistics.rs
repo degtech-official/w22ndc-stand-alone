@@ -278,6 +278,9 @@ fn load(
         }
         return true;
     }
+    if !item.tow {
+        u.systems.last_lift = Some(tick);
+    }
     u.cargo.push(item);
     pile.take(item.id).expect("claimed item");
     look(p, pile, tick, Some(u.body.at));

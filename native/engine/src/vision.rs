@@ -149,7 +149,7 @@ fn update_survey<'a>(p: &'a mut Player, pile: &Pile, tick: i64, from: Option<Pos
         cart: pile.cart,
         id: pile.id,
         at: pile.at,
-        label: pile.label.into(),
+        label: pile.label.to_string(),
         dual: pile.dual(),
         zone: pile.zone,
         front: pile.front,
@@ -181,6 +181,38 @@ fn update_survey<'a>(p: &'a mut Player, pile: &Pile, tick: i64, from: Option<Pos
     snap
 }
 
+fn loading_pose(u: &Unit, piles: &[Pile], previous: Option<&Contact>, now: i64) -> Option<LoadingPose> {
+    let open = u.systems.metal > 0 || u.systems.electronics > 0 || u.cargo.iter().any(|k| !k.tow);
+    // Only show a returning wrist when this observer saw the pickup.
+    let lifted = u.systems.last_lift.filter(|&t| {
+        open && (0..=96).contains(&(now - t))
+            && previous
+                .is_some_and(|c| c.visible && (c.seen <= t || c.loading.and_then(|m| m.lifted) == Some(t)))
+    });
+    let reach = u
+        .queue
+        .iter()
+        .find(|t| {
+            t.kind == TaskKind::Load
+                && t.running
+                && t.wait == Wait::None
+                && t.pick != 0
+                && t.left > 0
+                && u.energy > 0
+        })
+        .and_then(|t| {
+            let item = piles
+                .iter()
+                .find(|p| p.id == t.target)?
+                .items()
+                .iter()
+                .find(|k| k.id == t.pick)?;
+            (w22_protocol::carrying::load(u, *item) == Some(false)).then_some(t.left.min(48) as u8)
+        })
+        .unwrap_or(0);
+    (open || reach > 0).then_some(LoadingPose { reach, lifted, open })
+}
+
 impl World {
     pub fn observe(&mut self) {
         let now = self.tick;
@@ -203,9 +235,11 @@ impl World {
                     continue;
                 }
                 let modules = u.parts.iter().map(|p| p.kind).collect();
+                let loading = loading_pose(u, &self.piles, p.contacts.get(&b.id), now);
                 p.contacts.insert(
                     b.id,
                     Contact {
+                        loading,
                         body: Body {
                             trailer: b
                                 .trailer
@@ -242,6 +276,7 @@ impl World {
                     p.contacts.insert(
                         b.id,
                         Contact {
+                            loading: None,
                             body: b,
                             wagons: Vec::new(),
                             modules: vec![],
@@ -267,6 +302,9 @@ impl World {
             }
             p.contacts.retain(|id, c| {
                 c.visible = seen.contains(id);
+                if !c.visible {
+                    c.loading = None;
+                }
                 c.visible || now - c.seen <= 180 * HZ
             });
             for pile in &self.piles {
@@ -346,6 +384,7 @@ impl World {
         if p.eliminated {
             for c in &mut contacts {
                 c.visible = false;
+                c.loading = None;
             }
         }
         let units = self

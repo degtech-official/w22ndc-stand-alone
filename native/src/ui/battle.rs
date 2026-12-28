@@ -17,6 +17,7 @@ mod overlay;
 mod personal;
 mod radar_map;
 mod ranges;
+mod sightings;
 mod sourcing;
 mod squad;
 mod stock_watch;
@@ -113,6 +114,7 @@ pub(super) struct Battle {
     pub inspect: bool,
     ranges: bool,
     alarm: Option<alerts::Alarm>,
+    sightings: sightings::Sightings,
     pub target: Option<(Pos, Instant, Op)>,
     pub hover: Option<Focus>,
     pub dragging: Option<Pos2>,
@@ -273,6 +275,7 @@ impl Battle {
             inspect: false,
             ranges: false,
             alarm: None,
+            sightings: Default::default(),
             target: None,
             hover: None,
             dragging: None,
@@ -327,6 +330,7 @@ impl Battle {
         }
     }
     fn validate(&mut self, v: &View) {
+        self.sightings.retain(v);
         if v.finished.is_some() || v.eliminated {
             self.sheet = None;
             self.filters = None
@@ -355,7 +359,10 @@ impl Battle {
         }
         if self.focus.is_some_and(|f| match f {
             Focus::Unit(id) => v.unit(id).is_none(),
-            Focus::Contact(id) => v.contact(id).is_none() && !v.radar.iter().any(|r| r.unit == id),
+            Focus::Contact(id) => {
+                !v.contact(id).is_some_and(|c| self.sightings.show(c))
+                    && !v.radar.iter().any(|r| r.unit == id)
+            }
             Focus::Pile(id) => v.site(id).is_none(),
             Focus::Shop(side) => !v.shops.iter().any(|b| b.side == side),
             _ => false,
@@ -420,6 +427,14 @@ impl Client {
                 .then_some(true)
                 .ok_or("CONNECTION");
         }
+        // Keep the local switch as responsive as before. The core records
+        // the preference only so that saving a training game preserves it.
+        if !self.request(Request::Collection {
+            ids: ids.clone(),
+            enabled,
+        }) {
+            return Err("CONNECTION");
+        }
         self.battle
             .as_mut()
             .ok_or("NO_MATCH")?
@@ -443,7 +458,24 @@ impl Client {
         let dt = self.last.elapsed().as_secs_f32().min(0.10);
         let sample = self.timeline.sample(v, self.previous.as_deref(), Instant::now());
         state.track_camera(v, &sample);
-        let active = self.page == Page::Battle;
+        let restored = self.page == Page::Battle
+            && self.paused
+            && self
+                .room
+                .as_ref()
+                .is_some_and(|r| r.mode == w22_protocol::wire::Mode::Local && r.continuation.is_some())
+            && state.sheet.is_none()
+            && state.filters.is_none();
+        let resume = Rect::from_center_size(
+            pos2(frames.area.center().x, frames.area.top() + 78. * frames.s),
+            vec2(240., 40.) * frames.s,
+        );
+        let blocked = ui.input(|i| {
+            i.pointer
+                .latest_pos()
+                .is_some_and(|p| self.saves.hit(p) || (restored && resume.contains(p)))
+        });
+        let active = self.page == Page::Battle && !blocked;
         let mut actions = vec![];
         if let Some(reason) = state.march.notice.take() {
             actions.push(Action::Tip(reason))
@@ -572,6 +604,18 @@ impl Client {
                 &self.ai.state.layout.presets,
                 &mut actions,
             )
+        }
+        if restored
+            && (pen.button(
+                ui,
+                "resume-position",
+                resume,
+                "play",
+                "Продолжить  ·  Enter",
+                Kind::Primary,
+            ) || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)))
+        {
+            actions.push(Action::Request(Request::Pause { yes: false }));
         }
         if let Some(e) = scene.error() {
             pen.left(frames.top, e, font(12. * frames.s), pen.c.red);

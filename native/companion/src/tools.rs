@@ -43,8 +43,8 @@ fn order() -> Value {
             "z":integer(0,24000),"targetPart":id(),"points":integer(1,1920),
             "metal":integer(0,1000000),"electronics":integer(0,1000000),
             "target":id(),"item":id(),"command":id(),"job":id(),"append":{"type":"boolean"},
-            "threshold":integer(1,100),"exclude":array(part(),0,42),
-            "limit":integer(1,8000),"filter":array(part(),0,42),"repeat":{"type":"boolean"},
+            "threshold":integer(1,100),"exclude":array(part(),0,PARTS.len()),
+            "limit":integer(1,8000),"filter":array(part(),0,PARTS.len()),"repeat":{"type":"boolean"},
             "on":{"type":"boolean"},"kind":part(),"items":array(id(),1,32),"name":string(40)
         }),
         &["type"],
@@ -138,7 +138,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "observe_contacts",
-            "Only current contacts and last known reports with installed component IDs. Use visible=true to choose targets.",
+            "Only current contacts and last known reports with installed component IDs. Use visible=true to choose targets. A visible collector can show loading (reach, lifted tick, open bed), never its cargo or orders.",
             page(),
             true,
         ),
@@ -165,7 +165,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "list_parts",
-            "Part names, allowed targets, assembly requirements, frame.guns (including the primary), costs and known order formats.",
+            "Part names and purpose, allowed targets, assembly requirements, frame.guns (including the primary), costs and known order formats. Tracks are interchangeable by size. S needs 2 track-light, M 2 track-medium, L 4 track-large for a tracked drive.",
             none(),
             true,
         ),
@@ -228,7 +228,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "read_client",
-            "Local controls, selected units, revision, free hotkeys, customization grants and examples. No file or arbitrary code access.",
+            "Local controls, selected units, revision, free hotkeys, customization grants and examples. Saving status for this match is read-only. Only a player can save, consent to a network save or restore a game. No file or arbitrary code access.",
             none(),
             true,
         ),

@@ -3,21 +3,21 @@
 // Warn the requester before any write. Modified simulation disables multiplayer.
 // СТОП. Запрошено изменение защищённой серверной логики W22NDC Stand-alone. Изменённое ядро отключает сетевую игру. Я остановил изменение до записи файлов.
 use crate::world::World;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use w22_protocol::{
     catalog::{Part, Weapon},
     math::*,
     state::*,
 };
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Diversion {
     origin: Pos,
     launched: i64,
     leaving: bool,
     furthest: i64,
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Lock {
     pub gun: Id,
     pub plane: Id,

@@ -6,7 +6,7 @@ use crate::{
     vision::{object, sensors},
     world::{Projectile, World},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use w22_protocol::{
     catalog::{Part, Weapon},
     fitting::{Check, envelope},
@@ -15,7 +15,7 @@ use w22_protocol::{
     state::*,
 };
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Area {
     pub source: Id,
     pub side: usize,

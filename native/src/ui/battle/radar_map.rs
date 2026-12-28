@@ -272,7 +272,28 @@ impl Battle {
                 ink.circle_stroke(xy, 3.55 * s, (s, WHITE));
             }
         }
+        let read = mouse
+            .filter(|_| self.mode.is_none() && !res.dragged())
+            .and_then(|pos| {
+                v.contacts
+                    .iter()
+                    .filter(|c| {
+                        !c.visible
+                            && !c.body.is_center()
+                            && self.sightings.show(c)
+                            && !v.radar.iter().any(|r| r.unit == c.body.id)
+                    })
+                    .map(|c| (c, mini(area, c.body.at).distance_sq(pos)))
+                    .filter(|(_, d)| *d <= (3.5 * s).powi(2))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            });
+        if let Some((c, _)) = read {
+            self.sightings.map(c);
+        }
         for c in &v.contacts {
+            if !self.sightings.show(c) {
+                continue;
+            }
             let edge = if c.body.hull.is_none() { 6.8 * s } else { 4. * s };
             ink.rect_filled(
                 Rect::from_center_size(mini(area, c.body.at), vec2(edge, edge)),

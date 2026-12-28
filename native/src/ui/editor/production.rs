@@ -143,7 +143,9 @@ impl Editor {
             if !line.intersects(table) {
                 continue;
             }
-            let hit = pp.hit(ui, ("inventory", n), line, true);
+            let hit = pp
+                .hit(ui, ("inventory", n), line, true)
+                .on_hover_text(super::purpose::purpose(item.kind));
             let selected = if stock {
                 Some(item.id) == self.selected
             } else {
@@ -224,6 +226,12 @@ impl Editor {
         p.left(title, key.name(), bold(19. * s), c.text);
         let image = row(info, 45. * s, 119. * s);
         p.art.part(&p.p, key.key(), image);
+        ui.interact(
+            title.union(image),
+            egui::Id::unique(("purpose", key)),
+            egui::Sense::hover(),
+        )
+        .on_hover_text(super::purpose::purpose(key));
         let summary = if stock {
             format!(
                 "{} · {}% · {}",

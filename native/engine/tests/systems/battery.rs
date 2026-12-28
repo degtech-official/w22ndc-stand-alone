@@ -33,7 +33,7 @@ fn the_frame_limits_exposed_pairs_and_slot_order_survives_reservation() {
         );
     }
     let parts = [
-        HullS, MotorLight, LeftLight, RightLight, Cell, Cpu, Wave, GunLight, AmmoLight, GunLight, AmmoLight,
+        HullS, MotorLight, TrackLight, TrackLight, Cell, Cpu, Wave, GunLight, AmmoLight, GunLight, AmmoLight,
     ];
     let items: Vec<_> = parts
         .into_iter()

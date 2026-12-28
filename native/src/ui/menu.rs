@@ -262,12 +262,15 @@ impl Client {
             ("ai", "Нейросеть", Page::Assistant),
             ("gear", "Настройки", Page::Settings),
             ("clock", "Повторы", Page::Replays),
+            ("save", "Сохранения", Page::Saves),
         ];
-        for (i, (ic, text, page)) in rows.into_iter().enumerate() {
+        // Stable widget IDs for shortcuts and accessibility across menu changes.
+        for (index, i) in [0usize, 1, 6, 2, 3, 4, 5].into_iter().enumerate() {
+            let (ic, text, page) = rows[i];
             let first = i == 0;
             let row = row_at(
-                167. + 49. * i as f32 + if first { 0. } else { 10. },
-                if first { 52. } else { 47. },
+                153. + 44. * index as f32 + if first { 0. } else { 12. },
+                if first { 50. } else { 42. },
             );
             let response = pen.hit(ui, ("row", i), row, true);
             let hot = response.hovered() || response.has_focus();
@@ -311,6 +314,9 @@ impl Client {
                 );
             }
             if response.clicked() {
+                if page == Page::Saves {
+                    self.request(Request::Saves);
+                }
                 if page == Page::Replays {
                     self.request(Request::Library);
                 }

@@ -157,7 +157,20 @@ impl Client {
         let res = self.ai.state.call(call, &rights);
         match res {
             Err(code) => w22_companion::error(code),
-            Ok(Effect::Data(value)) => ok(value),
+            Ok(Effect::Data(mut value)) => {
+                if call.name == "read_client" {
+                    // Neither profile identifiers nor votes are MCP capabilities.
+                    value["saving"] = json!({
+                        "writing":self.saves.writing,
+                        "lastTick":self.saves.last.as_ref().map(|s|s.tick),
+                        "vote":self.saves.pending.as_ref().map(|p|json!({
+                           "tick":p.tick,"approved":p.approved,"total":p.total,"voted":p.voted,
+                           "seconds":p.seconds
+                        }))
+                    });
+                }
+                ok(value)
+            }
             Ok(Effect::Submit(orders)) => {
                 let mut numbers = Vec::new();
                 for order in orders {

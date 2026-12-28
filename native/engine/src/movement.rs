@@ -169,12 +169,18 @@ pub fn step(tick: i64, p: &mut Player, u: &mut Unit, t: &mut Task, field: &Field
         return false;
     }
     if !u.body.air && !u.walker() {
-        let (left, right) = match u.hull {
-            Hull::S => (Part::LeftLight, Part::RightLight),
-            Hull::M => (Part::LeftMedium, Part::RightMedium),
-            _ => (Part::LeftLarge, Part::RightLarge),
+        let track = match u.hull {
+            Hull::S => Part::TrackLight,
+            Hull::M => Part::TrackMedium,
+            _ => Part::TrackLarge,
         };
-        if !u.component(left) || !u.component(right) {
+        // At least one functioning track per side. The two pairs on L are interchangeable.
+        if u.parts
+            .iter()
+            .filter(|p| p.kind == track && p.condition > 0)
+            .nth(1)
+            .is_none()
+        {
             t.wait = Wait::Drive;
             return false;
         }

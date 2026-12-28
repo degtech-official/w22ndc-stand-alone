@@ -184,6 +184,16 @@ impl Harvest {
             .get(&u.body.id)
             .map_or_else(|| Self::initial(u), |s| s.enabled(u))
     }
+    // A snapshot carries preferences, not fresh clicks. Restoring an
+    // enabled switch must not revoke a subsequent Stop or Hold order.
+    pub fn restore(&mut self, settings: &[(Id, bool)]) {
+        self.next = 0;
+        for &(id, on) in settings {
+            let state = self.state.entry(id).or_default();
+            state.setting = Some(on);
+            state.resume = false;
+        }
+    }
     pub fn toggle(&mut self, ids: &[Id], on: bool) {
         self.next = 0;
         for &id in ids {

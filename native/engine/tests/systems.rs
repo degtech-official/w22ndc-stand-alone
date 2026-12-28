@@ -63,7 +63,7 @@ fn radar_needs_continuous_reciprocal_visibility_and_the_flare_only_covers_retrea
         &mut w,
         0,
         &[
-            HullS, MotorLight, LeftLight, RightLight, Cell, Cpu, Wave, AntiAir, AmmoAa,
+            HullS, MotorLight, TrackLight, TrackLight, Cell, Cpu, Wave, AntiAir, AmmoAa,
         ],
         pt(-17000, 0),
     );
@@ -359,7 +359,9 @@ fn contact_and_drop_are_local_consumables_and_only_the_correct_stock_can_rearm()
     let a = add(
         &mut w,
         0,
-        &[HullS, MotorLight, LeftLight, RightLight, Cpu, Wave, Cell, Contact],
+        &[
+            HullS, MotorLight, TrackLight, TrackLight, Cpu, Wave, Cell, Contact,
+        ],
         pt(2800, 0),
     );
     let b = add(&mut w, 1, &defaults()[1].parts, pt(5000, 0));

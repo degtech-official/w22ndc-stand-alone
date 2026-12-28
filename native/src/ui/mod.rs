@@ -7,6 +7,7 @@ mod lobby;
 mod match_link;
 mod menu;
 mod messages;
+mod saves;
 mod sessions;
 mod settings;
 pub mod skin;
@@ -53,6 +54,7 @@ enum Page {
     Updates,
     Profile,
     Replays,
+    Saves,
     Battle,
     Workshop,
     Pause,
@@ -183,6 +185,7 @@ pub struct Client {
     film_hint: Option<Instant>,
     connect: Connect,
     library: Vec<ReplayInfo>,
+    saves: saves::Saves,
     room: Option<Room>,
     view: Option<Box<View>>,
     previous: Option<Box<View>>,
@@ -248,6 +251,7 @@ impl Client {
             cinema: false,
             film_hint: None,
             library: vec![],
+            saves: Default::default(),
             room: None,
             view: None,
             previous: None,
@@ -301,7 +305,7 @@ impl Client {
         if self.page == Page::Results && std::mem::take(&mut self.sessions.show_report) {
             return;
         }
-        if self.connect.busy && matches!(self.page, Page::Connect | Page::Create) {
+        if self.connect.busy && matches!(self.page, Page::Connect | Page::Create | Page::Saves) {
             self.request(Request::Leave);
         }
         if matches!(self.page, Page::Lobby | Page::Results) {
@@ -341,6 +345,7 @@ impl Client {
                     self.goto(Page::Home)
                 }
                 self.room = None;
+                self.saves.clear();
                 self.battle = None;
                 self.editor = None;
                 self.scene = None;
@@ -373,6 +378,7 @@ impl Client {
                     self.connect.seats = room.capacity
                 }
                 if new {
+                    self.saves.clear();
                     self.toast = None;
                     self.battle = None;
                     self.view = None;
@@ -396,10 +402,16 @@ impl Client {
             Response::Collection { settings } => {
                 if let Some(battle) = &mut self.battle {
                     battle.sync_harvest(&settings);
+                } else {
+                    self.saves.collection = settings;
                 }
             }
             Response::Frame { view } => {
-                self.battle.get_or_insert_with(|| battle::Battle::new(&view));
+                let battle = self.battle.get_or_insert_with(|| battle::Battle::new(&view));
+                if !self.saves.collection.is_empty() {
+                    battle.harvest.restore(&self.saves.collection);
+                    self.saves.collection.clear();
+                }
                 self.listen(&view);
                 if let Some(battle) = &mut self.battle {
                     for order in battle.release(&view, self.view.as_deref()) {
@@ -459,6 +471,9 @@ impl Client {
                 }
             }
             Response::Alert { code, side } => {
+                if code.starts_with("SAVE_") {
+                    self.saves.writing = false;
+                }
                 if code == "REMATCH_CLOSED" {
                     self.sessions.rematch_closed = true;
                 }
@@ -500,6 +515,25 @@ impl Client {
             }
             Response::Library { items } => self.library = items,
             Response::Saved { key } => self.sessions.saved = Some(key),
+            Response::Saves { items, skipped } => self.saves.replace(items, skipped),
+            Response::SavePrompt { pending } => {
+                if pending.is_some() && self.saves.pending.is_none() {
+                    self.audio.cue(Cue::Ready);
+                }
+                self.saves.writing = false;
+                self.saves.pending = pending;
+            }
+            Response::Stored { info } => {
+                self.saves.writing = false;
+                if !info.automatic {
+                    self.audio.cue(Cue::Secure);
+                    self.report(
+                        &format!("Матч сохранён  ·  {}", messages::clock(info.tick)),
+                        false,
+                    );
+                }
+                self.saves.last = Some(info);
+            }
         }
     }
     fn request(&mut self, r: Request) -> bool {
@@ -690,6 +724,27 @@ impl Client {
             self.ai.review = false;
             return;
         }
+        if !ui.ctx().text_edit_focused()
+            && matches!(self.page, Page::Pause | Page::Battle | Page::Workshop)
+            && !self.saves.name_open
+            && ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::F5,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            })
+            && self.quick_key_free()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F5))
+        {
+            self.save_now(String::new());
+        }
         if !self.cinema && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(Key::Escape)) {
             match self.page {
                 Page::Battle => {
@@ -766,6 +821,7 @@ impl Client {
             Page::Pause => self.pause_page(ui, &pen),
             Page::Results => self.results_page(ui, &pen),
             Page::Replays => self.records(ui, &pen),
+            Page::Saves => self.load_page(ui, &pen),
             Page::Presets | Page::Workshop => self.workbench(ui, &pen),
             page if page.preferences() => self.settings_page(ui, &pen),
             _ => {}
@@ -792,6 +848,7 @@ impl Client {
         {
             toast.show(&pen, header);
         }
+        self.save_prompt(ui, &pen);
         self.last = Instant::now();
     }
     fn check_test(&mut self) {

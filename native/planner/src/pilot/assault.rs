@@ -15,7 +15,7 @@ pub(super) fn established(v: &View) -> bool {
     v.stats.cycles >= 3 && v.tick >= 180 * HZ
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Group {
     goal: Option<Pos>,
     committed: BTreeSet<Id>,

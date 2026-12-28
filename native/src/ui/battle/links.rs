@@ -108,6 +108,7 @@ pub(in crate::ui) fn check(v: &View, guard: &Unit) {
     body.side = 1;
     t.target = body.id;
     stale.contacts = vec![Contact {
+        loading: None,
         body,
         visible: false,
         seen: 0,

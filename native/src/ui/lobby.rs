@@ -433,6 +433,8 @@ impl Client {
 
     pub(super) fn lobby(&mut self, ui: &mut Ui, pen: &Pen) {
         let Some(room) = self.room.clone() else { return };
+        let saved = room.continuation.as_ref();
+        let continuing = saved.is_some();
         let (s, c) = (pen.s, pen.c);
         let b = pen.page(1130., 545.);
         let header = box_at(b.left(), b.top(), b.width(), 52. * s);
@@ -490,8 +492,15 @@ impl Client {
         let left = card.left() + 21. * s;
         let width = card.width() - 42. * s;
         let row = |y: f32, h: f32| box_at(left, card.top() + y * s, width, h * s);
-        let ready = room.members.iter().filter(|v| !v.observer && v.ready).count();
-        let count = room.members.iter().filter(|v| !v.observer).count();
+        let ready = room
+            .members
+            .iter()
+            .filter(|v| (continuing || !v.observer) && v.ready)
+            .count();
+        let count = saved.map_or_else(
+            || room.members.iter().filter(|v| !v.observer).count(),
+            |save| save.required,
+        );
         let role = if room.mode == Mode::Local {
             "Участники"
         } else if room.observer() {
@@ -512,8 +521,12 @@ impl Client {
         );
         let mut members = room.members.iter().enumerate().collect::<Vec<_>>();
         members.sort_by_key(|(i, m)| (m.side, m.observer, *i));
-        let total =
-            (members.len() + room.capacity.saturating_sub(room.sides())).min(w22_protocol::wire::MAX_SEATS);
+        let total = saved
+            .map_or(
+                members.len() + room.capacity.saturating_sub(room.sides()),
+                |save| save.required,
+            )
+            .min(w22_protocol::wire::MAX_SEATS);
         let columns = if total > 6 { 2 } else { 1 };
         let gap = 16. * s;
         let w = (width - gap * (columns - 1) as f32) / columns as f32;
@@ -527,11 +540,16 @@ impl Client {
                 (pitch - 3.) * s,
             );
             let Some(&(i, seat)) = members.get(n) else {
-                pen.icon("plus", area.left_center() + vec2(13. * s, 0.), 13. * s, c.muted);
-                pen.text(
-                    area.left_center() + vec2(32. * s, 0.),
-                    Align2::LEFT_CENTER,
-                    "Свободная сторона",
+                let wait = saved.and_then(|save| save.missing.get(n - members.len()));
+                pen.icon(
+                    if wait.is_some() { "clock" } else { "plus" },
+                    area.left_center() + vec2(13. * s, 0.),
+                    13. * s,
+                    c.muted,
+                );
+                pen.fitted_left(
+                    Rect::from_min_max(area.left_top() + vec2(32. * s, 0.), area.max),
+                    wait.map_or_else(|| "Свободная сторона".into(), |name| format!("Ждём  ·  {name}")),
                     font(13. * s),
                     c.muted,
                 );
@@ -583,7 +601,7 @@ impl Client {
                     c.muted,
                 );
             }
-            let (label, tint) = if seat.observer {
+            let (label, tint) = if seat.observer && !continuing {
                 ("Зритель", c.accent)
             } else if seat.ready {
                 ("Готов", c.good)
@@ -598,7 +616,9 @@ impl Client {
             ));
         }
         pen.line(row(277., 1.).left_center(), row(277., 1.).right_center(), c.rule);
-        let status = if room.mode == Mode::Local {
+        let status = if continuing {
+            "Для продолжения каждый участник подтверждает готовность"
+        } else if room.mode == Mode::Local {
             "Все атаки доступны с начала игры"
         } else if room.observer() {
             "Матч начнётся, когда командующие будут готовы"
@@ -655,9 +675,12 @@ impl Client {
                 }
             }
         } else {
-            pen.left(
+            pen.fitted_left(
                 row(322., 34.),
-                format!("Ядро  {}", w22_protocol::VERSION),
+                saved.map_or_else(
+                    || format!("Ядро  {}", w22_protocol::VERSION),
+                    |save| format!("{}  ·  {}", messages::clock(save.tick), save.title),
+                ),
                 mono(13. * s),
                 c.muted,
             );
@@ -665,7 +688,9 @@ impl Client {
         pen.text(
             map.min + vec2(21., 30.) * s,
             Align2::LEFT_CENTER,
-            if room.observer() {
+            if continuing {
+                "Сохранённые позиции"
+            } else if room.observer() {
                 "Плато"
             } else {
                 "Выберите старт"
@@ -701,7 +726,7 @@ impl Client {
         let slots = room.sides();
         let local = room.mode == Mode::Local;
         let mine = room.local;
-        let edit = !room.observer() && room.mode != Mode::Replay;
+        let edit = !continuing && !room.observer() && room.mode != Mode::Replay;
         for i in 0..TEAM.len() {
             let at = crate::scene::camera::mini(square, w22_protocol::terrain::Home::new(i).at);
             let owner = room.deployment.corners[..slots].iter().position(|&n| n == i);
@@ -710,6 +735,7 @@ impl Client {
                 .hit(ui, ("spawn", i), centred(at.x, at.y, 44. * s), enabled)
                 .on_hover_text(match owner {
                     Some(n) if n == mine => "Ваш старт",
+                    _ if !edit => "Места участников уже определены",
                     Some(_) if local => "Поменяться местами с соперником",
                     Some(_) => "Обменяться углами. Все заново подтвердят готовность",
                     None => "Начать в этом углу",
@@ -747,7 +773,7 @@ impl Client {
             let hit = pen
                 .hit(ui, ("color", i), centred(at.x, at.y, 32. * s), enabled)
                 .on_hover_text(
-                    if !local && !selected && room.deployment.colors[..slots].contains(&i) {
+                    if edit && !local && !selected && room.deployment.colors[..slots].contains(&i) {
                         "Обменяться цветами. Все заново подтвердят готовность"
                     } else {
                         messages::side(i)
@@ -772,7 +798,7 @@ impl Client {
                 });
             }
         }
-        let editable = room.mode != Mode::Join;
+        let editable = !continuing && room.mode != Mode::Join;
         let bottom = b.top() + 471. * s;
         pen.text(
             pos2(left - 19. * s, bottom),
@@ -829,16 +855,20 @@ impl Client {
         );
         let own = room.members[room.seat].ready;
         let btn = box_at(b.right() - 193. * s, bottom + 7. * s, 193. * s, 45. * s);
-        if room.observer() {
+        if room.observer() && !continuing {
             pen.right(btn, "Наблюдение", bold(16. * s), c.accent);
         } else if room.mode == Mode::Local || room.mode == Mode::Host && own {
-            let can = room.can_start && room.seed == self.connect.seed;
+            let can = room.can_start && (continuing || room.seed == self.connect.seed);
             if pen.button(
                 ui,
                 "start",
                 btn,
                 "play",
-                "Начать игру",
+                if continuing {
+                    "Продолжить"
+                } else {
+                    "Начать игру"
+                },
                 if can { Kind::Primary } else { Kind::Disabled },
             ) {
                 self.request(Request::Start);

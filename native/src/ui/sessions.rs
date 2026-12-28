@@ -26,6 +26,7 @@ fn number(n: i64) -> String {
 }
 impl Client {
     pub(super) fn pause_game(&mut self) {
+        self.saves.name_open = false;
         self.sessions.confirm_leave = false;
         self.sessions.confirm_surrender = false;
         self.sessions.resume = self
@@ -38,6 +39,9 @@ impl Client {
         }
     }
     pub(super) fn unpause(&mut self) -> bool {
+        if std::mem::take(&mut self.saves.name_open) {
+            return false;
+        }
         if std::mem::take(&mut self.sessions.confirm_leave)
             || std::mem::take(&mut self.sessions.confirm_surrender)
         {
@@ -69,7 +73,26 @@ impl Client {
         let surrender = self.sessions.confirm_surrender && may_vote;
         let confirm = self.sessions.confirm_leave || surrender;
         let (c, s) = (p.c, p.s);
-        let card = p.page(520., if confirm { 270. } else { 480. });
+        let can_save = !observer
+            && !replay
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|v| !v.eliminated && v.finished.is_none());
+        if self.saves.name_open && can_save {
+            self.name_save(ui, p, online);
+            return;
+        }
+        let card = p.page(
+            520.,
+            if confirm {
+                270.
+            } else if can_save {
+                530.
+            } else {
+                480.
+            },
+        );
         p.card(card);
         let box_ = card.shrink(32. * s);
         let row = |y: f32, h: f32| box_at(box_.left(), box_.top() + y * s, box_.width(), h * s);
@@ -101,8 +124,17 @@ impl Client {
                 "Вы покинете матч. Союзники продолжат управлять всеми дронами и цехом."
             } else if online {
                 "Вы последний командующий. При выходе ваша сторона проиграет, даже если с ней остались наблюдатели."
+            } else if self.view.as_ref().is_some_and(|v| {
+                v.tick >= 30 * 60
+                    || self
+                        .saves
+                        .last
+                        .as_ref()
+                        .is_some_and(|i| !i.online && i.tick == v.tick)
+            }) {
+                "Вернуться к партии можно в разделе «Сохранения». Тренировка также останется в повторах."
             } else {
-                "Тренировка закончится. Её можно будет посмотреть в повторах или заново начать партию с тем же сидом."
+                "Прошло меньше 30 секунд. Чтобы вернуться к этому моменту позже, сохраните игру вручную в меню паузы."
             };
             p.paragraph(row(60., 84.), note, font(16. * s), c.soft);
             let rect = row(159., 39.);
@@ -325,10 +357,32 @@ impl Client {
         ) {
             self.push(Page::Presets)
         }
+        let caption = match (online, self.quick_key_free()) {
+            (true, true) => "Предложить сохранение  ·  F5",
+            (true, false) => "Предложить сохранение",
+            (false, true) => "Сохранить  ·  F5",
+            (false, false) => "Сохранить",
+        };
+        if can_save
+            && p.button(
+                ui,
+                "pause-save",
+                row(366., 40.),
+                "save",
+                caption,
+                if self.saves.writing || self.saves.pending.is_some() {
+                    Kind::Disabled
+                } else {
+                    Kind::Normal
+                },
+            )
+        {
+            self.saves.name_open = true;
+        }
         if p.button(
             ui,
             "pause-home",
-            row(369., 40.),
+            row(if can_save { 419. } else { 369. }, 40.),
             "home",
             if replay {
                 "К повторам"

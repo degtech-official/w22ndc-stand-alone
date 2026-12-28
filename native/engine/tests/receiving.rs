@@ -22,6 +22,69 @@ fn steps(w: &mut World, n: i64) {
         w.step();
     }
 }
+
+#[test]
+fn the_opponent_sees_a_moving_grip_but_neither_the_cargo_nor_hidden_pickups() {
+    let mut w = World::new(482731, 2).unwrap();
+    let worker = w.units[0].body;
+    let pile = 9911;
+    let cargo = 98981321;
+    w.piles.push(Pile::new(
+        pile,
+        worker.at.offset(0, -4000),
+        "Укрытие",
+        Zone::Local,
+        Pos::default(),
+        0,
+        vec![Item::new(Cpu, cargo)],
+    ));
+    let remote = w.players[1].center.at;
+    let nearby = worker.at.offset(12000, 0);
+    w.players[1].center.at = nearby;
+    w.observe();
+    w.submit(0, &Order::new(Op::Collect).one(worker.id).target(pile))
+        .unwrap();
+    let contact = |w: &World| {
+        w.projection(1, false)
+            .contacts
+            .into_iter()
+            .find(|c| c.body.id == worker.id)
+            .unwrap()
+    };
+    let mut reaches = std::collections::BTreeSet::new();
+    let mut pickup = None;
+    for _ in 0..110 {
+        steps(&mut w, BATCH);
+        let c = contact(&w);
+        assert!(c.visible);
+        let Some(pose) = c.loading else {
+            continue;
+        };
+        let raw = serde_json::to_string(&c).unwrap();
+        assert!(!raw.contains(&cargo.to_string()) && !raw.contains("queue") && !raw.contains("cargo"));
+        if pose.reach > 0 {
+            reaches.insert(pose.reach);
+        }
+        if let Some(tick) = pose.lifted {
+            assert!(pose.open && tick <= w.tick);
+            assert_eq!(w.unit(worker.id).unwrap().cargo[0].id, cargo);
+            pickup = Some(tick);
+            break;
+        }
+    }
+    assert!(reaches.len() >= 2, "{reaches:?}");
+    assert!(pickup.is_some(), "no observed lift");
+    w.players[1].center.at = remote;
+    steps(&mut w, BATCH);
+    let stale = contact(&w);
+    assert!(!stale.visible && stale.loading.is_none());
+    w.players[1].center.at = nearby;
+    steps(&mut w, BATCH);
+    let visible = contact(&w);
+    assert!(visible.visible && visible.loading.is_some_and(|p| p.open && p.lifted.is_none()));
+    w.players[1].eliminated = true;
+    assert!(contact(&w).loading.is_none());
+}
 fn deliveries(w: &World) -> Vec<(i64, Id, i64)> {
     w.players[0]
         .log

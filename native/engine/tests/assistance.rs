@@ -25,7 +25,7 @@ fn add(w: &mut World, kinds: &[Part], at: Pos) -> Id {
     id
 }
 fn work(hand: bool) -> Vec<Part> {
-    let mut kit = vec![HullS, MotorLight, LeftLight, RightLight, Cpu, Wave, Cell, Tool];
+    let mut kit = vec![HullS, MotorLight, TrackLight, TrackLight, Cpu, Wave, Cell, Tool];
     if hand {
         kit.push(Manipulator)
     }
@@ -33,7 +33,7 @@ fn work(hand: bool) -> Vec<Part> {
 }
 fn gun() -> Vec<Part> {
     vec![
-        HullS, MotorLight, LeftLight, RightLight, Cpu, Wave, Cell, AntiAir, AmmoAa,
+        HullS, MotorLight, TrackLight, TrackLight, Cpu, Wave, Cell, AntiAir, AmmoAa,
     ]
 }
 fn run(w: &mut World, n: i64) {
@@ -115,7 +115,7 @@ fn repair_pays_at_completion_and_restoring_a_disabled_component_requires_a_donor
     .unwrap();
     run(&mut w, 120);
     assert_eq!((w.players[0].metal, w.units[0].systems.metal), (200, 100));
-    let spare = slot(&mut w, 1, LeftLight);
+    let spare = slot(&mut w, 1, TrackLight);
     let id = spare.id;
     spare.condition = 0;
     let mut cmd = Order {
@@ -126,7 +126,7 @@ fn repair_pays_at_completion_and_restoring_a_disabled_component_requires_a_donor
     w.submit(0, &cmd).unwrap();
     w.step();
     assert_eq!(w.players[0].log.last().unwrap().code, "BAD_DONOR");
-    let mut donor = Item::new(LeftLight, 414);
+    let mut donor = Item::new(TrackLight, 414);
     donor.condition = 1;
     w.units[0].cargo.push(donor);
     cmd.item = 414;
@@ -136,8 +136,8 @@ fn repair_pays_at_completion_and_restoring_a_disabled_component_requires_a_donor
     assert_eq!(w.units[0].systems.metal, 100);
     assert_eq!(w.units[0].cargo, vec![donor]);
     w.submit(0, &cmd).unwrap();
-    run(&mut w, 120 + 8 * 15 + LeftLight.spec().cut);
-    assert_eq!(slot(&mut w, 1, LeftLight).condition, 8);
+    run(&mut w, 120 + 8 * 15 + TrackLight.spec().cut);
+    assert_eq!(slot(&mut w, 1, TrackLight).condition, 8);
     assert!(w.units[0].cargo.is_empty());
     assert_eq!(w.players[0].metal, 200);
     assert_eq!(w.players[0].log.last().unwrap().code, "REPAIRED");

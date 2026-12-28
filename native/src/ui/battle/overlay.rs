@@ -489,7 +489,7 @@ impl Battle {
                 if b.hull.is_none() {
                     center(&mut captions, b, Focus::Contact(b.id))
                 }
-            } else if !plots.contains(&b.id) && cam.contains(b.at, 2000) {
+            } else if !plots.contains(&b.id) && self.sightings.show(c) && cam.contains(b.at, 2000) {
                 let at = cam.project(b.at, b.lift);
                 let ink = TEAM[b.paint].gamma_multiply(0.66);
                 Outline::Contact.draw(

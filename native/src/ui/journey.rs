@@ -14,8 +14,11 @@ mod ammunition;
 mod controller;
 mod design;
 mod duel;
+mod feedback;
 mod objectives;
 mod party;
+mod reunion;
+mod saves;
 
 // A packaged adapter ignores developer overrides. Give both processes
 // the same OS-specific profile under a temporary home.
@@ -100,6 +103,9 @@ impl Session {
             RendererOptions::default(),
         ))
         .unwrap();
+        graphics.device.set_device_lost_callback(|reason, message| {
+            eprintln!("Graphics device {reason:?}: {message}");
+        });
         let gpu = graphics.adapter.get_info();
         eprintln!("{} {:?}, {:?}", gpu.name, gpu.backend, crate::scene::DEPTH);
         let ctx = Context::default();
@@ -309,6 +315,15 @@ fn run(approved: bool) {
     let mut s = Session::new();
     s.wait("core", |c| c.core_ready);
     assert_eq!(s.app.online, approved);
+    if env::var_os("W22_CONTROL_REUNION").is_some() {
+        return reunion::exercise(&mut s);
+    }
+    if env::var_os("W22_CONTROL_FEEDBACK").is_some() {
+        return feedback::exercise(&mut s);
+    }
+    if env::var_os("W22_CONTROL_SAVES").is_some() {
+        return saves::exercise(&mut s);
+    }
     if env::var_os("W22_CONTROL_WORKBENCH").is_some() {
         return design::workbench(&mut s);
     }

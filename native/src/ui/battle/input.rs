@@ -179,12 +179,15 @@ impl Battle {
         check(v.center.at, 2800, 6840. * k, Focus::Center);
         for c in &v.contacts {
             let b = c.body;
-            if c.visible && b.hull.is_some() {
+            if (c.visible && b.hull.is_some())
+                || !self.sightings.show(c)
+                || (!c.visible && v.radar.iter().any(|r| r.unit == b.id))
+            {
                 continue;
             }
             check(
                 b.at,
-                b.lift + b.height / 2,
+                if c.visible { b.lift + b.height / 2 } else { b.lift },
                 b.radius as f32 * k,
                 Focus::Contact(b.id),
             )
@@ -339,6 +342,7 @@ impl Battle {
         let area = frames.area;
         let response = ui.interact(area, egui::Id::unique("map-field"), Sense::click_and_drag());
         let Some(mouse) = ui.input(|i| i.pointer.latest_pos()) else {
+            self.sightings.field(v, None);
             self.dragging = None;
             return;
         };
@@ -382,6 +386,7 @@ impl Battle {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand)
             }
         }
+        self.sightings.field(v, self.hover);
         if response.dragged_by(Middle) {
             self.cam.pan(-ui.input(|i| i.pointer.delta()));
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);

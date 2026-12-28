@@ -271,12 +271,31 @@ impl Hub {
         rules: String,
         check: String,
     ) -> Result<Self> {
+        Self::bind(port, via, name, rules, check, None)
+    }
+    pub fn bind(
+        port: u16,
+        via: Option<SocketAddr>,
+        name: String,
+        rules: String,
+        check: String,
+        restoring: Option<crate::identity::Key>,
+    ) -> Result<Self> {
         let v6 = via.is_some_and(|p| p.is_ipv6());
         let ip: IpAddr = if v6 { "::" } else { "0.0.0.0" }.parse()?;
         let listener = TcpListener::bind(SocketAddr::new(ip, port))?;
         let port = listener.local_addr()?.port();
         let addr = SocketAddr::new(interface(via, ip), port);
-        let id = Identity::new(name, port, rules, check)?;
+        let id = match restoring {
+            Some(key) => Identity::with_key(
+                name,
+                port,
+                rules,
+                check,
+                ed25519_dalek::SigningKey::from_bytes(&key),
+            )?,
+            None => Identity::new(name, port, rules, check)?,
+        };
         let (events, signals) = bounded(512);
         let pool = Pool {
             next: Arc::new(AtomicU64::new(1)),

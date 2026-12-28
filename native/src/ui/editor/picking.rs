@@ -410,7 +410,9 @@ impl Editor {
             if !line.intersects(list) {
                 continue;
             }
-            let hit = pp.hit(ui, ("choose-part", n), line, enabled);
+            let hit = pp
+                .hit(ui, ("choose-part", n), line, enabled)
+                .on_hover_text(super::purpose::purpose(kind));
             let current = manual.is_some_and(|i| eval.choice.slots[i] == k)
                 || swap.is_some_and(|i| self.draft.parts[i] == kind);
             if current || hit.hovered() {

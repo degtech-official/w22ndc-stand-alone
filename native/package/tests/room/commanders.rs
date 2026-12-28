@@ -130,6 +130,95 @@ fn approved_rooms_allies_and_observer() -> Result<()> {
     Ok(())
 }
 
+// A new core process per participant, in its own original profile. No
+// credentials or snapshots are copied by this test, even between allies.
+#[test]
+#[ignore = "Requires four extracted official cores over TCP"]
+fn approved_rooms_restore_the_same_seats_after_a_restart() -> Result<()> {
+    let path = std::env::var_os("W22_RELEASE_CORE").context("W22_RELEASE_CORE")?;
+    let path = std::fs::canonicalize(path)?;
+    let mut group = party()?;
+    let title = "Общий рубеж";
+    group[1].send(Request::SaveGame { title: title.into() })?;
+    let mut key = String::new();
+    let mut tick = 0;
+    for p in &mut group {
+        let prompt = p.wait(|r| match r {
+            Response::SavePrompt { pending: Some(v) } => Some(v.clone()),
+            _ => None,
+        })?;
+        ensure!(prompt.proposer == "Альтаир" && prompt.title == title && prompt.total == 4);
+        ensure!(prompt.voted == (p.id == 1));
+        if key.is_empty() {
+            key = prompt.id.clone();
+            tick = prompt.tick;
+        }
+        ensure!(tick == prompt.tick && key == prompt.id);
+        if !prompt.voted {
+            p.send(Request::SaveVote {
+                id: prompt.id,
+                yes: true,
+            })?;
+        }
+    }
+    for p in &group {
+        let save = p.wait(|r| match r {
+            Response::Stored { info } => Some(info.clone()),
+            _ => None,
+        })?;
+        ensure!(save.tick == tick && save.key == key && save.participants == 4 && save.online);
+        ensure!(save.observer == (p.id == 2) && save.side == usize::from(p.id == 3));
+    }
+    let homes = group.iter().map(|p| p.directory.clone()).collect::<Vec<_>>();
+    drop(group);
+    let mut group = homes
+        .into_iter()
+        .enumerate()
+        .map(|(i, home)| Client::open(&path, i, home))
+        .collect::<Result<Vec<_>>>()?;
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    for (n, i) in [3usize, 2, 1, 0].into_iter().enumerate() {
+        let p = &mut group[i];
+        p.send(Request::Saves)?;
+        let saves = p.wait(|r| match r {
+            Response::Saves { items, skipped: 0 } => Some(items.clone()),
+            _ => None,
+        })?;
+        ensure!(saves.len() == 1 && saves[0].key == key && saves[0].title == title);
+        p.send(Request::Restore {
+            key: saves[0].key.clone(),
+            port: (n == 0).then_some(address.port()),
+            address: (n > 0).then_some(address),
+        })?;
+        let r = p.room(|r| r.members.len() == n + 1 && r.checked)?;
+        ensure!(r.local == usize::from(i == 3) && r.observer() == (i == 2) && r.seat == n);
+        ensure!(r.names() == ["Полюс", "Вега"] && r.invitations.is_none());
+        let info = r.continuation.context("saved roster")?;
+        ensure!(info.tick == tick && info.required == 4 && info.missing.len() == 3 - n);
+    }
+    for (i, p) in group.iter_mut().enumerate() {
+        if i != 0 {
+            p.room(|r| r.members.len() == 4 && r.checked)?;
+        }
+        if i != 2 {
+            p.send(Request::Ready { yes: true })?;
+        }
+    }
+    let lobby = group[3].room(|r| r.members.iter().filter(|p| p.ready).count() == 3)?;
+    ensure!(!lobby.can_start);
+    group[2].send(Request::Ready { yes: true })?;
+    group[3].room(|r| r.can_start)?;
+    group[3].send(Request::Start)?;
+    for p in &group {
+        let v = p.frame(|v| v.tick >= tick + 60)?;
+        ensure!(v.seed == SEED && v.side == usize::from(p.id == 3) && v.finished.is_none());
+        let crew = v.crew.context("crew after restore")?;
+        ensure!(crew.observer == (p.id == 2) && crew.commanders.len() == if p.id == 3 { 1 } else { 2 });
+    }
+    eprintln!("Restored four different profiles at {tick} with the other team opening the room");
+    Ok(())
+}
+
 #[test]
 #[ignore = "Waits for an actual 60 second disconnection"]
 fn approved_rooms_one_missing_commander() -> Result<()> {

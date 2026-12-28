@@ -290,6 +290,7 @@ impl Payload {
                 );
             }
             Bed {
+                anonymous: false,
                 book: &rigs.book,
                 cargo: &run.flight.items,
                 raw: [run.flight.metal, run.flight.electronics],

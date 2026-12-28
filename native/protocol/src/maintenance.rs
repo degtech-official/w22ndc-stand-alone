@@ -111,9 +111,10 @@ fn allowed(b: &Unit, kit: &[Item], new: Part) -> bool {
         Cell | TractionCell => true,
         Manipulator => n(new) <= 2,
         Jet => b.body.air && n(new) == 1,
-        MotorLight | LeftLight | RightLight => !b.body.air && b.hull == Hull::S && n(new) == 1,
-        LeftMedium | RightMedium => b.hull == Hull::M && n(new) == 1,
-        LeftLarge | RightLarge => b.hull == Hull::L && n(new) <= 2,
+        MotorLight => !b.body.air && b.hull == Hull::S && n(new) == 1,
+        TrackLight => !b.body.air && b.hull == Hull::S && n(new) <= 2,
+        TrackMedium => b.hull == Hull::M && n(new) <= 2,
+        TrackLarge => b.hull == Hull::L && n(new) <= 4,
         MotorHeavy => match b.hull {
             Hull::M => n(new) <= 2,
             Hull::L => n(new) <= 8,

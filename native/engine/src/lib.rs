@@ -6,6 +6,7 @@ pub use w22_protocol as protocol;
 pub mod actions;
 mod boarding;
 pub(crate) mod channel;
+pub(crate) mod checkpoint;
 mod command;
 pub mod defense;
 pub mod deposits;

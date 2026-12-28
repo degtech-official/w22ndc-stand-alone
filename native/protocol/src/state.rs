@@ -413,6 +413,9 @@ pub struct Systems {
     pub strikes: i64,
     pub next_pulse: i64,
     pub last_hit: Option<Hit>,
+    /// Last confirmed transfer from a pile to this vehicle's bed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_lift: Option<i64>,
     pub rider_mass: i64,
     pub velocity: i64,
 }
@@ -569,9 +572,19 @@ pub struct Aim {
     pub at: Pos,
     pub radius: i64,
 }
+/// Only visible motion. No item or pile identifiers, loadout of the bed,
+/// quantities, orders, route or clock for an unobserved pickup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadingPose {
+    pub reach: u8,
+    pub lifted: Option<i64>,
+    pub open: bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Contact {
     pub body: Body,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading: Option<LoadingPose>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary: Vec<crate::armament::Orientation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

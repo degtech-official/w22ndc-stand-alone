@@ -525,7 +525,7 @@ fn the_same_mcp_plan_builds_a_battery_and_discovers_a_sealed_shaft() {
     );
     let mut bad = defaults()[3].parts.clone();
     bad.remove(5);
-    bad.extend([RightMedium, AntiAir]);
+    bad.extend([TrackMedium, AntiAir]);
     let invalid = data(&mut s, &c, "plan_assembly", json!({"parts":bad}));
     let issues = invalid["result"]["issues"].as_array().unwrap();
     assert!(
@@ -536,7 +536,7 @@ fn the_same_mcp_plan_builds_a_battery_and_discovers_a_sealed_shaft() {
     assert!(
         issues
             .iter()
-            .any(|e| e["reason"] == "excess" && e["kind"] == "right-medium")
+            .any(|e| e["reason"] == "excess" && e["kind"] == "track-medium")
     );
     assert!(
         issues

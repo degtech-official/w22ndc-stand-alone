@@ -3,7 +3,7 @@
 use super::{
     Key,
     gpu::Gpu,
-    layout::{Catalog, Hold},
+    layout::{Catalog, Hold, model_key},
     mesh::{cargo_bed, cradle::Style},
     motion, paint,
     salvage::{self, Grip},
@@ -36,7 +36,7 @@ impl Pack {
     pub fn draw(self, g: &mut Gpu, frame: Mat4, color: Vec3, detailed: bool, ppm: f32) {
         if let Some(kind) = self.kind {
             let lod = u8::from(detailed && ppm * self.size.max_element() > 39.);
-            g.draw(&Key::model(kind.key(), lod), frame, Vec3::ONE, 0., 1.);
+            g.draw(&Key::model(model_key(kind, false), lod), frame, Vec3::ONE, 0., 1.);
         } else {
             g.draw(
                 &Key::Case(detailed),
@@ -50,9 +50,9 @@ impl Pack {
 }
 impl Hold {
     pub(super) fn package(self, book: &Catalog, kind: Part) -> Pack {
-        self.pack(Some((kind, Vec3::from(book.envelopes[kind.key()]))))
+        self.pack(Some((kind, Vec3::from(book.envelopes[model_key(kind, false)]))))
     }
-    fn pack(self, item: Option<(Part, Vec3)>) -> Pack {
+    pub(super) fn pack(self, item: Option<(Part, Vec3)>) -> Pack {
         let d = self.style.size();
         let width = d.width / self.style.lanes() as f32 - 3.1 * d.gauge;
         let length = d.length - if self.feed() { 1.6 } else { 4.5 } * d.gauge;
@@ -81,6 +81,7 @@ pub(super) struct Freight<'a> {
     pub book: &'a Catalog,
     pub cargo: &'a [Item],
     pub raw: [i64; 2],
+    pub anonymous: bool,
     pub color: usize,
     pub hold: Hold,
     pub world: Mat4,
@@ -158,7 +159,13 @@ impl Freight<'_> {
             .rev()
             .filter(|(index, c)| !c.tow && index % hold.style.lanes() == lane)
             .map(|(_, e)| Some((e.id, e.kind)));
-        let raw = (lane == 0 && (self.raw[0] > 0 || self.raw[1] > 0)).then_some(None);
+        let hand = self
+            .grips
+            .iter()
+            .flatten()
+            .find(|g| g.elapsed > 0. && g.elapsed < 43.);
+        let generic = self.anonymous && hand.is_none();
+        let raw = (lane == 0 && (generic || self.raw[0] > 0 || self.raw[1] > 0)).then_some(None);
         for item in layers.chain(raw) {
             let pack = item.map_or_else(|| hold.pack(None), |(_, kind)| hold.package(self.book, kind));
             let line = pack.seat(hold, lane);

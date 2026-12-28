@@ -19,7 +19,7 @@ pub(super) fn workbench(s: &mut Session) {
     s.page(Page::Presets);
     s.click(("project", "MEDIUM"));
     s.click(("remove", 5usize));
-    append(s, Part::RightMedium);
+    append(s, Part::TrackMedium);
     append(s, Part::AntiAir);
     s.click("why-assembly");
     s.frame(vec![Event::PointerGone]);

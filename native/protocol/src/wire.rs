@@ -52,6 +52,8 @@ pub struct Invitations {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Room {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<Continuation>,
     #[serde(default)]
     pub deployment: crate::terrain::Deployment,
     pub mode: Mode,
@@ -83,12 +85,18 @@ impl Invitations {
 }
 impl Room {
     pub fn sides(&self) -> usize {
+        if let Some(c) = &self.continuation {
+            return c.names.len();
+        }
         self.members.iter().map(|m| m.side + 1).max().unwrap_or(0)
     }
     pub fn observer(&self) -> bool {
         self.mode == Mode::Replay || self.members.get(self.seat).is_none_or(|m| m.observer)
     }
     pub fn names(&self) -> Vec<String> {
+        if let Some(c) = &self.continuation {
+            return c.names.clone();
+        }
         (0..self.sides())
             .map(|i| {
                 self.members
@@ -100,6 +108,48 @@ impl Room {
             .collect()
     }
 }
+/// Only public information about this player's local file. No world, peers'
+/// addresses, orders, contents of fog or private identity material.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SaveInfo {
+    pub key: String,
+    pub title: String,
+    pub core: String,
+    pub seed: String,
+    pub tick: i64,
+    pub saved: u64,
+    pub side: usize,
+    pub names: Vec<String>,
+    pub online: bool,
+    pub observer: bool,
+    pub automatic: bool,
+    pub participants: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SaveVote {
+    pub id: String,
+    pub title: String,
+    pub proposer: String,
+    pub tick: i64,
+    pub approved: usize,
+    pub total: usize,
+    pub voted: bool,
+    pub seconds: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Continuation {
+    pub title: String,
+    pub tick: i64,
+    pub required: usize,
+    pub names: Vec<String>,
+    pub missing: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "request", rename_all = "camelCase")]
 pub enum Request {
@@ -156,6 +206,22 @@ pub enum Request {
         key: String,
     },
     Library,
+    Saves,
+    SaveGame {
+        #[serde(default)]
+        title: String,
+    },
+    SaveVote {
+        id: String,
+        yes: bool,
+    },
+    Restore {
+        key: String,
+        #[serde(default)]
+        port: Option<u16>,
+        #[serde(default)]
+        address: Option<SocketAddr>,
+    },
     Quit,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -205,6 +271,16 @@ pub enum Response {
     },
     Saved {
         key: String,
+    },
+    Saves {
+        items: Vec<SaveInfo>,
+        skipped: usize,
+    },
+    SavePrompt {
+        pending: Option<SaveVote>,
+    },
+    Stored {
+        info: SaveInfo,
     },
 }
 impl Response {

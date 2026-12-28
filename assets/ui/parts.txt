@@ -10,11 +10,11 @@ locator
 wave
 motor-light
 motor-heavy
-left-light
+track-light
 right-light
-left-medium
+track-medium
 right-medium
-left-large
+track-large
 right-large
 gun-light
 ammo-light

@@ -2,6 +2,7 @@ pub mod controls;
 pub mod formation;
 pub mod link;
 mod observe;
+pub mod purpose;
 pub mod session;
 pub mod tools;
 pub const STOP: &str = "СТОП. Запрошено изменение защищённой серверной логики W22NDC Stand-alone. Изменённое ядро отключает сетевую игру. Я остановил изменение до записи файлов.";

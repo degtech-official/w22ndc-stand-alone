@@ -144,6 +144,20 @@ fn scatter(point:vec3f)->vec3f{
         let d2=dot(f.local.xz,f.local.xz);
         if d2>=1.{discard;}
         if k<3.5{return vec4f(0.012,0.024,0.043,(1.-smoothstep(0.03,1.,d2))*f.flags.y);}
+        if k>4.31 {
+            let ring=1.-smoothstep(0.019,0.12,abs(d2-0.8));
+            return vec4f(f.albedo,f.flags.y*ring);
+        }
+        if k>4.11 {
+            // Advect grain with the plume, never with the moving camera.
+            let p=f.local.xz*0.119+vec2f(f.flags.w*0.571,f.flags.z*0.063);
+            let density=textureSampleLevel(silt,grain,p,1.).r;
+            let density2=textureSampleLevel(silt,grain,p*1.94-vec2f(0.,f.flags.z*0.16),0.).g;
+            let w=density*0.52+density2*0.48;
+            let edge=1.-smoothstep(0.03,0.98,d2+(w-0.5)*0.46);
+            let opacity=edge*(0.47+0.53*w)*(1.-smoothstep(0.78,1.,d2));
+            return vec4f(f.albedo*(0.74+w*0.52),f.flags.y*opacity);
+        }
         return vec4f(f.albedo,exp(-3.8*d2)*f.flags.y);
     }
     if k>4.5 && k<5.5{return vec4f(f.albedo,f.flags.y);}

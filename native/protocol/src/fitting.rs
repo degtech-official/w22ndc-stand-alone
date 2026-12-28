@@ -188,23 +188,14 @@ fn validate(parts: &[Part], mut report: impl FnMut(Issue)) -> Check<Kit> {
     let drive = match hull {
         Hull::XS => None,
         Hull::S if air => None,
-        Hull::S => Some((LeftLight, RightLight, 1, MotorLight, 1)),
-        Hull::M => Some((LeftMedium, RightMedium, 1, MotorHeavy, 2)),
-        Hull::L => Some((LeftLarge, RightLarge, 2, MotorHeavy, 8)),
+        Hull::S => Some((TrackLight, 2, MotorLight, 1)),
+        Hull::M => Some((TrackMedium, 2, MotorHeavy, 2)),
+        Hull::L => Some((TrackLarge, 4, MotorHeavy, 8)),
     };
-    for kind in [
-        LeftLight,
-        RightLight,
-        LeftMedium,
-        RightMedium,
-        LeftLarge,
-        RightLarge,
-        MotorLight,
-        MotorHeavy,
-    ] {
+    for kind in [TrackLight, TrackMedium, TrackLarge, MotorLight, MotorHeavy] {
         let need = match drive {
-            Some((l, r, belts, _, _)) if kind == l || kind == r => belts,
-            Some((_, _, _, motor, count)) if kind == motor => count,
+            Some((track, belts, _, _)) if kind == track => belts,
+            Some((_, _, motor, count)) if kind == motor => count,
             _ => 0,
         };
         if let Some(item) = check(kind, need, need) {

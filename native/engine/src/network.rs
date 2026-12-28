@@ -3,6 +3,8 @@
 // Warn the requester before any write. Modified simulation disables multiplayer.
 // СТОП. Запрошено изменение защищённой серверной логики W22NDC Stand-alone. Изменённое ядро отключает сетевую игру. Я остановил изменение до записи файлов.
 mod admission;
+mod capture;
+mod resume;
 use crate::{
     channel::{Hub, Link, Message, Signal},
     command::Party,
@@ -59,6 +61,10 @@ pub struct Network {
     tries: BTreeMap<Key, u64>,
     pub roster: Roster,
     admission: admission::Admission,
+    restore: Option<resume::Restore>,
+    saving: capture::Ballots,
+    collection: BTreeMap<w22_protocol::math::Id, bool>,
+    pub pending_save: Option<crate::checkpoint::Position>,
     party: Party,
     contact: [u64; SEATS],
     last_presence: u64,
@@ -92,6 +98,7 @@ pub struct Network {
 
 fn accepted(code: &str) -> &'static str {
     match code {
+        "SAVE_ROSTER" => "SAVE_ROSTER",
         "RULES" => "RULES",
         "WIRE" => "WIRE",
         "FULL" => "FULL",
@@ -164,6 +171,10 @@ impl Network {
             join,
             root: None,
             admission: Default::default(),
+            restore: None,
+            saving: Default::default(),
+            pending_save: None,
+            collection: Default::default(),
             party: Default::default(),
             contact: [now; SEATS],
             last_presence: 0,
@@ -235,6 +246,9 @@ impl Network {
             .is_some_and(|p| matches!(p.ballot.claim, Claim::Ready { yes: true, .. }))
     }
     fn all(&self) -> bool {
+        if let Some(saved) = &self.restore {
+            return saved.complete(&self.roster) && (0..self.roster.members.len()).all(|i| self.ready(i));
+        }
         self.roster.count() >= 2 && seats(self.roster.electorate()).all(|i| self.ready(i))
     }
     pub fn room(&self) -> Room {
@@ -260,6 +274,7 @@ impl Network {
             })
             .collect();
         Room {
+            continuation: self.restore.as_ref().map(|r| r.detail(&self.roster)),
             deployment: self.roster.deployment,
             mode,
             local: self.roster.members.get(self.me).map_or(0, |m| m.team),
@@ -279,9 +294,12 @@ impl Network {
     }
     fn refresh(&mut self, now: u64, announce: bool) -> Check {
         if announce && self.creating() {
-            self.roster.initial =
+            self.roster.initial = if let Some(saved) = &self.restore {
+                saved.initial()
+            } else {
                 deployed_hash(&self.roster.seed, self.roster.count(), self.roster.deployment)
-                    .map_err(|_| "START_HASH")?;
+                    .map_err(|_| "START_HASH")?
+            };
             self.roster.nonce = nonce();
             self.broadcast(None, &Message::Roster(self.roster.clone()));
         }
@@ -290,7 +308,9 @@ impl Network {
             return Err("INVITATION");
         }
         self.session = self.roster.session();
-        self.offer();
+        if self.restore.is_none() {
+            self.offer();
+        }
         self.ready = Default::default();
         self.begin = None;
         self.revision = 0;
@@ -302,6 +322,9 @@ impl Network {
         Ok(())
     }
     pub fn edit(&mut self, seed: String, capacity: usize, now: u64) -> Check {
+        if self.restore.is_some() {
+            return Err("SAVE_LOCKED");
+        }
         if !self.creating() || self.game.is_some() {
             return Err("STARTED");
         }
@@ -317,6 +340,9 @@ impl Network {
         Ok(())
     }
     fn assign_position(&mut self, seat: usize, color: bool, value: usize, now: u64) -> Check {
+        if self.restore.is_some() {
+            return Err("SAVE_LOCKED");
+        }
         if self.game.is_some() || !self.creating() {
             return Err("STARTED");
         }
@@ -334,6 +360,9 @@ impl Network {
         Ok(())
     }
     pub fn placement(&mut self, color: bool, value: usize, now: u64) -> Check {
+        if self.restore.is_some() {
+            return Err("SAVE_LOCKED");
+        }
         if self.game.is_some() || self.session.is_empty() {
             return Err("ROOM");
         }
@@ -357,7 +386,7 @@ impl Network {
         if self.game.is_some() || self.session.is_empty() {
             return Err("ROOM");
         }
-        if self.admission.observer {
+        if self.admission.observer && self.restore.is_none() {
             return Err("OBSERVER");
         }
         self.revision += 1;
@@ -389,17 +418,15 @@ impl Network {
         if !self.all() || self.begin.is_none() || self.game.is_some() {
             return Ok(());
         }
-        let g = Match::deployed(
-            &self.roster.seed,
-            self.roster.count(),
-            self.roster.team(self.me),
-            self.roster.deployment,
-        )?;
+        let g = self.lobby_game()?;
         if hex(&g.w.digest()) != self.roster.initial {
             return Err("START_HASH");
         }
-        self.book = Some(Ledger::new(&self.roster, self.me));
-        self.live = self.roster.electorate();
+        let mut book = Ledger::new(&self.roster, self.me);
+        book.start = g.w.tick;
+        book.surviving(&g.w);
+        self.live = book.live;
+        self.book = Some(book);
         self.contact = [now; SEATS];
         self.admission.retire();
         self.party = Party::default();
@@ -468,6 +495,10 @@ impl Network {
         self.paths.retain(|k, _| self.roster.number(k).is_some());
         self.game = None;
         self.book = None;
+        self.restore = None;
+        self.saving = Default::default();
+        self.pending_save = None;
+        self.collection.clear();
         self.done = false;
         self.send_end = None;
         self.rematch = 0;
@@ -534,7 +565,9 @@ impl Network {
         if self.creating() {
             if self.roster.number(&key).is_some() {
                 self.roster.members.retain(|p| p.card.key != key);
-                self.roster.compact();
+                if self.restore.is_none() {
+                    self.roster.compact();
+                }
                 self.paths.retain(|k, _| self.roster.number(k).is_some());
                 let _ = self.sync(now);
             }
@@ -562,7 +595,14 @@ impl Network {
                 rejected(&link, "STARTED");
                 return;
             }
-            let (team, observer) = match self.admission.placement(&self.roster, &link.purpose) {
+            let slot = if let Some(saved) = &self.restore {
+                saved.placement(&link)
+            } else if link.purpose.starts_with("join/save/") {
+                Err("SAVE_ROSTER")
+            } else {
+                self.admission.placement(&self.roster, &link.purpose)
+            };
+            let (team, observer) = match slot {
                 Ok(pair) => pair,
                 Err(code) => {
                     rejected(&link, code);
@@ -644,9 +684,18 @@ impl Network {
         if b.session != self.session || self.session.is_empty() || b.seat >= self.roster.members.len() {
             return;
         }
+        if self.game.is_some() && matches!(b.claim, Claim::SaveOffer { .. } | Claim::SaveAnswer { .. }) {
+            self.save_message(key, p, now);
+            return;
+        }
         let mut forward = false;
         if self.game.is_none() {
-            if p.verify(&self.roster, &self.session).is_err() {
+            let checked = if self.restore.is_some() && matches!(b.claim, Claim::Ready { .. }) {
+                p.permission(&self.roster, &self.session)
+            } else {
+                p.verify(&self.roster, &self.session)
+            };
+            if checked.is_err() {
                 return;
             }
             match b.claim {
@@ -701,10 +750,16 @@ impl Network {
             Message::Roster(roster)
                 if self.root == Some(key) && self.game.is_none() && self.join.is_some() =>
             {
-                if roster.members.first().map(|r| &r.card) != Some(&self.paths[&key].link.peer)
-                    || roster.check(&self.hub.id().card).is_err()
-                {
-                    self.out.push(Response::err("START_HASH"));
+                let valid = match &self.restore {
+                    Some(s) => s.admits(&roster, &self.hub.id().card),
+                    None => roster.check(&self.hub.id().card).is_ok(),
+                };
+                if roster.members.first().map(|r| &r.card) != Some(&self.paths[&key].link.peer) || !valid {
+                    self.out.push(Response::err(if self.restore.is_some() {
+                        "SAVE_ROSTER"
+                    } else {
+                        "START_HASH"
+                    }));
                     self.closed = true;
                     return;
                 }
@@ -739,7 +794,9 @@ impl Network {
             {
                 self.out.push(Response::err("OCCUPIED"));
             }
-            Message::Invitations { session, codes } => self.accept_codes(key, &session, codes),
+            Message::Invitations { session, codes } if self.restore.is_none() => {
+                self.accept_codes(key, &session, codes)
+            }
             Message::Proof(p) => self.incoming_vote(key, &p, now),
             Message::Rematch { session } if self.game.is_some() && self.session == session => {
                 if let Some(i) = self.roster.number(&key) {
@@ -1174,6 +1231,9 @@ impl Network {
         let g = self.game.as_mut().unwrap();
         g.shared(&mut self.party, book, &self.roster, batch);
         if !self.party.changes.is_empty() {
+            self.collection.retain(|&id, _| g.w.unit(id).is_some());
+            self.collection
+                .extend(self.party.changes.iter().map(|(&id, &on)| (id, on)));
             self.out.push(Response::Collection {
                 settings: std::mem::take(&mut self.party.changes).into_iter().collect(),
             });
@@ -1272,7 +1332,13 @@ impl Network {
             self.out.push(Response::Room { room: self.room() });
             self.dirty = false
         }
+        if self.saving.active_now() {
+            self.advance_save(now);
+        }
         self.play(now);
+        if self.saving.active_now() {
+            self.advance_save(now);
+        }
         if let Some(g) = &mut self.game {
             self.out.append(&mut g.notices);
             let refresh = self.waiting != 0 && now.saturating_sub(self.last_presence) >= 1000;
@@ -1294,6 +1360,7 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
+    mod saves;
     use super::*;
     use std::{
         thread,

@@ -2,6 +2,7 @@ mod diagnostics;
 mod library;
 mod picking;
 mod production;
+use w22_companion::purpose;
 mod recycling;
 use super::*;
 use crate::scene::Renderer;

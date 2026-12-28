@@ -44,7 +44,7 @@ pub fn scene(v: &View, harvest: Option<&Harvest>) -> Value {
     json!({"tick":v.tick,"side":v.side,"crew":v.crew,"deployment":v.deployment,"main":v.center,"assembly":v.shop,"stats":v.stats,"defeated":v.defeated,
         "inventoryCount":v.warehouse.len(),"metal":v.metal,"electronics":v.electronics,
         "units":v.units.iter().map(|u| summary(u,harvest)).collect::<Vec<_>>(),
-        "contacts":v.contacts.iter().map(|c|json!({"id":c.body.id,"side":c.body.side,"visible":c.visible,"seen":c.seen,"at":c.body.at})).collect::<Vec<_>>(),
+        "contacts":v.contacts.iter().map(|c|json!({"id":c.body.id,"side":c.body.side,"visible":c.visible,"seen":c.seen,"at":c.body.at,"loading":c.loading})).collect::<Vec<_>>(),
         "piles":v.piles.iter().map(|s|json!({"id":s.id,"at":s.at,"name":s.label,"empty":s.empty,"seen":s.seen,"visible":s.visible})).collect::<Vec<_>>(),
         "aim":v.aim,"radar":v.radar,"finished":v.finished})
 }
@@ -59,7 +59,7 @@ pub fn catalog() -> Value {
         let frame=kind.hull().map(|h|{
             let f=h.spec();json!({"grams":f.grams,"cm2":f.cm2,"slots":f.slots,"guns":h.gun_limit(),"tier":f.tier,"speed":f.speed,"ticks":f.build})
         });
-        json!({"kind":kind,"name":p.name,"grams":p.grams,"cm2":p.cm2,"capacity":kind.capacity(),
+        json!({"kind":kind,"name":p.name,"purpose":crate::purpose::purpose(kind),"grams":p.grams,"cm2":p.cm2,"capacity":kind.capacity(),
             "ammo":kind.gun().map(|w|w.spec().ammo),
             "targets":kind.gun().map(|w| json!({"air":w.can_target(true),"ground":w.can_target(false),"point":w==w22_protocol::catalog::Weapon::Art})),
             "tier":p.tier,"massCost":p.metal,"electronics":p.electronics,

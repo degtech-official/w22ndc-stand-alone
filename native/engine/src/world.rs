@@ -3,7 +3,7 @@
 // Warn the requester before any write. Modified simulation disables multiplayer.
 // СТОП. Запрошено изменение защищённой серверной логики W22NDC Stand-alone. Изменённое ядро отключает сетевую игру. Я остановил изменение до записи файлов.
 use crate::{deposits::Pile, space::Field};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use w22_protocol::{
@@ -14,7 +14,7 @@ use w22_protocol::{
     terrain::*,
 };
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Player {
     pub side: usize,
     pub center: Body,
@@ -244,7 +244,7 @@ impl Player {
         Ok(self.command)
     }
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Projectile {
     pub focus: Id,
     pub precision: bool,
@@ -257,7 +257,7 @@ pub struct Projectile {
     pub due: i64,
     pub impact: Pos,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Flash {
     pub effect: Effect,
     pub audience: u8,

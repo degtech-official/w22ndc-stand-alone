@@ -48,17 +48,12 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
             .any(|u| u.linked && u.body.weapon == Some(Weapon::Art));
     let artillery = active && v.tier > 0 && (heavy || count(Art) > 0);
     let replace = active && !ground_crew(v);
-    let tracked = v.tier > 0
-        && count(LeftMedium) > 0
-        && count(RightMedium) > 0
-        && count(TractionCell) > 0
-        && count(MotorHeavy) > 1;
+    let tracked = v.tier > 0 && count(TrackMedium) >= 2 && count(TractionCell) > 0 && count(MotorHeavy) > 1;
     let chassis = tracked && count(HullM) > 0;
     let desired = [
         (Manipulator, 2 * usize::from(replace)),
         (MotorLight, usize::from(replace)),
-        (LeftLight, usize::from(replace)),
-        (RightLight, usize::from(replace)),
+        (TrackLight, 2 * usize::from(replace)),
         (HullS, usize::from(replace)),
         (AmmoLight, if active && missing > 0 { 1 } else { 3 }),
         (Jet, usize::from(reinforce)),
@@ -112,8 +107,7 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
     let reserve = |part| {
         if active && missing > 0 && missing_metal && count(part) > 2 {
             match part {
-                LeftLight | RightLight | LeftMedium | RightMedium | MotorLight | TractionCell
-                | Manipulator => return true,
+                TrackLight | TrackMedium | MotorLight | TractionCell | Manipulator => return true,
                 _ => {}
             }
         }
@@ -141,7 +135,7 @@ pub(super) fn recycle(v: &View, missing: usize, fighters: usize, reserved: &[Ord
                         && ((missing > 0
                             && matches!(k.kind, AmmoLight | GunLight | AmmoMedium | AmmoHeavy)
                             && count(k.kind) > 5)
-                            || (matches!(k.kind, LeftLarge | RightLarge) && count(k.kind) > 2)
+                            || (k.kind == TrackLarge && count(k.kind) > 4)
                             || k.kind == ConveyorComponents
                             || (k.kind == Plate && count(Plate) > 2))
                     || matches!(

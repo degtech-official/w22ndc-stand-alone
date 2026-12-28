@@ -114,12 +114,23 @@ impl Roster {
         self.members.iter().position(|m| &m.card.key == key)
     }
     pub fn check(&self, own: &Card) -> Result<()> {
+        self.cards(own)?;
+        ensure!(
+            self.members[0].team == 0 && self.teams()[..self.count()].iter().all(|&m| m != 0),
+            "SEATS"
+        );
+        let expected = deployed_hash(&self.seed, self.count(), self.deployment)?;
+        ensure!(expected == self.initial, "START_HASH");
+        Ok(())
+    }
+    // Ordinary rooms additionally verify the fresh deployment. A restored
+    // room verifies its original seats, roles and checkpoint instead.
+    pub fn cards(&self, own: &Card) -> Result<()> {
         ensure!(
             (2..=4).contains(&self.capacity)
                 && !self.members.is_empty()
                 && self.members.len() <= SEATS
                 && !self.members[0].observer
-                && self.members[0].team == 0
                 && self.members.iter().all(|s| s.team < self.capacity),
             "SEATS"
         );
@@ -137,10 +148,7 @@ impl Roster {
                 "ROSTER"
             );
         }
-        ensure!(self.teams()[..self.count()].iter().all(|&m| m != 0), "SEATS");
         ensure!(self.deployment.valid(), "SEATS");
-        let expected = deployed_hash(&self.seed, self.count(), self.deployment)?;
-        ensure!(expected == self.initial, "START_HASH");
         Ok(())
     }
 }
@@ -234,6 +242,15 @@ pub enum Claim {
         yes: bool,
     },
     Begin,
+    SaveOffer {
+        id: String,
+        title: String,
+        required: Mask,
+    },
+    SaveAnswer {
+        proposal: String,
+        accept: Option<(Key, Key)>,
+    },
     Input {
         commands: Vec<Order>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -274,11 +291,23 @@ pub struct Proof {
 }
 impl Proof {
     pub fn verify(&self, room: &Roster, session: &str) -> Result<()> {
+        self.validate(room, session, false)
+    }
+    // A spectator can consent to keeping a file and to returning to their
+    // own seat. Neither signature ever counts as a gameplay vote.
+    pub fn permission(&self, room: &Roster, session: &str) -> Result<()> {
+        ensure!(
+            matches!(self.ballot.claim, Claim::Ready { .. } | Claim::SaveAnswer { .. }),
+            "CONSENT"
+        );
+        self.validate(room, session, true)
+    }
+    fn validate(&self, room: &Roster, session: &str, permission: bool) -> Result<()> {
         let b = &self.ballot;
         ensure!(
             b.session == session
                 && b.seat < room.members.len()
-                && !room.members[b.seat].observer
+                && (permission || !room.members[b.seat].observer)
                 && b.start >= 0
                 && b.start % BATCH == 0
                 && b.start.checked_add(BATCH) == Some(b.end),
@@ -301,7 +330,9 @@ impl Proof {
 
 impl Identity {
     pub fn new(name: String, port: u16, rules: String, check: String) -> Result<Self> {
-        let key = SigningKey::generate(&mut OsRng);
+        Self::with_key(name, port, rules, check, SigningKey::generate(&mut OsRng))
+    }
+    pub fn with_key(name: String, port: u16, rules: String, check: String, key: SigningKey) -> Result<Self> {
         let card = Card {
             key: key.verifying_key().to_bytes(),
             name,

@@ -21,12 +21,12 @@ pub enum Part {
     Wave,
     MotorLight,
     MotorHeavy,
-    LeftLight,
-    RightLight,
-    LeftMedium,
-    RightMedium,
-    LeftLarge,
-    RightLarge,
+    #[serde(alias = "left-light", alias = "right-light")]
+    TrackLight,
+    #[serde(alias = "left-medium", alias = "right-medium")]
+    TrackMedium,
+    #[serde(alias = "left-large", alias = "right-large")]
+    TrackLarge,
     GunLight,
     AmmoLight,
     GunMedium,
@@ -85,7 +85,7 @@ pub struct Component {
     pub tier: i64,
     pub unique: bool,
 }
-pub const PARTS: [Part; 42] = [
+pub const PARTS: [Part; 39] = [
     Part::HullXs,
     Part::HullS,
     Part::HullM,
@@ -98,12 +98,9 @@ pub const PARTS: [Part; 42] = [
     Part::Wave,
     Part::MotorLight,
     Part::MotorHeavy,
-    Part::LeftLight,
-    Part::RightLight,
-    Part::LeftMedium,
-    Part::RightMedium,
-    Part::LeftLarge,
-    Part::RightLarge,
+    Part::TrackLight,
+    Part::TrackMedium,
+    Part::TrackLarge,
     Part::GunLight,
     Part::AmmoLight,
     Part::GunMedium,
@@ -131,7 +128,7 @@ pub const PARTS: [Part; 42] = [
 ];
 // Canonical order, dimensions, costs in hundredths of kg and durations in ticks.
 #[rustfmt::skip]
-const CATALOG:[Component;42]=[
+const CATALOG:[Component; PARTS.len()]=[
     Component{key:"hull-xs",name:"Корпус XS",grams:8400,cm2:4200,tow:true,metal:830,electronics:10,cut:66,make:435,tier:0,unique:false},
     Component{key:"hull-s",name:"Корпус S",grams:17500,cm2:6000,tow:true,metal:1730,electronics:20,cut:89,make:483,tier:0,unique:false},
     Component{key:"hull-m",name:"Корпус M",grams:310000,cm2:80000,tow:true,metal:30800,electronics:200,cut:820,make:1988,tier:1,unique:false},
@@ -144,12 +141,9 @@ const CATALOG:[Component;42]=[
     Component{key:"wave",name:"WaveSpeedlink",grams:800,cm2:855,tow:false,metal:20,electronics:60,cut:47,make:409,tier:0,unique:false},
     Component{key:"motor-light",name:"Лёгкий электродвигатель",grams:2400,cm2:1800,tow:false,metal:210,electronics:30,cut:51,make:410,tier:0,unique:false},
     Component{key:"motor-heavy",name:"Мощный электродвигатель",grams:8000,cm2:4000,tow:false,metal:716,electronics:84,cut:65,make:451,tier:1,unique:false},
-    Component{key:"left-light",name:"Левая лёгкая гусеница",grams:2500,cm2:1300,tow:false,metal:240,electronics:10,cut:52,make:405,tier:0,unique:false},
-    Component{key:"right-light",name:"Правая лёгкая гусеница",grams:2500,cm2:1300,tow:false,metal:240,electronics:10,cut:52,make:405,tier:0,unique:false},
-    Component{key:"left-medium",name:"Левая средняя гусеница",grams:18000,cm2:9000,tow:false,metal:1776,electronics:24,cut:90,make:486,tier:1,unique:false},
-    Component{key:"right-medium",name:"Правая средняя гусеница",grams:18000,cm2:9000,tow:false,metal:1776,electronics:24,cut:90,make:486,tier:1,unique:false},
-    Component{key:"left-large",name:"Левая тяжёлая гусеница",grams:130000,cm2:11000,tow:false,metal:12938,electronics:62,cut:370,make:1055,tier:2,unique:false},
-    Component{key:"right-large",name:"Правая тяжёлая гусеница",grams:130000,cm2:11000,tow:false,metal:12938,electronics:62,cut:370,make:1055,tier:2,unique:false},
+    Component{key:"track-light",name:"Лёгкая гусеница",grams:2500,cm2:1300,tow:false,metal:240,electronics:10,cut:52,make:405,tier:0,unique:false},
+    Component{key:"track-medium",name:"Средняя гусеница",grams:18000,cm2:9000,tow:false,metal:1776,electronics:24,cut:90,make:486,tier:1,unique:false},
+    Component{key:"track-large",name:"Тяжёлая гусеница",grams:130000,cm2:11000,tow:false,metal:12938,electronics:62,cut:370,make:1055,tier:2,unique:false},
     Component{key:"gun-light",name:"Лёгкий модуль",grams:2600,cm2:1045,tow:false,metal:208,electronics:52,cut:52,make:416,tier:0,unique:false},
     Component{key:"ammo-light",name:"Магазин лёгкого модуля",grams:1400,cm2:1225,tow:false,metal:126,electronics:14,cut:49,make:401,tier:0,unique:false},
     Component{key:"gun-medium",name:"Средний модуль",grams:62000,cm2:9500,tow:false,metal:6034,electronics:166,cut:200,make:740,tier:1,unique:false},
@@ -236,15 +230,7 @@ impl Part {
         self.capacity() != 0
     }
     pub fn tracks(self) -> bool {
-        matches!(
-            self,
-            Part::LeftLight
-                | Part::RightLight
-                | Part::LeftMedium
-                | Part::RightMedium
-                | Part::LeftLarge
-                | Part::RightLarge
-        )
+        matches!(self, Part::TrackLight | Part::TrackMedium | Part::TrackLarge)
     }
     pub fn industrial(self) -> bool {
         matches!(self, Part::ConveyorComponents | Part::BridgeCrane)
@@ -476,8 +462,8 @@ pub const STARTER: &[Part] = &[
     Part::Wave,
     Part::MotorHeavy,
     Part::MotorHeavy,
-    Part::LeftMedium,
-    Part::RightMedium,
+    Part::TrackMedium,
+    Part::TrackMedium,
     Part::Manipulator,
     Part::Manipulator,
 ];
@@ -525,8 +511,8 @@ pub fn defaults() -> Vec<Blueprint> {
                 Part::Cpu,
                 Part::Wave,
                 Part::MotorLight,
-                Part::LeftLight,
-                Part::RightLight,
+                Part::TrackLight,
+                Part::TrackLight,
                 Part::Manipulator,
                 Part::Manipulator,
             ],
@@ -558,8 +544,8 @@ pub fn defaults() -> Vec<Blueprint> {
                 Part::Wave,
                 Part::MotorHeavy,
                 Part::MotorHeavy,
-                Part::LeftMedium,
-                Part::RightMedium,
+                Part::TrackMedium,
+                Part::TrackMedium,
                 Part::GunMedium,
                 Part::AmmoMedium,
                 Part::Manipulator,
@@ -585,10 +571,10 @@ pub fn defaults() -> Vec<Blueprint> {
                 Part::MotorHeavy,
                 Part::MotorHeavy,
                 Part::MotorHeavy,
-                Part::LeftLarge,
-                Part::LeftLarge,
-                Part::RightLarge,
-                Part::RightLarge,
+                Part::TrackLarge,
+                Part::TrackLarge,
+                Part::TrackLarge,
+                Part::TrackLarge,
                 Part::GunHeavy,
                 Part::AmmoHeavy,
             ],

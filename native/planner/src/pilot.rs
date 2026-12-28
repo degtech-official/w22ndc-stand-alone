@@ -13,7 +13,7 @@ use w22_protocol::{
 
 // Training uses the same restricted view, without hidden contacts, other
 // players' warehouses, or access to the match's random draw streams.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Pilot {
     visited: BTreeSet<Id>,
     last: BTreeMap<Id, (i64, Pos, Id)>,

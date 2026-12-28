@@ -142,9 +142,9 @@ impl Catalog {
         let frame = self.bounds(body);
         let (width, extension, lift, shaft): (f32, f32, f32, f32) = match h {
             Hull::XS => return,
-            Hull::S => (0.51, 0.34, 0.26, 0.017),
-            Hull::M => (1.58, 0.89, 0.73, 0.049),
-            Hull::L => (2.53, 1.23, 1.12, 0.069),
+            Hull::S => (0.51, 0.27, 0.20, 0.017),
+            Hull::M => (1.58, 0.71, 0.56, 0.049),
+            Hull::L => (2.53, 0.98, 0.86, 0.069),
         };
         let mut edge = width;
         let mut level = frame.max.y;
@@ -167,8 +167,27 @@ impl Catalog {
             let scale = self.weapon_scale(h, kind);
             let pivot = self.weapons[kind.key()].pivot;
             let [l, _, w] = self.envelopes[kind.key()];
-            // Keep the entire swept muzzle circle outside the main equipment.
-            let span = ((l * 0.5 + pivot.abs()).hypot(w * 0.5) * scale + shaft * 2.).max(extension);
+            // The magazine and cradle sit above the deck. The raised barrel
+            // can pass over the tracks, but two turning turrets must not meet.
+            let swept = (l * 0.5 + pivot.abs()).hypot(w * 0.5) * scale;
+            let magazine = mag.map_or(0., |j| {
+                self.envelopes[parts[j].key()][2] * (scale * 1.05).min(1.) * 0.5
+            });
+            let clearance = stations
+                .iter()
+                .find(|p| p.gun_index() == Some(0))
+                .map_or(0., |p| {
+                    let [length, _, width] = self.envelopes[&p.key];
+                    let bearing = self.weapons[&p.key].pivot;
+                    let center = p.matrix().transform_point3(Vec3::X * bearing);
+                    let radius = (length * 0.5 + bearing.abs()).hypot(width * 0.5) * p.scale;
+                    let reach = (radius + swept + shaft).powi(2) - (x - center.x).powi(2);
+                    reach.max(0.).sqrt() + center.z * side - edge
+                });
+            let span = (swept * 0.76 + shaft)
+                .max(extension)
+                .max(magazine + shaft)
+                .max(clearance);
             let z = (edge + span) * side;
             let socket = Vec3::new(x, frame.max.y - shaft, frame.size().z * 0.405 * side);
             let elbow = Vec3::new(x, level + 1.25 * shaft, socket.z);

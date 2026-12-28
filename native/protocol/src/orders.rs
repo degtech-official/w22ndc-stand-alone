@@ -380,7 +380,9 @@ impl Order {
             })
             && matches!(k, Stock | Make) == self.kind.is_some()
             && match &self.filter {
-                Some(f) => matches!(k, Filter | Collect) && f.len() <= 42 && unique(f),
+                Some(f) => {
+                    matches!(k, Filter | Collect) && f.len() <= crate::catalog::PARTS.len() && unique(f)
+                }
                 None => k != Filter,
             }
             && (if k == Build {

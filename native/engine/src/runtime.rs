@@ -55,7 +55,10 @@ fn local_due(next: &mut Duration, now: u64, rate: u8) -> bool {
     true
 }
 
+mod positions;
 struct Training {
+    collection: std::collections::BTreeMap<w22_protocol::math::Id, bool>,
+    last_save: i64,
     room: Room,
     game: Option<Match>,
     bots: Vec<Pilot>,
@@ -91,6 +94,7 @@ impl Training {
             });
         }
         let room = Room {
+            continuation: None,
             deployment: Default::default(),
             mode: Mode::Local,
             local: 0,
@@ -106,6 +110,8 @@ impl Training {
         };
         Ok(Self {
             room,
+            collection: Default::default(),
+            last_save: 0,
             game: None,
             bots: (0..count).map(|_| Pilot::default()).collect(),
             paused: false,
@@ -148,6 +154,8 @@ enum Activity {
     Review(Box<Playback>),
 }
 struct Runtime {
+    vault: Option<crate::checkpoint::Vault>,
+    writer: Option<thread::JoinHandle<Result<SaveInfo>>>,
     approved: Option<Manifest>,
     diagnostic: Option<&'static str>,
     game: Activity,
@@ -161,6 +169,8 @@ impl Runtime {
     fn new(approved: Option<Manifest>) -> Self {
         Self {
             approved,
+            vault: crate::checkpoint::Vault::own().ok(),
+            writer: None,
             diagnostic: None,
             game: Activity::Home,
             out: vec![],
@@ -171,6 +181,7 @@ impl Runtime {
         }
     }
     fn home(&mut self) {
+        self.autosave(true);
         self.save();
         self.game = Activity::Home;
         self.out.push(Response::Home {
@@ -222,6 +233,7 @@ impl Runtime {
             })
             .collect();
         let mut room = Room {
+            continuation: None,
             deployment: Default::default(),
             mode: Mode::Replay,
             local: info.side,
@@ -331,6 +343,7 @@ impl Runtime {
                 _ => return Err("ROOM"),
             },
             Request::Collection { ids, enabled } => match &mut self.game {
+                Local(t) => t.set_collection(&ids, enabled)?,
                 Online(n) => n.collection(&ids, enabled)?,
                 _ => return Err("READ_ONLY"),
             },
@@ -386,6 +399,15 @@ impl Runtime {
                     waiting: vec![],
                     rate,
                 })
+            }
+            Request::Saves if home => self.saved_games()?,
+            Request::SaveGame { title } => self.save_position(&title, now)?,
+            Request::SaveVote { id, yes } => match &mut self.game {
+                Online(n) => n.vote_save(&id, yes, now)?,
+                _ => return Err("SAVE_MODE"),
+            },
+            Request::Restore { key, port, address } if home => {
+                self.resume_position(&key, port, address, now)?
             }
             Request::Library if home => {
                 self.out.push(Response::Library {
@@ -454,6 +476,7 @@ impl Runtime {
         Ok(())
     }
     fn poll(&mut self, now: u64) {
+        self.autosave(false);
         if matches!(&self.game, Activity::Online(_))
             && now >= self.next_check
             && self.need_release(now).is_err()
@@ -468,7 +491,9 @@ impl Runtime {
             Activity::Online(n) => {
                 n.poll(now);
                 self.out.append(&mut n.out);
-                if n.closed {
+                let closed = n.closed;
+                self.network_position();
+                if closed {
                     self.home()
                 }
             }
@@ -549,6 +574,7 @@ impl Runtime {
                 Err(RecvTimeoutError::Timeout) => {}
             }
         }
+        self.autosave(true);
         self.save();
         Ok(())
     }

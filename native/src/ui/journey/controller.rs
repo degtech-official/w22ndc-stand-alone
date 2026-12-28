@@ -291,6 +291,33 @@ pub(super) fn battery(s: &mut Session, bin: &Path, id: Id, goal: Pos) {
     assert_eq!(s.app.ai.state.role, Role::Advisor);
     let catalog = mcp.tool(s, "list_parts", json!({}));
     let parts = catalog["data"]["parts"].as_array().unwrap();
+    let client = mcp.tool(s, "read_client", json!({}));
+    assert_eq!(
+        client["data"]["saving"],
+        json!({"writing":false,"vote":null,"lastTick":null})
+    );
+    assert_eq!(parts.len(), w22_protocol::catalog::PARTS.len());
+    assert!(
+        parts
+            .iter()
+            .all(|p| p["purpose"].as_str().is_some_and(|t| t.chars().count() > 16))
+    );
+    let keys = parts
+        .iter()
+        .map(|p| p["kind"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        keys.iter()
+            .copied()
+            .filter(|k| k.starts_with("track-"))
+            .collect::<Vec<_>>(),
+        ["track-light", "track-medium", "track-large"]
+    );
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k.starts_with("left-") || k.starts_with("right-"))
+    );
     let part = |kind: Part| parts.iter().find(|p| p["kind"] == json!(kind)).unwrap();
     for (h, n) in [(HullXs, 1), (HullS, 2), (HullM, 3), (HullL, 5)] {
         assert_eq!(part(h)["frame"]["guns"], n);
@@ -300,13 +327,13 @@ pub(super) fn battery(s: &mut Session, bin: &Path, id: Id, goal: Pos) {
     }
     let mut kit = defaults()[3].parts.clone();
     kit.remove(5);
-    kit.extend([RightMedium, AntiAir]);
+    kit.extend([TrackMedium, AntiAir]);
     let plan = mcp.tool(s, "plan_assembly", json!({"parts":kit}));
     let result = &plan["data"]["result"];
     assert_eq!(
         result["issues"],
         json!([
-            {"reason":"excess","kind":"right-medium","count":1},
+            {"reason":"excess","kind":"track-medium","count":1},
             {"reason":"missing","kind":"motor-heavy","count":1},
             {"reason":"magazine","gun":"anti-air","number":2}
         ]),

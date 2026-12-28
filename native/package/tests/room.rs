@@ -24,11 +24,13 @@ struct Client {
     id: usize,
     process: Child,
     messages: Receiver<Result<Response>>,
-    _directory: TempDir,
+    directory: std::sync::Arc<TempDir>,
 }
 impl Client {
     fn new(path: &Path, id: usize) -> Result<Self> {
-        let home = tempfile::tempdir()?;
+        Self::open(path, id, std::sync::Arc::new(tempfile::tempdir()?))
+    }
+    fn open(path: &Path, id: usize, home: std::sync::Arc<TempDir>) -> Result<Self> {
         let mut process = Command::new(path)
             .arg("--stdio")
             .current_dir(path.parent().unwrap())
@@ -64,7 +66,7 @@ impl Client {
             id,
             process,
             messages,
-            _directory: home,
+            directory: home,
         };
         client
             .wait(|m| match m {

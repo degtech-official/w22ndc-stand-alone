@@ -65,13 +65,13 @@ fn field_layout_and_published_inventory() {
         let local: Vec<_> = w.piles.iter().filter(|p| p.zone == Zone::Local).collect();
         assert_eq!(local.len(), 75 * count);
         let totals = [
-            101, 291, 69, 13, 217, 591, 96, 486, 315, 483, 182, 230, 192, 184, 67, 69, 24, 25, 162, 308, 29,
-            62, 8, 19, 153, 3, 2, 177, 59, 32, 64, 62, 47, 15, 45, 1, 1, 1, 1, 5, 8, 8,
+            101, 291, 69, 13, 217, 591, 96, 486, 315, 483, 182, 230, 376, 136, 49, 162, 308, 29, 62, 8, 19,
+            153, 3, 2, 177, 59, 32, 64, 62, 47, 15, 45, 1, 1, 1, 1, 5, 8, 8,
         ];
         for (i, p) in local.chunks_exact(75).enumerate() {
             let home = Home::new(i);
             let pad = Workshop::new(i, 5);
-            let mut good = [0; 42];
+            let mut good = [0; PARTS.len()];
             for (j, pile) in p.iter().enumerate() {
                 assert!(!pad.apron().contains(pile.at, 1000) && !pad.hall.contains(pile.at, 1000));
                 assert_eq!(pile.at.x * home.sx, local[j].at.x * base.sx);

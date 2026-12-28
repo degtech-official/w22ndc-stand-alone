@@ -30,12 +30,9 @@ fn quantity(kind: Part, have: usize, need: usize) -> String {
             MotorLight => "Не хватает лёгкого электродвигателя".into(),
             Cpu => "Не хватает процессора".into(),
             Wave => "Не хватает модуля связи WaveSpeedlink".into(),
-            LeftLight => "Не хватает левой лёгкой гусеницы".into(),
-            RightLight => "Не хватает правой лёгкой гусеницы".into(),
-            LeftMedium => "Не хватает левой средней гусеницы".into(),
-            RightMedium => "Не хватает правой средней гусеницы".into(),
-            LeftLarge => "Не хватает левой тяжёлой гусеницы".into(),
-            RightLarge => "Не хватает правой тяжёлой гусеницы".into(),
+            TrackLight => "Не хватает лёгкой гусеницы".into(),
+            TrackMedium => "Не хватает средней гусеницы".into(),
+            TrackLarge => "Не хватает тяжёлой гусеницы".into(),
             _ => format!("Нужна деталь «{}»", kind.name()),
         }
     } else if kind.tracks() {
@@ -773,7 +770,7 @@ mod tests {
     #[test]
     fn report_identifies_each_bad_slot_even_before_a_match() {
         let mut draft = defaults().remove(3);
-        draft.parts.push(Part::RightMedium);
+        draft.parts.push(Part::TrackMedium);
         draft
             .parts
             .remove(draft.parts.iter().position(|k| *k == Part::MotorHeavy).unwrap());
@@ -790,13 +787,13 @@ mod tests {
         assert!(
             eval.problems
                 .iter()
-                .any(|n| n.text == "Лишняя правая средняя гусеница. Нужно 1, установлено 2")
+                .any(|n| n.text == "Лишняя средняя гусеница. Нужно 2, установлено 3")
         );
         assert!(eval.problems.iter().any(|n| n.fix == Fix::Add(Part::MotorHeavy)));
         assert!(
             eval.problems
                 .iter()
-                .any(|n| matches!(n.fix, Fix::Remove(i) if draft.parts[i] == Part::RightMedium))
+                .any(|n| matches!(n.fix, Fix::Remove(i) if draft.parts[i] == Part::TrackMedium))
         );
         assert!(
             eval.problems

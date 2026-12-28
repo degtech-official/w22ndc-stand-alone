@@ -49,6 +49,13 @@ impl Inbox {
         }
         self.current.iter().map(|(_, c)| c.clone()).collect()
     }
+    pub fn scheduled(&self) -> Vec<Order> {
+        self.current
+            .iter()
+            .chain(&self.waiting)
+            .map(|(_, order)| order.clone())
+            .collect()
+    }
     pub fn discard(&mut self) {
         self.waiting.clear();
     }
@@ -104,7 +111,10 @@ impl Match {
             return Err("OWNERSHIP");
         }
         let w = World::deployed(seed_number(seed)?, count, deployment)?;
-        Ok(Self {
+        Ok(Self::at(w, me))
+    }
+    pub fn at(w: World, me: usize) -> Self {
+        Self {
             safe: w.clone(),
             w,
             me,
@@ -113,7 +123,7 @@ impl Match {
             checks: BTreeMap::new(),
             notices: vec![],
             last_alert: None,
-        })
+        }
     }
     pub fn frame(&self) -> Response {
         Response::Frame {
