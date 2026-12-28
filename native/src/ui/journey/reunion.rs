@@ -98,9 +98,10 @@ fn guest(s: &mut Session, port: u16, barrier: &Path) {
         c.saves
             .pending
             .as_ref()
-            .is_some_and(|p| !p.voted && first != p.id)
+            .is_some_and(|p| !p.voted && first != p.id && p.approved == 1)
     });
     s.frame(vec![Event::PointerGone]);
+    assert!(!s.app.toast.as_ref().is_some_and(|t| t.cancelled_vote));
     s.capture("positions-vote");
     let accepted = s.app.saves.pending.as_ref().unwrap().id.clone();
     s.click(("save-vote", &accepted, 1usize));
@@ -156,9 +157,7 @@ pub(super) fn exercise(s: &mut Session) {
     s.wait("switch disabled", off);
     s.key(Key::F5, false);
     s.wait("refusal", |c| {
-        c.saves.pending.is_none()
-            && !c.saves.writing
-            && c.toast.as_ref().is_some_and(|t| t.notice == Notice::Error)
+        c.saves.pending.is_none() && !c.saves.writing && c.toast.as_ref().is_some_and(|t| t.cancelled_vote)
     });
     assert!(s.app.saves.last.is_none());
     s.key(Key::Escape, false);

@@ -105,6 +105,7 @@ struct Toast {
     text: String,
     until: Instant,
     notice: Notice,
+    cancelled_vote: bool,
 }
 
 impl Toast {
@@ -113,7 +114,14 @@ impl Toast {
         Self {
             text,
             notice,
+            cancelled_vote: false,
             until: Instant::now() + Duration::from_secs(seconds),
+        }
+    }
+    fn alert(code: &str) -> Self {
+        Self {
+            cancelled_vote: matches!(code, "SAVE_DECLINED" | "SAVE_EXPIRED"),
+            ..Self::new(messages::why(code).into(), Notice::Error)
         }
     }
     fn show(&self, p: &Pen, header: Option<Rect>) {
@@ -495,7 +503,7 @@ impl Client {
                     .is_some_and(|r| matches!(r.mode, Mode::Host | Mode::Join));
                 let observed = self.view.as_ref().map_or(0, |v| v.tick);
                 if !online || !self.link.receive(&code, side, observed) {
-                    self.report(messages::why(&code), true)
+                    self.toast = Some(Toast::alert(&code));
                 }
             }
             Response::Receipt { code, number } => {
@@ -517,7 +525,12 @@ impl Client {
             Response::Saved { key } => self.sessions.saved = Some(key),
             Response::Saves { items, skipped } => self.saves.replace(items, skipped),
             Response::SavePrompt { pending } => {
-                if pending.is_some() && self.saves.pending.is_none() {
+                if let Some(next) = &pending
+                    && self.saves.pending.as_ref().is_none_or(|old| old.id != next.id)
+                {
+                    if self.toast.as_ref().is_some_and(|t| t.cancelled_vote) {
+                        self.toast = None;
+                    }
                     self.audio.cue(Cue::Ready);
                 }
                 self.saves.writing = false;
