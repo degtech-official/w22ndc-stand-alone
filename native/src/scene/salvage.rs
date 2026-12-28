@@ -63,27 +63,65 @@ pub(crate) fn has_load(u: &Unit) -> bool {
     u.systems.metal > 0 || u.systems.electronics > 0 || u.cargo.iter().any(|e| !e.tow)
 }
 
+// A top item alone says nothing about the depth of a pile. Only scale it
+// from a surveyed count, or from the observation that the pile is empty.
 #[derive(Clone, Copy)]
 struct Level {
     most: usize,
-    left: usize,
+    left: Option<usize>,
     previous: f32,
     changed: i64,
+    seen: i64,
 }
 impl Level {
+    const SETTLE: i64 = 21;
+    fn new(now: i64, left: Option<usize>) -> Self {
+        let mut level = Self {
+            most: left.unwrap_or(0),
+            left,
+            previous: 1.,
+            changed: now,
+            seen: now,
+        };
+        level.previous = level.target();
+        level
+    }
+    fn target(self) -> f32 {
+        match self.left {
+            None => 1.,
+            Some(0) => 0.,
+            Some(n) => {
+                let fraction = n as f32 / self.most as f32;
+                (0.32 + 0.68 * fraction.sqrt()).min((n as f32 * 0.1).sqrt())
+            }
+        }
+    }
     fn height(self, tick: f32) -> f32 {
-        let amount = self.left as f32 / self.most as f32;
-        let target = 0.32 + 0.68 * amount.sqrt();
-        let k = ease(tick - self.changed as f32, 0., 15.);
+        let target = self.target();
+        let k = ease(
+            tick - self.changed as f32,
+            0.,
+            if target == 0. { Self::SETTLE as f32 } else { 15. },
+        );
         self.previous + (target - self.previous) * k
     }
     fn count(&mut self, now: i64, left: usize) {
-        if self.left != left {
+        if self.left != Some(left) {
             self.previous = self.height(now as f32);
             self.most = self.most.max(left);
-            self.left = left;
+            self.left = Some(left);
             self.changed = now;
         }
+    }
+    // A previously seen empty spot, a removed wagon and a new view after
+    // fog must never spawn a disappearing stack of crates.
+    fn finish(&mut self, previous: i64, tick: i64) -> bool {
+        if self.seen != previous {
+            return false;
+        }
+        self.seen = tick;
+        self.count(tick, 0);
+        tick - self.changed < Self::SETTLE + BATCH
     }
 }
 
@@ -196,23 +234,29 @@ impl Salvage {
         let prev = previous.map_or(tick, |(_, n)| n);
         self.last = Some((view.side, tick));
         for pile in &view.piles {
-            if tick - pile.seen >= BATCH {
+            if tick - pile.seen >= BATCH || pile.cart.is_some() {
+                self.stock.remove(&pile.id);
                 continue;
             }
             if pile.empty {
-                self.stock.remove(&pile.id);
-            } else if !pile.more && !pile.items.is_empty() {
-                let left = pile.items.len();
-                self.stock
-                    .entry(pile.id)
-                    .or_insert(Level {
-                        most: left,
-                        left,
-                        previous: 1.,
-                        changed: tick,
-                    })
-                    .count(tick, left);
+                if let Some(level) = self.stock.get_mut(&pile.id)
+                    && (!pile.visible || !level.finish(prev, tick))
+                {
+                    self.stock.remove(&pile.id);
+                }
+                continue;
             }
+            let count = (!pile.more && !pile.items.is_empty()).then_some(pile.items.len());
+            let level = self
+                .stock
+                .entry(pile.id)
+                .or_insert_with(|| Level::new(tick, count));
+            if level.seen < prev || level.left == Some(0) {
+                *level = Level::new(tick, count);
+            } else if let Some(left) = count {
+                level.count(tick, left);
+            }
+            level.seen = tick;
         }
         let units = super::frame::by_id(&view.units, |u| u.body.id);
         let contacts = super::frame::by_id(&view.contacts, |c| c.body.id);
@@ -406,8 +450,13 @@ impl Salvage {
             .get(&id)
             .map_or([None; 2], |slots| slots.map(|slot| slot.map(|t| t.sample(at))))
     }
-    pub fn height(&self, id: Id, at: f32) -> f32 {
-        self.stock.get(&id).map_or(1., |level| level.height(at))
+    pub fn height(&self, id: Id, at: f32, reduced: bool) -> f32 {
+        self.stock.get(&id).map_or(
+            0.,
+            |level| {
+                if reduced { level.target() } else { level.height(at) }
+            },
+        )
     }
 }
 fn ease(t: f32, a: f32, b: f32) -> f32 {
@@ -857,18 +906,29 @@ mod tests {
     }
     #[test]
     fn support_height_changes_only_with_observed_stock() {
-        let mut level = Level {
-            most: 11,
-            left: 11,
-            previous: 1.,
-            changed: 120,
-        };
+        let mut level = Level::new(120, Some(11));
         level.count(180, 3);
         assert_eq!(level.height(180.), 1.);
         assert!(level.height(186.) > level.height(195.));
         assert_eq!(level.height(195.), level.height(250.));
         level.count(254, 3);
         assert_eq!(level.height(255.), level.height(250.));
+    }
+    #[test]
+    fn only_a_continuously_observed_pile_settles_after_the_last_pickup() {
+        let mut stock = Level::new(96, None);
+        assert_eq!(stock.height(96.), 1.);
+        assert!(stock.finish(96, 102));
+        assert_eq!(stock.height(97.), 1.);
+        assert_eq!(stock.height(102.), 1.);
+        assert_eq!(stock.target(), 0.);
+        assert!(stock.finish(102, 108));
+        assert!(stock.height(108.) > stock.height(117.));
+        assert_eq!(stock.height(123.), 0.);
+        assert!(!stock.finish(108, 132));
+        let mut single = Level::new(96, Some(1));
+        assert!((0.3..0.4).contains(&single.height(96.)));
+        assert!(!single.finish(150, 156));
     }
     #[test]
     fn actual_manipulator_meets_the_processor_rim_in_all_lods() {

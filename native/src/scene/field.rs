@@ -203,7 +203,7 @@ impl Renderer {
                 );
             }
             for p in &v.piles {
-                if p.empty || v.tick - p.seen >= BATCH || !cam.contains(p.at, 3800) {
+                if v.tick - p.seen >= BATCH || !cam.contains(p.at, 3800) {
                     continue;
                 }
                 if let Some(cart) = p.cart {
@@ -214,26 +214,36 @@ impl Renderer {
                     super::trolley::loose(g, cam, v, cart, tier);
                     continue;
                 }
+                let height = self.salvage.height(p.id, frame.tick, reduced);
+                if height < 0.006 {
+                    continue;
+                }
+                let radius = height.sqrt();
                 let name = ["pile-1", "pile-2", "pile-3"][p.id.rem_euclid(3) as usize];
                 let key = Key::model(name, g.model_tier(q, 4750. * cam.scale));
                 let at = cam.world(p.at, 0.);
-                let height = self.salvage.height(p.id, frame.tick);
                 super::quarry::scrap(g, cam, p.at, q.materials, height);
                 if q.shadows == 0 {
                     motion::footprint(
                         g,
                         Mat4::from_translation(at + Vec3::Y * 0.029),
-                        2.13,
-                        2.13,
+                        2.13 * radius,
+                        2.13 * radius,
                         height * 1.65,
-                        0.464,
+                        0.464 * radius,
                     );
                 }
                 let world = Mat4::from_translation(at)
                     * Mat4::from_rotation_y(p.id as f32 * 1.196)
-                    * Mat4::from_scale(Vec3::new(1., height, 1.));
+                    * Mat4::from_scale(Vec3::new(radius, height, radius));
                 g.draw(&key, world, Vec3::ONE, 0., 1.);
-                motion::contact(g, Mat4::from_translation(at + Vec3::Y * 0.016), 3.7, 3.54, 0.72);
+                motion::contact(
+                    g,
+                    Mat4::from_translation(at + Vec3::Y * 0.016),
+                    3.7 * radius,
+                    3.54 * radius,
+                    0.72 * radius,
+                );
             }
             base(g, cam, v.center, q, time);
             for enemy in v.contacts.iter().filter(|c| c.visible && c.body.hull.is_none()) {

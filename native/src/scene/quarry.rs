@@ -155,9 +155,7 @@ pub(super) fn scrap(g: &mut Gpu, cam: &Camera, at: w22_protocol::math::Pos, qual
             (theta.sin() * (1540. + k * 1020.)) as i64,
             (theta.cos() * (1610. + k * 1080.)) as i64,
         );
-        let size = (0.097 + 0.227 * (1. - k) + ((code >> 16) & 63) as f32 * 0.0022)
-            * density
-            * (amount * 0.67 + 0.33);
+        let size = (0.097 + 0.227 * (1. - k) + ((code >> 16) & 63) as f32 * 0.0022) * density * amount.sqrt();
         if size * ppm < 1.78 {
             continue;
         }
