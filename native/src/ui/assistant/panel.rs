@@ -155,7 +155,7 @@ fn modifications(p: &Pen<'_>, ui: &Ui, r: Rect, a: &mut Assistant) {
             Theme::Violet => "Сирень",
         };
         let monitor = match layout.monitor {
-            Monitor::Events => "События",
+            Monitor::Events => "События справа",
             Monitor::Integrity => "Прочность",
             Monitor::Energy => "Энергия",
             Monitor::Cargo => "Груз",

@@ -4,6 +4,7 @@ mod arrival;
 mod briefing;
 mod commands;
 mod equipment;
+mod events;
 use w22_orders::harvest;
 mod hud;
 mod input;
@@ -118,7 +119,7 @@ pub(super) struct Battle {
     pub target: Option<(Pos, Instant, Op)>,
     pub hover: Option<Focus>,
     pub dragging: Option<Pos2>,
-    pub expand: bool,
+    journal: events::Journal,
     filters: Option<sourcing::Picker>,
     pub mini: Option<TextureHandle>,
     pub mini_tick: i64,
@@ -126,7 +127,6 @@ pub(super) struct Battle {
     squad_tab: squad::Tab,
     pub group_scroll: f32,
     pub industry_scroll: f32,
-    pub event_scroll: f32,
     pub task_scroll: f32,
 }
 impl Battle {
@@ -279,7 +279,7 @@ impl Battle {
             target: None,
             hover: None,
             dragging: None,
-            expand: false,
+            journal: Default::default(),
             filters: None,
             mini: None,
             mini_tick: -1,
@@ -287,7 +287,6 @@ impl Battle {
             squad_tab: Default::default(),
             group_scroll: 0.,
             industry_scroll: 0.,
-            event_scroll: 0.,
             task_scroll: 0.,
         };
         result.roster(view);
@@ -300,10 +299,13 @@ impl Battle {
         if self.sheet.take().is_some() || self.filters.take().is_some() {
             return true;
         }
+        if std::mem::take(&mut self.journal.open) {
+            return true;
+        }
         self.dragging = None;
         self.march.quick = false;
         self.special = Mode::Normal;
-        self.custom.take().is_some() || self.mode.take().is_some() || std::mem::take(&mut self.expand)
+        self.custom.take().is_some() || self.mode.take().is_some()
     }
     #[cfg(debug_assertions)]
     pub(super) fn sample_panel(&mut self, v: &View, name: &str) {
@@ -331,6 +333,7 @@ impl Battle {
     }
     fn validate(&mut self, v: &View) {
         self.sightings.retain(v);
+        self.journal.observe(v);
         if v.finished.is_some() || v.eliminated {
             self.sheet = None;
             self.filters = None
@@ -407,6 +410,22 @@ impl Frames {
         let bottom = box_at(all.left(), all.bottom() - 139. * s, all.width(), 139. * s);
         let area = Rect::from_min_max(top.left_bottom(), bottom.right_top());
         Self { top, bottom, area, s }
+    }
+
+    // Work in window coordinates, independent of the field and the HUD scale.
+    fn edge_band(self) -> Vec2 {
+        let bounds = self.top.union(self.bottom);
+        let reference = (bounds.width() / 1280.).min(bounds.height() / 720.);
+        vec2(10., 7.) * reference.clamp(0.75, 2.)
+    }
+
+    fn view_button(self, row: usize) -> Rect {
+        let s = self.s;
+        let inset = (10. * s).max(self.edge_band().x + 2. * s);
+        Rect::from_center_size(
+            self.area.right_top() + vec2(-inset - 13.5 * s, (24. + 32. * row as f32) * s),
+            Vec2::splat(27. * s),
+        )
     }
 }
 
@@ -587,6 +606,9 @@ impl Client {
                 state.mode.is_none() && state.custom.is_none(),
                 &mut actions,
             );
+        }
+        if active && state.journal.open && state.filters.is_none() && state.sheet.is_none() {
+            state.history(ui, pen, frames, v, replay || v.eliminated);
         }
         if active
             && !replay

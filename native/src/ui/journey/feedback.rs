@@ -1,6 +1,7 @@
 //! Exercise the inventory on a live delivery, then feed the desktop a
 //! recorded-style stale contact. Mouse input alone dismisses the marker.
 use super::*;
+use egui::Vec2;
 use w22_protocol::{math::HZ, state::Contact};
 
 pub(super) fn exercise(s: &mut Session) {
@@ -60,6 +61,7 @@ pub(super) fn exercise(s: &mut Session) {
         waiting: vec![],
         rate: 1,
     });
+    screen_navigation(s);
     let mut v = s.app.view.clone().unwrap();
     let mut body = v.units[0].body;
     body.id = 1_000_001;
@@ -115,4 +117,92 @@ pub(super) fn exercise(s: &mut Session) {
     v.tick += HZ;
     s.app.incoming(Response::Frame { view: v });
     assert!(read(s), "a fresh report must appear again");
+}
+
+fn screen_navigation(s: &mut Session) {
+    let v = s.app.view.as_deref().unwrap();
+    let delivery = v.log.iter().rev().find(|e| e.code == "DELIVERED").unwrap();
+    let (entry, id) = (delivery.id, delivery.object);
+    assert!(v.unit(id).is_some());
+    let card = |s: &Session| s.ctx.read_response(egui::Id::unique("event-card")).is_some();
+    let initial = s.app.profile.edge;
+    for (width, height, density) in [(1280., 720., 2.), (960., 600., 1.)] {
+        s.area = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+        s.density = density;
+        s.frame(vec![Event::PointerGone]);
+        s.idle();
+        let cam = &mut s.app.battle.as_mut().unwrap().cam;
+        cam.follow = None;
+        cam.set(Pos::default(), 48_000.);
+        let field = cam.area;
+        let pos = |s: &Session| s.app.battle.as_ref().unwrap().cam.at;
+        let screen = s.area;
+        s.app.profile.edge = false;
+        s.frame(vec![Event::PointerMoved(screen.left_center() + Vec2::X)]);
+        s.idle();
+        assert_eq!(pos(s), Pos::default());
+        s.app.profile.edge = true;
+        // The map's internal seams no longer pan, even on high DPI displays.
+        for point in [field.center_top() + Vec2::Y, field.center_bottom() - Vec2::Y] {
+            s.frame(vec![Event::PointerMoved(point)]);
+            s.idle();
+            assert_eq!(pos(s), Pos::default());
+        }
+        let x = Vec2::X;
+        let y = Vec2::Y;
+        for (pt, dx, dy) in [
+            (screen.center_top() + y, 0, -1),
+            (screen.center_bottom() - y, 0, 1),
+            (screen.left_center() + x, -1, 0),
+            (screen.right_center() - x, 1, 0),
+            (screen.left_bottom() + x - y, -1, 1),
+            (screen.right_top() - x + y, 1, -1),
+        ] {
+            let from = pos(s);
+            s.frame(vec![Event::PointerMoved(pt)]);
+            s.idle();
+            let to = pos(s);
+            assert_eq!(
+                ((to.x - from.x).signum(), (to.y - from.y).signum()),
+                (dx, dy),
+                "{pt:?}"
+            );
+        }
+        s.frame(vec![Event::PointerGone]);
+        let stopped = pos(s);
+        s.idle();
+        assert_eq!(pos(s), stopped);
+        s.key(Key::Num1, false);
+        s.key(Key::Space, false);
+        s.frame(vec![Event::PointerGone]);
+        assert!(!card(s));
+        let button = |n: usize| {
+            s.ctx
+                .read_response(egui::Id::unique(("view", n)))
+                .unwrap()
+                .interact_rect
+        };
+        let (pin, events) = (button(6), button(7));
+        assert!(pin.bottom() < events.top() && (pin.center().x - events.center().x).abs() < 0.1);
+        s.capture(if density > 1. { "edge-hud" } else { "edge-small" });
+        s.click(("view", 7usize));
+        assert!(card(s));
+        s.frame(vec![Event::PointerGone]);
+        s.capture(if density > 1. { "event-log" } else { "event-small" });
+        s.key(Key::Escape, false);
+        s.page(Page::Battle);
+        s.idle();
+        assert!(!card(s));
+        s.click(("view", 7usize));
+        s.click("events-close");
+        s.idle();
+        assert!(!card(s));
+        s.click(("view", 7usize));
+        s.click(("event", entry));
+        s.idle();
+        assert!(!card(s));
+        assert_eq!(s.app.battle.as_ref().unwrap().selection, [id]);
+    }
+    s.app.profile.edge = initial;
+    s.frame(vec![Event::PointerGone]);
 }

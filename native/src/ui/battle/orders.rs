@@ -975,27 +975,32 @@ impl Battle {
             }
             left = r.right() + 5. * s;
         }
-        for (i, key) in ["plus", "minus", "focus", "map", "eye", "attack", "pin"]
+        for (i, key) in ["plus", "minus", "focus", "map", "eye", "attack", "pin", "lists"]
             .iter()
             .enumerate()
         {
             if i == 6 && (replay || v.eliminated) {
                 continue;
             }
-            let r = centred(
-                area.right() - 13. * s,
-                area.top() + (14. + 32. * i as f32) * s,
-                27. * s,
-            );
+            let r = if i == 7 {
+                frames.journal_button(replay || v.eliminated)
+            } else {
+                frames.view_button(i)
+            };
             let active = i == 3 && self.cam.icons
                 || i == 2 && self.cam.follow.is_some()
                 || i == 4 && self.inspect
                 || i == 5 && self.ranges
-                || i == 6 && self.watch.open;
+                || i == 6 && self.watch.open
+                || i == 7 && self.journal.open;
             let hit = p.hit(ui, ("view", i), r, enabled);
             let kind = if active { Kind::Active } else { Kind::Normal };
             p.paint_button(r, kind, enabled && hit.hovered());
             p.icon(key, r.center(), 16.4 * s, p.ink(kind));
+            if i == 7 && self.journal.unread(v) {
+                let at = r.right_top() + vec2(-3., 3.) * s;
+                p.p.circle(at, 3.7 * s, p.c.brand, (1.2 * s, p.c.panel));
+            }
             if enabled && hit.clicked() {
                 match i {
                     0 => self.cam.zoom(area.center(), 0.76),
@@ -1004,10 +1009,11 @@ impl Battle {
                     3 => self.cam.overview(),
                     4 => self.inspect = !self.inspect,
                     5 => self.ranges = !self.ranges,
-                    _ => self.toggle_watch(),
+                    6 => self.toggle_watch(),
+                    _ => self.journal.toggle(v),
                 }
             }
-            if enabled && hit.hovered() {
+            if enabled && hit.hovered() && !self.journal.open {
                 let note = format!("Детали · {}", profile.key("stock"));
                 let focus = if self.cam.follow.is_some() {
                     "Отпустить камеру".to_owned()
@@ -1022,6 +1028,7 @@ impl Battle {
                     "Заглянуть в цех",
                     "Дальность · Alt",
                     &note,
+                    "События",
                 ][i];
                 let width = if i == 2 { 196. } else { 131. };
                 let info = box_at(r.left() - (width + 8.) * s, r.top(), width * s, r.height());

@@ -141,10 +141,6 @@ impl Battle {
         layout: &Layout,
     ) {
         let mode = layout.monitor;
-        if mode == Monitor::Events {
-            self.history(ui, p, r, s, v, enabled);
-            return;
-        }
         let (icon, label) = match mode {
             Monitor::Energy => ("cell", "Энергия"),
             Monitor::Cargo => ("box", "Загруженность"),

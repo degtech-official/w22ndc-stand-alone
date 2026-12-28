@@ -2,6 +2,29 @@ use super::*;
 use crate::profile::KEYS;
 use egui::{CursorIcon, PointerButton, Sense};
 
+impl Frames {
+    fn edge_motion(self, mouse: Pos2) -> Vec2 {
+        let window = self.top.union(self.bottom);
+        if !window.contains(mouse) {
+            return Vec2::ZERO;
+        }
+        let band = self.edge_band();
+        let axis = |low: f32, high: f32, margin: f32| {
+            if low < margin {
+                -1.
+            } else if high < margin {
+                1.
+            } else {
+                0.
+            }
+        };
+        vec2(
+            axis(mouse.x - window.left(), window.right() - mouse.x, band.x),
+            axis(mouse.y - window.top(), window.bottom() - mouse.y, band.y),
+        )
+    }
+}
+
 fn pressed(ui: &Ui, key: &str) -> bool {
     let Some(key) = Key::from_name(key) else {
         return false;
@@ -355,6 +378,22 @@ impl Battle {
                 axis(Key::ArrowDown, Key::ArrowUp) as f32,
             )
         });
+        // The entire window scrolls. Hit testing on the map only owns
+        // zoom and selection, so crossing either HUD seam cannot move it.
+        if profile.edge && ui.input(|i| i.focused && !i.pointer.any_down()) {
+            motion += frames.edge_motion(mouse);
+        }
+        if self.journal.open {
+            let no_pin = replay || v.eliminated;
+            if frames.journal_card(no_pin, v.log.len()).contains(mouse) {
+                self.sightings.field(v, None);
+                self.dragging = None;
+                return;
+            }
+            if !frames.journal_button(no_pin).contains(mouse) && ui.input(|i| i.pointer.any_pressed()) {
+                self.journal.open = false;
+            }
+        }
         if inside && response.hovered() {
             let (wheel, scale) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let flip = if profile.invert { -1. } else { 1. };
@@ -364,20 +403,6 @@ impl Battle {
             } else if wheel.abs() > 0.001 {
                 self.cam
                     .zoom(mouse, (-wheel * 0.0044 * flip * speed).clamp(-0.49, 0.49).exp())
-            }
-            if profile.edge && ui.input(|i| i.focused && !i.pointer.any_down()) {
-                if mouse.x - area.left() < 7. {
-                    motion.x -= 1.
-                }
-                if area.right() - mouse.x < 7. {
-                    motion.x += 1.
-                }
-                if mouse.y - area.top() < 7. {
-                    motion.y -= 1.
-                }
-                if area.bottom() - mouse.y < 7. {
-                    motion.y += 1.
-                }
             }
             self.hover = self.locate(v, sample, mouse, frames.s);
             if self.mode.is_some() || self.custom.is_some() {
@@ -543,6 +568,47 @@ pub(in crate::ui) fn check_selection(sample: &View) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_outer_window_edges_pan_the_camera() {
+        for (w, h, s) in [(2560., 1440., 1.66), (1280., 720., 0.83), (960., 600., 0.62)] {
+            let top = box_at(17., 30., w, 32. * s);
+            let bottom = box_at(top.left(), top.top() + h - 139. * s, w, 139. * s);
+            let area = Rect::from_min_max(top.left_bottom(), bottom.right_top());
+            let f = Frames { top, bottom, area, s };
+            let screen = top.union(bottom);
+            let x = Vec2::X;
+            let y = Vec2::Y;
+            for (p, d) in [
+                (screen.left_center(), -x),
+                (screen.right_center(), x),
+                (screen.center_top(), -y),
+                (screen.center_bottom(), y),
+                (screen.left_top(), -x - y),
+                (screen.right_bottom(), x + y),
+                (screen.right_top(), x - y),
+                (screen.left_bottom(), -x + y),
+                (top.left_center(), -x),
+                (bottom.right_center(), x),
+            ] {
+                assert_eq!(f.edge_motion(p), d);
+                assert_eq!(f.edge_motion(p - d * 2.), d);
+                assert_eq!(f.edge_motion(p + d), Vec2::ZERO);
+            }
+            for p in [area.center_top(), area.center_bottom()] {
+                for n in [-1., 0., 1.] {
+                    assert_eq!(f.edge_motion(p + n * y), Vec2::ZERO);
+                }
+            }
+            for i in 0..8 {
+                assert_eq!(f.edge_motion(f.view_button(i).right_center()), Vec2::ZERO);
+            }
+            if w == 2560. {
+                assert_eq!(f.edge_motion(top.left_top() + vec2(19., 13.)), -x - y);
+                assert_eq!(f.edge_motion(top.left_top() + vec2(21., 15.)), Vec2::ZERO);
+            }
+        }
+    }
+
     #[test]
     fn every_configurable_binding_can_be_entered() {
         for (_, _, key) in KEYS {

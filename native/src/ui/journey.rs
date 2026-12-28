@@ -754,7 +754,10 @@ fn clear_exit(s: &mut Session, id: Id) {
         assert_ne!(s.app.battle.as_ref().unwrap().selection, [id]);
         match button {
             0 => s.click(("line", job)),
-            1 => s.click(("event", event)),
+            1 => {
+                s.click(("view", 7usize));
+                s.click(("event", event));
+            }
             _ => {
                 s.key(Key::B, false);
                 s.page(Page::Workshop);

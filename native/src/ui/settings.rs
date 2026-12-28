@@ -216,7 +216,7 @@ fn keyboard(p: &Pen, ui: &Ui, frame: Rect, form: &mut Draft) {
         ui,
         "edge",
         row(a, s, end - 104., 30.),
-        "Прокрутка у края поля",
+        "Прокрутка у края экрана",
         &mut values.edge,
     );
     p.check(

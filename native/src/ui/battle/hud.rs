@@ -1,6 +1,6 @@
 use super::overlay::icon;
 use super::*;
-use crate::ui::messages::{clock, event};
+use crate::ui::messages::clock;
 use egui::Sense;
 use w22_protocol::orders::Op::*;
 use w22_protocol::{
@@ -1498,115 +1498,6 @@ impl Battle {
         }
     }
 
-    pub(super) fn history(&mut self, ui: &Ui, p: &Pen<'_>, r: Rect, s: f32, v: &View, enabled: bool) {
-        let c = p.c;
-        let h = row(r, s, 0);
-        p.icon("lists", h.left_center() + vec2(8. * s, 0.), 15.8 * s, c.accent);
-        p.left(cut(h, 20. * s, 94. * s), "События", bold(14. * s), c.text);
-        p.right(
-            h,
-            if self.expand {
-                "Свернуть"
-            } else {
-                "Все  ›"
-            },
-            bold(11.6 * s),
-            c.accent,
-        );
-        if enabled && p.hit(ui, "expand-log", h, true).clicked() {
-            self.expand = !self.expand;
-        }
-        if v.log.is_empty() {
-            p.left(row(r, s, 1), "Начало партии", font(11.9 * s), c.soft);
-            p.left(row(r, s, 2), format!("Сид  {}", v.seed), mono(10.9 * s), c.muted);
-            return;
-        }
-        let bottom = Rect::from_min_max(row(r, s, 1).min, r.max);
-        let area = if self.expand {
-            let pop = Rect::from_min_max(
-                pos2(
-                    r.left() - 8. * s,
-                    (r.top() - 411. * s).max(p.bounds.top() + 45. * s),
-                ),
-                r.right_top() + vec2(8., 0.) * s,
-            );
-            let content = slot(p, pop, s);
-            let mut active = bottom;
-            active.min.y = content.top();
-            active.max.y = content.bottom();
-            active
-        } else {
-            bottom
-        };
-        let dy = 22.65 * s;
-        p.scroll(ui, area, v.log.len() as f32 * dy, &mut self.event_scroll);
-        let label = &p.clip(area);
-        for (i, e) in v.log.iter().rev().enumerate() {
-            let row = box_at(
-                area.left(),
-                area.top() + i as f32 * dy - self.event_scroll,
-                area.width() - 6. * s,
-                dy,
-            );
-            if !row.intersects(area) {
-                continue;
-            }
-            let gate = (e.code == "GATE")
-                .then(|| usize::try_from(e.object).ok()?.checked_sub(1))
-                .flatten()
-                .filter(|&n| n < v.shop.lanes.len());
-            let focus = if gate.is_some() {
-                Some(Focus::Workshop)
-            } else if matches!(
-                e.code.as_str(),
-                "GATE" | "ELIMINATED" | "QUEUED" | "CANCELLED" | "COMPLETE" | "UPGRADED"
-            ) {
-                None
-            } else if v.unit(e.object).is_some() {
-                Some(Focus::Unit(e.object))
-            } else if v.site(e.object).is_some() {
-                Some(Focus::Pile(e.object))
-            } else if v.contact(e.object).is_some() {
-                Some(Focus::Contact(e.object))
-            } else if e.object == v.center.id {
-                Some(Focus::Center)
-            } else {
-                None
-            };
-            let react = label.hit(ui, ("event", e.id), row, enabled && focus.is_some());
-            if react.hovered() {
-                label.p.rect_filled(row, 2. * s, c.focused);
-            }
-            let ink = if matches!(
-                e.code.as_str(),
-                "LOST" | "UNDER_ATTACK" | "REJECTED" | "GATE" | "OUTSIDE_YARD"
-            ) {
-                c.red
-            } else if matches!(e.code.as_str(), "DELIVERED" | "BUILT" | "KILL") {
-                c.good
-            } else {
-                c.text
-            };
-            label.left(row, clock(e.tick), mono(10.8 * s), c.muted);
-            label.left(
-                cut(row, 46. * s, row.width() - 46. * s),
-                event(e, &v.deployment.colors),
-                font(11.8 * s),
-                ink,
-            );
-            if enabled
-                && react.clicked()
-                && let Some(where_) = focus
-            {
-                if let Some(lane) = gate {
-                    self.locate_gate(v, lane)
-                } else {
-                    self.jump(v, where_, true)
-                }
-                self.expand = false;
-            }
-        }
-    }
     pub(super) fn hud(
         &mut self,
         ui: &Ui,
@@ -1634,8 +1525,10 @@ impl Battle {
         self.minimap(ui, p, map, s, v, profile, enabled, read_only, out);
         let pad = 6. * s;
         let right = area.right() - 451. * s;
-        let hidden = layout.monitor == w22_companion::controls::Monitor::None;
-        let width = (right - area.left() - 4. * pad) / if hidden { 3. } else { 4. };
+        use w22_companion::controls::Monitor;
+        let hidden = matches!(layout.monitor, Monitor::None | Monitor::Events);
+        let columns = if hidden { 3. } else { 4. };
+        let width = (right - area.left()) / columns - pad;
         let panel = |n: f32, offset: f32, expand: f32| {
             slot(
                 p,
